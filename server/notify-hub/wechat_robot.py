@@ -321,12 +321,11 @@ class RobotBindings:
     2. 插件把 wxid 交给 /api/robot/bind/request，服务端生成一条不展示的
        链接令牌，返回 /bind?t=xxx；
     3. 插件只回复链接，不再自动下发绑定码；
-    4. 用户打开链接，填写后台「服务器与文件」里的 8 位机器人绑定码和
-       公寓管家用户名，服务端同时校验链接令牌与全局绑定码；
+    4. 用户打开链接，填写管理员提供的 8 位机器人绑定码和公寓管家用户名，服务端同时校验链接令牌与全局绑定码；绑定链接 10 分钟有效。
     5. 确认后保存 wxid ↔ userToken，并入队一条私聊「绑定成功」。
     """
 
-    TOKEN_TTL = 30 * 86400
+    TOKEN_TTL = 10 * 60
 
     def __init__(self, path: str | Path, user_lookup: Any = None,
                  code_provider: Any = None):
@@ -342,10 +341,22 @@ class RobotBindings:
                 with self.path.open("r", encoding="utf-8") as fh:
                     obj = json.load(fh)
                 if isinstance(obj, dict):
+                    codes = obj.get("codes") if isinstance(obj.get("codes"), dict) else {}
+                    # 旧版本令牌有效期 30 天；现在统一按 10 分钟收口，避免已发出的长链接一直有效。
+                    for rec in codes.values():
+                        if not isinstance(rec, dict):
+                            continue
+                        try:
+                            created = float(rec.get("createdAt") or 0)
+                            expires = float(rec.get("expiresAt") or 0)
+                            if created > 0 and expires > created + self.TOKEN_TTL:
+                                rec["expiresAt"] = created + self.TOKEN_TTL
+                        except Exception:
+                            pass
                     return {
                         "version": 1,
                         "bindings": obj.get("bindings") if isinstance(obj.get("bindings"), dict) else {},
-                        "codes": obj.get("codes") if isinstance(obj.get("codes"), dict) else {},
+                        "codes": codes,
                     }
         except Exception:
             pass
@@ -554,9 +565,9 @@ button{{width:100%;margin-top:18px;border:0;border-radius:12px;padding:14px;back
 #msg.err{{color:#c62828}}
 </style></head><body><div class="wrap"><div class="card">
 <h1>绑定微信通知</h1>
-<p>填写服务器后台「服务器与文件」里的机器人绑定码，以及你在公寓管家里的用户名。绑定后，电表、经营、待办等通知会直接发到这个微信。</p>
+<p>填写机器人绑定码（8 位，联系管理员获取）和你在公寓管家里的用户名即可绑定。链接 10 分钟内有效，过期回微信重新发送「绑定」获取最新链接。绑定后，电表、经营、待办等通知会直接发到这个微信。</p>
 <input id="token" type="hidden" value="{token}">
-<label>机器人绑定码（8 位）</label><input id="code" maxlength="8" inputmode="numeric" placeholder="输入后台显示的 8 位绑定码" autocomplete="off">
+<label>机器人绑定码（8 位）</label><input id="code" maxlength="8" inputmode="numeric" placeholder="输入 8 位绑定码" autocomplete="off">
 <label>公寓管家用户名</label><input id="username" placeholder="输入你的用户名" autocomplete="off">
 <button id="ok">确认绑定</button><div id="msg"></div>
 </div></div>
