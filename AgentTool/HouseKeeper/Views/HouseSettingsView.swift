@@ -70,7 +70,7 @@ enum KeychainFix {
 
 /// 设置页（v1.22 重构：归拢成两个入口——远程配置 / 名片信息）
 /// 远程配置：腾讯云 COS 存储桶、密钥、自定义域名（用于分享房源卡片链接）
-/// 名片信息：分享 H5 页面与微信卡片上显示的姓名/电话（默认：测试用户 / 13800000000）
+/// 名片信息：分享 H5 页面与微信卡片上显示的姓名/电话（默认：梁涛 / 13288251132）
 ///
 /// v1.6（公寓管家）：独立设置页取消——房源分享相关设置合并进主 App「设置 → 房源分享」分组，
 /// 本文件保留远程配置（CosConfigView）、名片信息（ShareProfileView）、恢复列表（ConfigRestoreListView）、
@@ -1255,8 +1255,8 @@ struct ShareProfileView: View {
     @State private var qrPickerItem: PhotosPickerItem?
 
     init() {
-        let n = KeychainStore.load(KeychainKey.shareName) ?? "测试用户"
-        let p = KeychainStore.load(KeychainKey.sharePhone) ?? "13800000000"
+        let n = KeychainStore.load(KeychainKey.shareName) ?? "梁涛"
+        let p = KeychainStore.load(KeychainKey.sharePhone) ?? "13288251132"
         _shareName = State(initialValue: n)
         _sharePhone = State(initialValue: p)
         if let data = QrcodeStore.loadData() {
@@ -1267,11 +1267,11 @@ struct ShareProfileView: View {
     /// 预览用的姓名/电话：输入为空时显示默认值（与分享时行为一致）
     private var previewName: String {
         let n = shareName.trimmingCharacters(in: .whitespacesAndNewlines)
-        return n.isEmpty ? "测试用户" : n
+        return n.isEmpty ? "梁涛" : n
     }
     private var previewPhone: String {
         let p = sharePhone.trimmingCharacters(in: .whitespacesAndNewlines)
-        return p.isEmpty ? "13800000000" : p
+        return p.isEmpty ? "13288251132" : p
     }
 
     /// v1.42：把本地二维码立即同步到云端桶 users/<用户名>/qrcode.jpg（已发出的 H5 链接动态引用桶 URL，
@@ -1356,10 +1356,10 @@ struct ShareProfileView: View {
             }
 
             Section(header: Text("名片信息"), footer: Text("姓名和电话会应用到所有出现它们的地方：分享 H5 页面的名片区（含合集列表与详情页）、微信卡片的描述、页面底栏的联系电话、以及「拨打电话/复制电话」按钮。修改并保存后，下次分享会自动按新名片重新生成链接；之前已发出的链接保持原样。")) {
-                TextField("姓名（默认：测试用户）", text: $shareName)
+                TextField("姓名（默认：梁涛）", text: $shareName)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
-                TextField("电话（默认：13800000000）", text: $sharePhone)
+                TextField("电话（默认：13288251132）", text: $sharePhone)
                     .keyboardType(.phonePad)
                 Button {
                     saveShareProfile()
