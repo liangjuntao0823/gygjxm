@@ -1,0 +1,48 @@
+# secrets and local runtime data
+.env
+.env.*
+*.env
+service.json
+tenants.json
+admin.json
+state.json
+notify.json
+*.pem
+*.key
+*.p12
+*.mobileprovision
+*.db
+*.sqlite
+*.sqlite3
+*.log
+
+# builds
+build/
+DerivedData/
+xcuserdata/
+*.xcuserstate
+*.ipa
+*.app
+*.dSYM.zip
+bin/
+obj/
+dist/
+packages/
+.theos/
+__pycache__/
+.pytest_cache/
+*.pyc
+
+# media and backups
+media/
+media_v2/
+backups/
+backups_v2/
+ledger/
+*.zip
+*.tar.gz
+
+# editor
+.DS_Store
+.vscode/
+.idea/

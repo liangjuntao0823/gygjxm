@@ -1,0 +1,544 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 56;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		B10000000000000000000001 /* App.swift in Sources */ = {isa = PBXBuildFile; fileRef = F10000000000000000000001 /* App.swift */; };
+		B10000000000000000000002 /* Theme.swift in Sources */ = {isa = PBXBuildFile; fileRef = F10000000000000000000002 /* Theme.swift */; };
+		B10000000000000000000003 /* MacBridge.swift in Sources */ = {isa = PBXBuildFile; fileRef = F10000000000000000000003 /* MacBridge.swift */; };
+		B10000000000000000000004 /* House.swift in Sources */ = {isa = PBXBuildFile; fileRef = F10000000000000000000004 /* House.swift */; };
+		B10000000000000000000005 /* DealRecord.swift in Sources */ = {isa = PBXBuildFile; fileRef = F10000000000000000000005 /* DealRecord.swift */; };
+		B10000000000000000000006 /* Property.swift in Sources */ = {isa = PBXBuildFile; fileRef = F10000000000000000000006 /* Property.swift */; };
+		B10000000000000000000007 /* PayoutRecord.swift in Sources */ = {isa = PBXBuildFile; fileRef = F10000000000000000000007 /* PayoutRecord.swift */; };
+		B10000000000000000000008 /* KeychainStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = F10000000000000000000008 /* KeychainStore.swift */; };
+		B10000000000000000000009 /* CosUploader.swift in Sources */ = {isa = PBXBuildFile; fileRef = F10000000000000000000009 /* CosUploader.swift */; };
+		B1000000000000000000000A /* CloudBackupService.swift in Sources */ = {isa = PBXBuildFile; fileRef = F1000000000000000000000A /* CloudBackupService.swift */; };
+		B1000000000000000000000B /* CloudHouseSync.swift in Sources */ = {isa = PBXBuildFile; fileRef = F1000000000000000000000B /* CloudHouseSync.swift */; };
+		B1000000000000000000000C /* MediaStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = F1000000000000000000000C /* MediaStore.swift */; };
+		B1000000000000000000000D /* HouseMediaUploadQueue.swift in Sources */ = {isa = PBXBuildFile; fileRef = F1000000000000000000000D /* HouseMediaUploadQueue.swift */; };
+		B1000000000000000000000E /* NetworkMonitor.swift in Sources */ = {isa = PBXBuildFile; fileRef = F1000000000000000000000E /* NetworkMonitor.swift */; };
+		B1000000000000000000000F /* BackupV5Manager.swift in Sources */ = {isa = PBXBuildFile; fileRef = F1000000000000000000000F /* BackupV5Manager.swift */; };
+		B10000000000000000000010 /* ZipStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = F10000000000000000000010 /* ZipStore.swift */; };
+		B10000000000000000000011 /* DataBackupManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = F10000000000000000000011 /* DataBackupManager.swift */; };
+		B10000000000000000000012 /* BackupLogStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = F10000000000000000000012 /* BackupLogStore.swift */; };
+		B10000000000000000000013 /* CrashLogCollector.swift in Sources */ = {isa = PBXBuildFile; fileRef = F10000000000000000000013 /* CrashLogCollector.swift */; };
+		B10000000000000000000014 /* LocalNotificationManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = F10000000000000000000014 /* LocalNotificationManager.swift */; };
+		B10000000000000000000015 /* ExcelService.swift in Sources */ = {isa = PBXBuildFile; fileRef = F10000000000000000000015 /* ExcelService.swift */; };
+		B10000000000000000000016 /* DataManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = F10000000000000000000016 /* DataManager.swift */; };
+		B10000000000000000000017 /* MainSidebar.swift in Sources */ = {isa = PBXBuildFile; fileRef = F10000000000000000000017 /* MainSidebar.swift */; };
+		B10000000000000000000018 /* DashboardView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F10000000000000000000018 /* DashboardView.swift */; };
+		B10000000000000000000030 /* BillAndMediaViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = F10000000000000000000030 /* BillAndMediaViews.swift */; };
+		B10000000000000000000019 /* HouseListView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F10000000000000000000019 /* HouseListView.swift */; };
+		B1000000000000000000001A /* HouseDetailView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F1000000000000000000001A /* HouseDetailView.swift */; };
+		B1000000000000000000001B /* HouseEditView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F1000000000000000000001B /* HouseEditView.swift */; };
+		B1000000000000000000001C /* HouseSettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F1000000000000000000001C /* HouseSettingsView.swift */; };
+		B1000000000000000000001D /* DealsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F1000000000000000000001D /* DealsView.swift */; };
+		B1000000000000000000001E /* RentCollectionView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F1000000000000000000001E /* RentCollectionView.swift */; };
+		B1000000000000000000001F /* PayoutView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F1000000000000000000001F /* PayoutView.swift */; };
+		B10000000000000000000020 /* ProfitView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F10000000000000000000020 /* ProfitView.swift */; };
+		B10000000000000000000021 /* SettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F10000000000000000000021 /* SettingsView.swift */; };
+		B10000000000000000000022 /* BackupCenterViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = F10000000000000000000022 /* BackupCenterViews.swift */; };
+		B10000000000000000000023 /* PlanEditors.swift in Sources */ = {isa = PBXBuildFile; fileRef = F10000000000000000000023 /* PlanEditors.swift */; };
+		B10000000000000000000024 /* TodoViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = F10000000000000000000024 /* TodoViews.swift */; };
+		B10000000000000000000031 /* ExportImageService.swift in Sources */ = {isa = PBXBuildFile; fileRef = F10000000000000000000031 /* ExportImageService.swift */; };
+		B10000000000000000000032 /* OperationLogsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F10000000000000000000032 /* OperationLogsView.swift */; };
+		B10000000000000000000033 /* RemoteConfig.swift in Sources */ = {isa = PBXBuildFile; fileRef = F10000000000000000000033 /* RemoteConfig.swift */; };
+		B10000000000000000000034 /* SyncTaskCenter.swift in Sources */ = {isa = PBXBuildFile; fileRef = F10000000000000000000034 /* SyncTaskCenter.swift */; };
+		B10000000000000000000035 /* RemoteConfigAdminView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F10000000000000000000035 /* RemoteConfigAdminView.swift */; };
+		B10000000000000000000025 /* TrashView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F10000000000000000000025 /* TrashView.swift */; };
+		B10000000000000000000026 /* UtilityView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F10000000000000000000026 /* UtilityView.swift */; };
+		B10000000000000000000027 /* UserGuideView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F10000000000000000000027 /* UserGuideView.swift */; };
+		B10000000000000000000029 /* SyncCore.swift in Sources */ = {isa = PBXBuildFile; fileRef = F1000000000000000000002B /* SyncCore.swift */; };
+		B1000000000000000000002A /* SyncDTO.swift in Sources */ = {isa = PBXBuildFile; fileRef = F1000000000000000000002C /* SyncDTO.swift */; };
+		B1000000000000000000002B /* SwiftDataSyncSnapshot.swift in Sources */ = {isa = PBXBuildFile; fileRef = F1000000000000000000002D /* SwiftDataSyncSnapshot.swift */; };
+		B1000000000000000000002C /* ManualSyncView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F1000000000000000000002E /* ManualSyncView.swift */; };
+		B1000000000000000000002D /* HouseBatchImportView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F1000000000000000000002F /* HouseBatchImportView.swift */; };
+		B10000000000000000000028 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = F10000000000000000000028 /* Assets.xcassets */; };
+/* End PBXBuildFile section */
+
+/* Begin PBXFileReference section */
+		F10000000000000000000001 /* App.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = App.swift; sourceTree = "<group>"; };
+		F10000000000000000000002 /* Theme.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Theme.swift; sourceTree = "<group>"; };
+		F10000000000000000000003 /* MacBridge.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacBridge.swift; sourceTree = "<group>"; };
+		F10000000000000000000004 /* House.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = House.swift; sourceTree = "<group>"; };
+		F10000000000000000000005 /* DealRecord.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DealRecord.swift; sourceTree = "<group>"; };
+		F10000000000000000000006 /* Property.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Property.swift; sourceTree = "<group>"; };
+		F10000000000000000000007 /* PayoutRecord.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PayoutRecord.swift; sourceTree = "<group>"; };
+		F10000000000000000000008 /* KeychainStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KeychainStore.swift; sourceTree = "<group>"; };
+		F10000000000000000000009 /* CosUploader.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CosUploader.swift; sourceTree = "<group>"; };
+		F1000000000000000000000A /* CloudBackupService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CloudBackupService.swift; sourceTree = "<group>"; };
+		F1000000000000000000000B /* CloudHouseSync.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CloudHouseSync.swift; sourceTree = "<group>"; };
+		F1000000000000000000000C /* MediaStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MediaStore.swift; sourceTree = "<group>"; };
+		F1000000000000000000000D /* HouseMediaUploadQueue.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HouseMediaUploadQueue.swift; sourceTree = "<group>"; };
+		F1000000000000000000000E /* NetworkMonitor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NetworkMonitor.swift; sourceTree = "<group>"; };
+		F1000000000000000000000F /* BackupV5Manager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BackupV5Manager.swift; sourceTree = "<group>"; };
+		F10000000000000000000010 /* ZipStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ZipStore.swift; sourceTree = "<group>"; };
+		F10000000000000000000011 /* DataBackupManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DataBackupManager.swift; sourceTree = "<group>"; };
+		F10000000000000000000012 /* BackupLogStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BackupLogStore.swift; sourceTree = "<group>"; };
+		F10000000000000000000013 /* CrashLogCollector.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CrashLogCollector.swift; sourceTree = "<group>"; };
+		F10000000000000000000014 /* LocalNotificationManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LocalNotificationManager.swift; sourceTree = "<group>"; };
+		F10000000000000000000015 /* ExcelService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ExcelService.swift; sourceTree = "<group>"; };
+		F10000000000000000000016 /* DataManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DataManager.swift; sourceTree = "<group>"; };
+		F10000000000000000000017 /* MainSidebar.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MainSidebar.swift; sourceTree = "<group>"; };
+		F10000000000000000000018 /* DashboardView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DashboardView.swift; sourceTree = "<group>"; };
+		F10000000000000000000030 /* BillAndMediaViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BillAndMediaViews.swift; sourceTree = "<group>"; };
+		F10000000000000000000019 /* HouseListView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HouseListView.swift; sourceTree = "<group>"; };
+		F1000000000000000000001A /* HouseDetailView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HouseDetailView.swift; sourceTree = "<group>"; };
+		F1000000000000000000001B /* HouseEditView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HouseEditView.swift; sourceTree = "<group>"; };
+		F1000000000000000000001C /* HouseSettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HouseSettingsView.swift; sourceTree = "<group>"; };
+		F1000000000000000000001D /* DealsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DealsView.swift; sourceTree = "<group>"; };
+		F1000000000000000000001E /* RentCollectionView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RentCollectionView.swift; sourceTree = "<group>"; };
+		F1000000000000000000001F /* PayoutView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PayoutView.swift; sourceTree = "<group>"; };
+		F10000000000000000000020 /* ProfitView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProfitView.swift; sourceTree = "<group>"; };
+		F10000000000000000000021 /* SettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsView.swift; sourceTree = "<group>"; };
+		F10000000000000000000022 /* BackupCenterViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BackupCenterViews.swift; sourceTree = "<group>"; };
+		F10000000000000000000023 /* PlanEditors.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlanEditors.swift; sourceTree = "<group>"; };
+		F10000000000000000000024 /* TodoViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TodoViews.swift; sourceTree = "<group>"; };
+		F10000000000000000000031 /* ExportImageService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ExportImageService.swift; sourceTree = "<group>"; };
+		F10000000000000000000032 /* OperationLogsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OperationLogsView.swift; sourceTree = "<group>"; };
+		F10000000000000000000033 /* RemoteConfig.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RemoteConfig.swift; sourceTree = "<group>"; };
+		F10000000000000000000034 /* SyncTaskCenter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SyncTaskCenter.swift; sourceTree = "<group>"; };
+		F10000000000000000000035 /* RemoteConfigAdminView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RemoteConfigAdminView.swift; sourceTree = "<group>"; };
+		F10000000000000000000025 /* TrashView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TrashView.swift; sourceTree = "<group>"; };
+		F10000000000000000000026 /* UtilityView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UtilityView.swift; sourceTree = "<group>"; };
+		F10000000000000000000027 /* UserGuideView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UserGuideView.swift; sourceTree = "<group>"; };
+		F1000000000000000000002B /* SyncCore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SyncCore.swift; sourceTree = "<group>"; };
+		F1000000000000000000002C /* SyncDTO.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SyncDTO.swift; sourceTree = "<group>"; };
+		F1000000000000000000002D /* SwiftDataSyncSnapshot.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SwiftDataSyncSnapshot.swift; sourceTree = "<group>"; };
+		F1000000000000000000002E /* ManualSyncView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ManualSyncView.swift; sourceTree = "<group>"; };
+		F1000000000000000000002F /* HouseBatchImportView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HouseBatchImportView.swift; sourceTree = "<group>"; };
+		F10000000000000000000028 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
+		F10000000000000000000029 /* GongyuGuanjiaMac.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = GongyuGuanjiaMac.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		F1000000000000000000002A /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
+/* End PBXFileReference section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		E10000000000000000000002 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXGroup section */
+		D10000000000000000000001 = {
+			isa = PBXGroup;
+			children = (
+				D10000000000000000000002 /* GongyuGuanjiaMac */,
+				D10000000000000000000003 /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+		D10000000000000000000002 /* GongyuGuanjiaMac */ = {
+			isa = PBXGroup;
+			children = (
+				F10000000000000000000001 /* App.swift */,
+				F10000000000000000000002 /* Theme.swift */,
+				F10000000000000000000003 /* MacBridge.swift */,
+				D10000000000000000000004 /* Models */,
+				D10000000000000000000005 /* Services */,
+				D10000000000000000000006 /* ViewModels */,
+				D10000000000000000000007 /* Views */,
+				F10000000000000000000028 /* Assets.xcassets */,
+				F1000000000000000000002A /* Info.plist */,
+			);
+			path = GongyuGuanjiaMac;
+			sourceTree = "<group>";
+		};
+		D10000000000000000000003 /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				F10000000000000000000029 /* GongyuGuanjiaMac.app */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+		D10000000000000000000004 /* Models */ = {
+			isa = PBXGroup;
+			children = (
+				F10000000000000000000004 /* House.swift */,
+				F10000000000000000000005 /* DealRecord.swift */,
+				F10000000000000000000006 /* Property.swift */,
+				F10000000000000000000007 /* PayoutRecord.swift */,
+			);
+			path = Models;
+			sourceTree = "<group>";
+		};
+		D10000000000000000000005 /* Services */ = {
+			isa = PBXGroup;
+			children = (
+				F10000000000000000000008 /* KeychainStore.swift */,
+				F10000000000000000000009 /* CosUploader.swift */,
+				F1000000000000000000000A /* CloudBackupService.swift */,
+				F1000000000000000000000B /* CloudHouseSync.swift */,
+				F1000000000000000000000C /* MediaStore.swift */,
+				F1000000000000000000000D /* HouseMediaUploadQueue.swift */,
+				F1000000000000000000000E /* NetworkMonitor.swift */,
+				F1000000000000000000000F /* BackupV5Manager.swift */,
+				F10000000000000000000010 /* ZipStore.swift */,
+				F10000000000000000000011 /* DataBackupManager.swift */,
+				F10000000000000000000012 /* BackupLogStore.swift */,
+				F10000000000000000000013 /* CrashLogCollector.swift */,
+				F10000000000000000000014 /* LocalNotificationManager.swift */,
+				F10000000000000000000015 /* ExcelService.swift */,
+				F10000000000000000000031 /* ExportImageService.swift */,
+				F10000000000000000000033 /* RemoteConfig.swift */,
+				F10000000000000000000034 /* SyncTaskCenter.swift */,
+				F1000000000000000000002B /* SyncCore.swift */,
+				F1000000000000000000002C /* SyncDTO.swift */,
+				F1000000000000000000002D /* SwiftDataSyncSnapshot.swift */,
+			);
+			path = Services;
+			sourceTree = "<group>";
+		};
+		D10000000000000000000006 /* ViewModels */ = {
+			isa = PBXGroup;
+			children = (
+				F10000000000000000000016 /* DataManager.swift */,
+			);
+			path = ViewModels;
+			sourceTree = "<group>";
+		};
+		D10000000000000000000007 /* Views */ = {
+			isa = PBXGroup;
+			children = (
+				F10000000000000000000017 /* MainSidebar.swift */,
+				F10000000000000000000018 /* DashboardView.swift */,
+				F10000000000000000000030 /* BillAndMediaViews.swift */,
+				F10000000000000000000019 /* HouseListView.swift */,
+				F1000000000000000000001A /* HouseDetailView.swift */,
+				F1000000000000000000001B /* HouseEditView.swift */,
+				F1000000000000000000001C /* HouseSettingsView.swift */,
+				F1000000000000000000001D /* DealsView.swift */,
+				F1000000000000000000001E /* RentCollectionView.swift */,
+				F1000000000000000000001F /* PayoutView.swift */,
+				F10000000000000000000020 /* ProfitView.swift */,
+				F10000000000000000000021 /* SettingsView.swift */,
+				F10000000000000000000022 /* BackupCenterViews.swift */,
+				F10000000000000000000023 /* PlanEditors.swift */,
+				F10000000000000000000024 /* TodoViews.swift */,
+				F10000000000000000000032 /* OperationLogsView.swift */,
+				F10000000000000000000035 /* RemoteConfigAdminView.swift */,
+				F10000000000000000000025 /* TrashView.swift */,
+				F10000000000000000000026 /* UtilityView.swift */,
+				F10000000000000000000027 /* UserGuideView.swift */,
+				F1000000000000000000002E /* ManualSyncView.swift */,
+				F1000000000000000000002F /* HouseBatchImportView.swift */,
+			);
+			path = Views;
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		A10000000000000000000001 /* GongyuGuanjiaMac */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = C10000000000000000000002 /* Build configuration list for PBXNativeTarget "GongyuGuanjiaMac" */;
+			buildPhases = (
+				E10000000000000000000001 /* Sources */,
+				E10000000000000000000002 /* Frameworks */,
+				E10000000000000000000003 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = GongyuGuanjiaMac;
+			productName = GongyuGuanjiaMac;
+			productReference = F10000000000000000000029 /* GongyuGuanjiaMac.app */;
+			productType = "com.apple.product-type.application";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		A10000000000000000000002 /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = 1;
+				LastSwiftUpdateCheck = 1600;
+				LastUpgradeCheck = 1600;
+				TargetAttributes = {
+					A10000000000000000000001 = {
+						CreatedOnToolsVersion = 16.0;
+					};
+				};
+			};
+			buildConfigurationList = C10000000000000000000001 /* Build configuration list for PBXProject "GongyuGuanjiaMac" */;
+			compatibilityVersion = "Xcode 14.0";
+			developmentRegion = zh-Hans;
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				en,
+				Base,
+				"zh-Hans",
+			);
+			mainGroup = D10000000000000000000001;
+			productRefGroup = D10000000000000000000003 /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				A10000000000000000000001 /* GongyuGuanjiaMac */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		E10000000000000000000003 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				B10000000000000000000028 /* Assets.xcassets in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		E10000000000000000000001 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				B10000000000000000000001 /* App.swift in Sources */,
+				B10000000000000000000002 /* Theme.swift in Sources */,
+				B10000000000000000000003 /* MacBridge.swift in Sources */,
+				B10000000000000000000004 /* House.swift in Sources */,
+				B10000000000000000000005 /* DealRecord.swift in Sources */,
+				B10000000000000000000006 /* Property.swift in Sources */,
+				B10000000000000000000007 /* PayoutRecord.swift in Sources */,
+				B10000000000000000000008 /* KeychainStore.swift in Sources */,
+				B10000000000000000000009 /* CosUploader.swift in Sources */,
+				B1000000000000000000000A /* CloudBackupService.swift in Sources */,
+				B1000000000000000000000B /* CloudHouseSync.swift in Sources */,
+				B1000000000000000000000C /* MediaStore.swift in Sources */,
+				B1000000000000000000000D /* HouseMediaUploadQueue.swift in Sources */,
+				B1000000000000000000000E /* NetworkMonitor.swift in Sources */,
+				B1000000000000000000000F /* BackupV5Manager.swift in Sources */,
+				B10000000000000000000010 /* ZipStore.swift in Sources */,
+				B10000000000000000000011 /* DataBackupManager.swift in Sources */,
+				B10000000000000000000012 /* BackupLogStore.swift in Sources */,
+				B10000000000000000000013 /* CrashLogCollector.swift in Sources */,
+				B10000000000000000000014 /* LocalNotificationManager.swift in Sources */,
+				B10000000000000000000015 /* ExcelService.swift in Sources */,
+				B10000000000000000000016 /* DataManager.swift in Sources */,
+				B10000000000000000000017 /* MainSidebar.swift in Sources */,
+				B10000000000000000000018 /* DashboardView.swift in Sources */,
+				B10000000000000000000030 /* BillAndMediaViews.swift in Sources */,
+				B10000000000000000000019 /* HouseListView.swift in Sources */,
+				B1000000000000000000001A /* HouseDetailView.swift in Sources */,
+				B1000000000000000000001B /* HouseEditView.swift in Sources */,
+				B1000000000000000000001C /* HouseSettingsView.swift in Sources */,
+				B1000000000000000000001D /* DealsView.swift in Sources */,
+				B1000000000000000000001E /* RentCollectionView.swift in Sources */,
+				B1000000000000000000001F /* PayoutView.swift in Sources */,
+				B10000000000000000000020 /* ProfitView.swift in Sources */,
+				B10000000000000000000021 /* SettingsView.swift in Sources */,
+				B10000000000000000000022 /* BackupCenterViews.swift in Sources */,
+				B10000000000000000000023 /* PlanEditors.swift in Sources */,
+				B10000000000000000000024 /* TodoViews.swift in Sources */,
+				B10000000000000000000031 /* ExportImageService.swift in Sources */,
+				B10000000000000000000032 /* OperationLogsView.swift in Sources */,
+				B10000000000000000000033 /* RemoteConfig.swift in Sources */,
+				B10000000000000000000034 /* SyncTaskCenter.swift in Sources */,
+				B10000000000000000000035 /* RemoteConfigAdminView.swift in Sources */,
+				B10000000000000000000025 /* TrashView.swift in Sources */,
+				B10000000000000000000026 /* UtilityView.swift in Sources */,
+				B10000000000000000000027 /* UserGuideView.swift in Sources */,
+				B10000000000000000000029 /* SyncCore.swift in Sources */,
+				B1000000000000000000002A /* SyncDTO.swift in Sources */,
+				B1000000000000000000002B /* SwiftDataSyncSnapshot.swift in Sources */,
+				B1000000000000000000002C /* ManualSyncView.swift in Sources */,
+				B1000000000000000000002D /* HouseBatchImportView.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin XCBuildConfiguration section */
+		G10000000000000000000001 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++20";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
+				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
+				CLANG_WARN_DIRECT_OBJC_ISA_USAGE = YES_ERROR;
+				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
+				CLANG_WARN_EMPTY_BODY = YES;
+				CLANG_WARN_ENUM_CONVERSION = YES;
+				CLANG_WARN_INFINITE_RECURSION = YES;
+				CLANG_WARN_INT_CONVERSION = YES;
+				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
+				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
+				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
+				CLANG_WARN_STRICT_PROTOTYPES = YES;
+				CLANG_WARN_SUSPICIOUS_MOVE = YES;
+				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				COPY_PHASE_STRIP = NO;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				ENABLE_TESTABILITY = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu17;
+				GCC_DYNAMIC_NO_PIC = NO;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_OPTIMIZATION_LEVEL = 0;
+				GCC_PREPROCESSOR_DEFINITIONS = (
+					"DEBUG=1",
+					"$(inherited)",
+				);
+				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
+				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+				GCC_WARN_UNDECLARED_SELECTOR = YES;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+				GCC_WARN_UNUSED_FUNCTION = YES;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				MACOSX_DEPLOYMENT_TARGET = 14.0;
+				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
+				MTL_FAST_MATH = YES;
+				ONLY_ACTIVE_ARCH = YES;
+				SDKROOT = macosx;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "DEBUG $(inherited)";
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+			};
+			name = Debug;
+		};
+		G10000000000000000000002 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++20";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
+				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
+				CLANG_WARN_DIRECT_OBJC_ISA_USAGE = YES_ERROR;
+				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
+				CLANG_WARN_EMPTY_BODY = YES;
+				CLANG_WARN_ENUM_CONVERSION = YES;
+				CLANG_WARN_INFINITE_RECURSION = YES;
+				CLANG_WARN_INT_CONVERSION = YES;
+				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
+				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
+				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
+				CLANG_WARN_STRICT_PROTOTYPES = YES;
+				CLANG_WARN_SUSPICIOUS_MOVE = YES;
+				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				COPY_PHASE_STRIP = NO;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				ENABLE_NS_ASSERTIONS = NO;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu17;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
+				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+				GCC_WARN_UNDECLARED_SELECTOR = YES;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+				GCC_WARN_UNUSED_FUNCTION = YES;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				MACOSX_DEPLOYMENT_TARGET = 14.0;
+				MTL_ENABLE_DEBUG_INFO = NO;
+				MTL_FAST_MATH = YES;
+				SDKROOT = macosx;
+				SWIFT_COMPILATION_MODE = wholemodule;
+				SWIFT_OPTIMIZATION_LEVEL = "-O";
+			};
+			name = Release;
+		};
+		G10000000000000000000003 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_STYLE = Automatic;
+				COMBINE_HIDPI_IMAGES = YES;
+				CURRENT_PROJECT_VERSION = 18;
+				ENABLE_HARDENED_RUNTIME = YES;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = GongyuGuanjiaMac/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/../Frameworks",
+				);
+				MARKETING_VERSION = 1.2.15;
+				PRODUCT_BUNDLE_IDENTIFIER = com.gj.tg.mac;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				SWIFT_VERSION = 5.0;
+			};
+			name = Debug;
+		};
+		G10000000000000000000004 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_STYLE = Automatic;
+				COMBINE_HIDPI_IMAGES = YES;
+				CURRENT_PROJECT_VERSION = 18;
+				ENABLE_HARDENED_RUNTIME = YES;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = GongyuGuanjiaMac/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/../Frameworks",
+				);
+				MARKETING_VERSION = 1.2.15;
+				PRODUCT_BUNDLE_IDENTIFIER = com.gj.tg.mac;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				SWIFT_VERSION = 5.0;
+			};
+			name = Release;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		C10000000000000000000001 /* Build configuration list for PBXProject "GongyuGuanjiaMac" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				G10000000000000000000001 /* Debug */,
+				G10000000000000000000002 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		C10000000000000000000002 /* Build configuration list for PBXNativeTarget "GongyuGuanjiaMac" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				G10000000000000000000003 /* Debug */,
+				G10000000000000000000004 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+/* End XCConfigurationList section */
+	};
+	rootObject = A10000000000000000000002 /* Project object */;
+}
