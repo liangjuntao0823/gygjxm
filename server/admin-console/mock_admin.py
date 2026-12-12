@@ -291,7 +291,7 @@ class Handler(BaseHTTPRequestHandler):
                 "params": {"lowThreshold": 20, "pollIntervalSeconds": 3600},
                 "tips": {"sync": "同步完成"}, "helpTexts": {"backup": "备份说明"},
                 "update": {"latestVersion": "1.0.0", "latestBuild": 74, "releasedAt": "2026-12-02T22:30:40+08:00", "sizeBytes": 10921662,
-                           "objectKey": "releases/公寓管家1.0-b74.ipa", "downloadURL": "http://your-server.example.com:8082/api/public/release/公寓管家1.0-b74.ipa",
+                           "objectKey": "releases/公寓管家1.0-b74.ipa", "downloadURL": "http://114.132.200.210:8082/api/public/release/公寓管家1.0-b74.ipa",
                            "sha256": "189ad885d203671578ab9bf89cfe7709dbea27cbe656a55c69176c600e7a1c7a", "notes": ["修复推送状态误报"]},
                 "changelog": [{"version": "v1.0.0-b74", "date": "2026-12-02", "changes": ["修复推送状态误报"]}],
             }})

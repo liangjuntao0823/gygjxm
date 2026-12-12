@@ -4,7 +4,7 @@
 
 默认检查本机 127.0.0.1；在目标服务器上执行：
   python3 verify_extras.py --pkg /home/ubuntu/gygj-migration-20261201 \
-    --app-origin http://your-server.example.com:8082 --web-base http://your-server.example.com
+    --app-origin http://114.132.200.210:8082 --web-base http://114.132.200.210
 """
 
 from __future__ import annotations
@@ -60,8 +60,8 @@ def http_json(url: str, timeout: float = 3.0):
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--pkg", required=True)
-    parser.add_argument("--app-origin", default="http://your-server.example.com:8082")
-    parser.add_argument("--web-base", default="http://your-server.example.com")
+    parser.add_argument("--app-origin", default="http://114.132.200.210:8082")
+    parser.add_argument("--web-base", default="http://114.132.200.210")
     args = parser.parse_args()
 
     pkg = pathlib.Path(args.pkg)
@@ -185,7 +185,7 @@ def main() -> int:
             pathlib.Path("/opt/meter-watch/notify.json"),
             pathlib.Path("/etc/nginx/sites-available/meter-public"),
         ]:
-            if path.is_file() and "your-server.example.com" in path.read_text("utf-8", errors="ignore"):
+            if path.is_file() and "114.132.93.85" in path.read_text("utf-8", errors="ignore"):
                 hits.append(str(path))
         if hits:
             raise AssertionError("仍含旧地址：" + ", ".join(hits))

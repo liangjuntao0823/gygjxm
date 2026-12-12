@@ -410,7 +410,7 @@ def rooms_list(rooms: list[dict[str, Any]], name: str, phone: str, qr: str,
   <div class="top">
     <div class="avatar" id="avatar">{esc((name or '梁')[0] if name else '梁')}</div>
     <div>
-      <div class="nm" id="nameText">{esc(name or '测试用户')}</div>
+      <div class="nm" id="nameText">{esc(name or '梁涛')}</div>
       <div class="ph-t" id="phoneText">{esc(phone)}</div>
       <div style="font-size:12px;color:#8a919e;margin-top:2px;">微信同号 · 24小时可约看房</div>
     </div>

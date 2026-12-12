@@ -135,11 +135,11 @@ class NativeStoreTests(unittest.TestCase):
         self.assertEqual(len(ops), 2)
 
     def test_profile_roundtrip(self):
-        prof = self.store.profile_set(name="测试用户", phone="13800000000", qr_path="profile/qrcode.jpg")
-        self.assertEqual(prof["name"], "测试用户")
-        self.assertEqual(prof["phone"], "13800000000")
+        prof = self.store.profile_set(name="梁涛", phone="13288251132", qr_path="profile/qrcode.jpg")
+        self.assertEqual(prof["name"], "梁涛")
+        self.assertEqual(prof["phone"], "13288251132")
         again = self.store.profile_get()
-        self.assertEqual(again["name"], "测试用户")
+        self.assertEqual(again["name"], "梁涛")
 
     def test_config_roundtrip(self):
         self.store.config_set("app", {"compressUpload": True, "version": "1.0"})
@@ -207,7 +207,7 @@ class NativeStoreTests(unittest.TestCase):
                                  "status":"available",
                                  "media":[{"fileName":"1-2059-a.jpg","kind":"image"}]}, operator="t")
         class H:
-            headers = {"Host": "your-server.example.com:8082", "X-Forwarded-Proto": "http"}
+            headers = {"Host": "114.132.93.85:8082", "X-Forwarded-Proto": "http"}
         return h5_page.render_single(self.store, H(), "tok", "1-2059", mode)
 
     def test_h5_masked_hides_internal(self):
@@ -241,11 +241,11 @@ class NativeStoreTests(unittest.TestCase):
         for key, price, layout in (("1-101", 900, "单间"), ("1-102", 1300, "一房一厅")):
             self.store.upsert_house(make_house(key, price=price, layout=layout), operator="t")
         class H:
-            headers = {"Host": "your-server.example.com:8082", "X-Forwarded-Proto": "http"}
+            headers = {"Host": "114.132.93.85:8082", "X-Forwarded-Proto": "http"}
         col = h5_page.render_collection(self.store, H(), "tok", ["1-101", "1-102"], "masked")
         self.assertIn("单间", col)
         self.assertIn("一房一厅", col)
-        self.assertNotIn(">900<", col)
+        self.assertNotIn("900", col)
         rooms = h5_page.render_list(self.store, H(), "tok")
         self.assertIn("米兰公馆 · 在租房源", rooms)
         self.assertIn("单间", rooms)

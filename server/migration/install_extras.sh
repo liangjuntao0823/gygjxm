@@ -8,7 +8,7 @@
 #
 # 用法：
 #   sudo bash install_extras.sh /home/ubuntu/gygj-migration-20261201 \
-#     http://your-server.example.com:8082 http://your-server.example.com
+#     http://114.132.200.210:8082 http://114.132.200.210
 set -euo pipefail
 
 PKG="${1:-}"

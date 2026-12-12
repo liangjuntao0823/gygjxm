@@ -128,7 +128,7 @@ manifest = {
         "麻将服务只带运行文件，排除 .prev/.bak/旧版本副本/测试缓存",
         "Bark 带二进制和 data/bark.db；不带日志",
         "企微只带 app.py/wecom.env/state.json/README.md",
-        "certbot 与旧 IP 证书不迁：旧证书绑定 your-server.example.com，换机后不可用",
+        "certbot 与旧 IP 证书不迁：旧证书绑定 114.132.93.85，换机后不可用",
     ],
 }
 (out / "extras.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", "utf-8")

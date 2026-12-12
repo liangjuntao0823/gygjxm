@@ -5,7 +5,7 @@
 用法（新机）：
   python3 set_release.py --db /opt/meter-watch/house_v2.db \
     --ipa /home/ubuntu/公寓管家1.0-b69.ipa \
-    --origin http://your-server.example.com:8082 \
+    --origin http://114.132.200.210:8082 \
     --version 1.0 --build 69 \
     --notes "设置页支持已连接状态保存新服务器地址，保留授权令牌，不重新接入"
 """

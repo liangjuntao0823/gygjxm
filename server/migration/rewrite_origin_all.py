@@ -10,7 +10,7 @@
 
 用法：
   python3 rewrite_origin_all.py --db /opt/meter-watch/house_v2.db \
-    --old http://your-server.example.com --new http://your-server.example.com
+    --old http://114.132.93.85 --new http://114.132.200.210
   python3 rewrite_origin_all.py ... --apply
 """
 

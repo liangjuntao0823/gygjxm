@@ -12,7 +12,7 @@
   │  ③ 改阈值 / 新增 / 删除 / 备注电表 → 防抖全量 PUT
   │  ④ 进电表首页（开关开时）→ GET 最近一轮云端快照展示
   ▼
-meter-watch（本服务，your-server.example.com:8082，独立 systemd）
+meter-watch（本服务，114.132.93.85:8082，独立 systemd）
   ├─ 同步 API（meter_api.py，Bearer 鉴权，不做网页后台）
   ├─ 值守线程（meter_watch.py Engine，默认 1800s=30 分钟一轮）
   │     └─ 只读查询 http://wy.mlh-china.com（微信 UA + 表单，口径同 iOS MeterQueryService）
@@ -50,8 +50,8 @@ meter-watch（本服务，your-server.example.com:8082，独立 systemd）
 
 ```bash
 # 本机（开发机）上传
-ssh ubuntu@your-server.example.com 'sudo mkdir -p /opt/meter-watch && sudo chown ubuntu:ubuntu /opt/meter-watch'
-scp meter_watch.py meter_api.py meter-watch.service ubuntu@your-server.example.com:/opt/meter-watch/
+ssh ubuntu@114.132.93.85 'sudo mkdir -p /opt/meter-watch && sudo chown ubuntu:ubuntu /opt/meter-watch'
+scp meter_watch.py meter_api.py meter-watch.service ubuntu@114.132.93.85:/opt/meter-watch/
 
 # 服务器上
 cd /opt/meter-watch
@@ -88,7 +88,7 @@ sudo rm -rf /opt/meter-watch
 
 ## 4. HTTP API 契约（iOS `MeterCloudSync` 对齐）
 
-Base URL 默认 `http://your-server.example.com:8082`（App 云端值守区可改）。除 health/enroll 外均需请求头 `Authorization: Bearer <tenantToken>`。所有响应 JSON 带 `Cache-Control: no-store`。
+Base URL 默认 `http://114.132.93.85:8082`（App 云端值守区可改）。除 health/enroll 外均需请求头 `Authorization: Bearer <tenantToken>`。所有响应 JSON 带 `Cache-Control: no-store`。
 
 ### GET `/api/meter/health`
 无鉴权探针：`{ok, service, time, tenants, enabled}`（不含明细）。
@@ -143,7 +143,7 @@ App 合并建议：按平台 `shijian`/`last_ok_ts` 较新者覆盖本地展示�
 
 ## 5. App 端改造口径（#235 / #236，在 `gygj-cs` 私有仓）
 
-- 现有电表主页与“电表设置”既有项目**布局/逻辑不动**；只在 `MeterSettingsDetailView` 最底部新增「云端值守」Section：总开关 + 服务器地址（默认 `http://your-server.example.com:8082`，可改）+ 首次填写接入码（换取 token 存 `KeychainStore`，复用 `AgentTool/HouseKeeper/Services/CosUploader.swift` 的 `KeychainStore`）+ 同步状态/测试推送。
+- 现有电表主页与“电表设置”既有项目**布局/逻辑不动**；只在 `MeterSettingsDetailView` 最底部新增「云端值守」Section：总开关 + 服务器地址（默认 `http://114.132.93.85:8082`，可改）+ 首次填写接入码（换取 token 存 `KeychainStore`，复用 `AgentTool/HouseKeeper/Services/CosUploader.swift` 的 `KeychainStore`）+ 同步状态/测试推送。
 - 不新增 Swift 文件（工程 `project.pbxproj` 为传统显式引用，新增文件需改工程文件、CI 风险高）：`MeterCloudSync` 追加进现有 `MeterStore.swift`。
 - 触发点收敛在 `MeterStore.saveSettings()` / `saveMeters()`：开关开时 debounce ≈1.5s 全量 PUT；网络失败不影响本地，标记 dirty 下次保存/进页重试。关开关 PUT `enabled:false`（服务器停止该租户值守，配置保留以便再次开启）。
 - 首页双模式（`MeterBoardView.swift`）：
@@ -161,7 +161,7 @@ App 合并建议：按平台 `shijian`/`last_ok_ts` 较新者覆盖本地展示�
 
 - [x] `python3 -m unittest -v test_meter_watch`：10 项通过（2026-11-24 vm 开发环境）。
 - [ ] 服务器 `--validate`、`/api/meter/health` 本机 200、systemd active + 开机自启。
-- [ ] 安全组/公网 `https?://your-server.example.com:8082/api/meter/health` 按部署方案可达性确认。
+- [ ] 安全组/公网 `https?://114.132.93.85:8082/api/meter/health` 按部署方案可达性确认。
 - [ ] 真实 openId：`--bindings` 拉到户号；`--once` 核对每表 `shijian` 新鲜度与数值。
 - [ ] Bark 真机收到低电量/拉闸/恢复/异常演示（`--demo` 与构造阈值）。
 - [ ] App 开关：enroll→PUT→服务器热生效；改阈值/增删电表服务器同步变化；关开关停止值守。

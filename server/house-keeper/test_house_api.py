@@ -237,7 +237,7 @@ class FakeShareCreateStore:
         self.url = ""
 
     def profile_get(self, owner):
-        return {"name": "测试用户", "phone": "13800000000"}
+        return {"name": "梁涛", "phone": "13288251132"}
 
     def share_records_add(self, **kw):
         self.added = kw
@@ -320,10 +320,10 @@ class LegacyShareLinkTests(unittest.TestCase):
     def test_legacy_room_key_link_renders(self):
         store = FakeLegacyStore({"id": 7, "token": "tok", "kind": "single",
                                  "roomKey": "1-0123测试", "mode": "masked",
-                                 "owner": "", "name": "测试用户",
-                                 "phone": "13800000000", "revoked": 0,
+                                 "owner": "", "name": "梁涛",
+                                 "phone": "13288251132", "revoked": 0,
                                  "expiresAt": 0})
-        h = self._handler("/api/public/h5?roomKey=1-0123%E6%B5%8B%E8%AF%95&n=%E6%B5%8B%E8%AF%95%E7%94%A8%E6%88%B7&p=13800000000")
+        h = self._handler("/api/public/h5?roomKey=1-0123%E6%B5%8B%E8%AF%95&n=%E6%A2%81%E6%B6%9B&p=13288251132")
         done = house_api.route_request(h, "GET", "/api/public/h5", store, None)
         self.assertTrue(done)
         codes = [c for c, _ in h.sent]
@@ -353,38 +353,38 @@ class ShareCreateUrlTests(unittest.TestCase):
         store = FakeShareCreateStore()
         h = FakeAuthHandler({"house_access": True})
         h.path = "/api/house/share/create"
-        h.headers = {"Host": "your-server.example.com:8082"}
+        h.headers = {"Host": "114.132.93.85:8082"}
         h._read_json = lambda: {"kind": "single", "roomKey": "1-0123测试",
-                                "name": "测试用户", "phone": "13800000000"}
+                                "name": "梁涛", "phone": "13288251132"}
         done = house_api.route_request(h, "POST", "/api/house/share/create", store, None)
         self.assertTrue(done)
         url = store.url
         self.assertIn("/api/public/h5?roomKey=", url)
-        self.assertIn("n=%E6%B5%8B%E8%AF%95%E7%94%A8%E6%88%B7", url)
-        self.assertIn("p=13800000000", url)
+        self.assertIn("n=%E6%A2%81%E6%B6%9B", url)
+        self.assertIn("p=13288251132", url)
         self.assertNotIn("/s/", url)
 
     def test_public_origin_overrides_request_host(self):
         store = FakeShareCreateStore()
         h = FakeAuthHandler({"house_access": True})
         h.path = "/api/house/share/create"
-        h.headers = {"Host": "your-server.example.com:8082"}
+        h.headers = {"Host": "114.132.93.85:8082"}
         h._read_json = lambda: {"kind": "single", "roomKey": "1-0123测试",
-                                "name": "测试用户", "phone": "13800000000"}
+                                "name": "梁涛", "phone": "13288251132"}
         old = house_api.PUBLIC_ORIGIN
-        house_api.PUBLIC_ORIGIN = "http://your-server.example.com"
+        house_api.PUBLIC_ORIGIN = "http://114.132.93.85"
         try:
             house_api.route_request(h, "POST", "/api/house/share/create", store, None)
         finally:
             house_api.PUBLIC_ORIGIN = old
-        self.assertTrue(store.url.startswith("http://your-server.example.com/api/public/h5?roomKey="))
+        self.assertTrue(store.url.startswith("http://114.132.93.85/api/public/h5?roomKey="))
         self.assertNotIn(":8082", store.url)
 
     def test_collection_share_keeps_short_link(self):
         store = FakeShareCreateStore()
         h = FakeAuthHandler({"house_access": True})
         h.path = "/api/house/share/create"
-        h.headers = {"Host": "your-server.example.com:8082"}
+        h.headers = {"Host": "114.132.93.85:8082"}
         h._read_json = lambda: {"kind": "collection", "roomKeys": ["1-1", "2-2"]}
         house_api.route_request(h, "POST", "/api/house/share/create", store, None)
         self.assertIn("/s/tok", store.url)

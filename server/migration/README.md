@@ -1,6 +1,6 @@
 # 公寓管家 · 整机迁移执行手册
 
-> 目标：把旧腾讯云 CVM `your-server.example.com` 上的整套生产服务迁到新腾讯云轻量应用服务器 `your-server.example.com`。**整机替换**：公寓管家 8082、Bark 8081、企微中继 8090、Nginx 80、麻将 8878 全部随迁。用户端只换服务器地址，房源、账本、媒体、账号令牌、推送关系不重录；停机可接受。
+> 目标：把旧腾讯云 CVM `114.132.93.85` 上的整套生产服务迁到新腾讯云轻量应用服务器 `114.132.200.210`。**整机替换**：公寓管家 8082、Bark 8081、企微中继 8090、Nginx 80、麻将 8878 全部随迁。用户端只换服务器地址，房源、账本、媒体、账号令牌、推送关系不重录；停机可接受。
 
 ## 1. 迁移边界
 
@@ -31,7 +31,7 @@
 | `/opt/wecom-push` 的 `__pycache__`、`app.py.bak-*`、`backups/`、`patch_nginx.py` | 旧文件 |
 | `/tmp/jm/` | 1.6MB 旧麻将副本，不是 systemd 服务目录 |
 | 麻将 `.prev.*`、`*.bak`、`index-v1.2.8-40ms.html`、`server.js.v133.bak` | 旧版本副本；`export_extras.sh` 已排除 |
-| `/opt/certbot`、`/etc/letsencrypt` | 旧证书绑定 `your-server.example.com`，换 IP 不可用；`certbot-renew.service` 本来就是 failed |
+| `/opt/certbot`、`/etc/letsencrypt` | 旧证书绑定 `114.132.93.85`，换 IP 不可用；`certbot-renew.service` 本来就是 failed |
 | `/opt/meter-watch-backups/`、`/home/ubuntu` 旧 SSH/历史/明文备份 | 非运行必需 |
 
 ## 2. 两台机器
@@ -39,13 +39,13 @@
 | | 旧机 | 新机 |
 |---|---|---|
 | 产品 | CVM `ins-kmxup4lo` | Lighthouse `lhins-ootimva9` |
-| 公网 | `your-server.example.com` | `your-server.example.com` |
+| 公网 | `114.132.93.85` | `114.132.200.210` |
 | 内网 | `172.16.0.6` | `10.1.0.2` |
 | 系统 | Ubuntu 24.04 | Ubuntu 24.04.4 LTS |
 | 规格 | 2 核 2G，3Mbps | 2 核 2G，50GB SSD，4Mbps / 300GB 月 |
 | 到期 | 2026-12-22 | 2028-02-29 |
 
-**公网 IP 已实测**：旧 IP 是普通公网 IP，不是弹性公网 IP；新 Lighthouse「更换公网 IP」只能随机换，不能指定旧 IP，且每实例生命周期只能换 1 次、换后不可找回。**不能把 `your-server.example.com` 直接绑到新机**。App 必须走 b69 的「保存新地址（保留授权）」。
+**公网 IP 已实测**：旧 IP 是普通公网 IP，不是弹性公网 IP；新 Lighthouse「更换公网 IP」只能随机换，不能指定旧 IP，且每实例生命周期只能换 1 次、换后不可找回。**不能把 `114.132.93.85` 直接绑到新机**。App 必须走 b69 的「保存新地址（保留授权）」。
 
 ## 3. 两段式迁移
 
@@ -65,7 +65,7 @@ sudo bash ~/gygj-migration-scripts/export_extras.sh /home/ubuntu/gygj-migration-
 ```bash
 rsync -a --partial --info=progress2 -e 'ssh -i ~/.ssh/gongyu_migrate' \
   /home/ubuntu/gygj-migration-20261201/ \
-  ubuntu@your-server.example.com:/home/ubuntu/gygj-migration-20261201/
+  ubuntu@114.132.200.210:/home/ubuntu/gygj-migration-20261201/
 ```
 
 3.1GB、旧机 3Mbps 出口，约 2.5 小时；断点续传重跑同一条命令即可。
@@ -84,7 +84,7 @@ sudo bash ~/gygj-migration-scripts/export_extras.sh /home/ubuntu/gygj-migration-
 
 ```bash
 rsync -a --info=progress2 /home/ubuntu/gygj-migration-final/ \
-  ubuntu@your-server.example.com:/home/ubuntu/gygj-migration-final/
+  ubuntu@114.132.200.210:/home/ubuntu/gygj-migration-final/
 ```
 
 ### 3.3 新机安装
@@ -95,20 +95,20 @@ scp ~/gygj-migration-scripts/install_runtime.sh \
     ~/gygj-migration-scripts/verify_migration.py \
     ~/gygj-migration-scripts/install_extras.sh \
     ~/gygj-migration-scripts/verify_extras.py \
-    ubuntu@your-server.example.com:/home/ubuntu/gygj-migration-20261201/
+    ubuntu@114.132.200.210:/home/ubuntu/gygj-migration-20261201/
 
 # 新机
 sudo bash /home/ubuntu/gygj-migration-20261201/install_runtime.sh \
-  /home/ubuntu/gygj-migration-20261201 http://your-server.example.com:8082
+  /home/ubuntu/gygj-migration-20261201 http://114.132.200.210:8082
 
 sudo bash /home/ubuntu/gygj-migration-20261201/install_extras.sh \
   /home/ubuntu/gygj-migration-20261201 \
-  http://your-server.example.com:8082 http://your-server.example.com
+  http://114.132.200.210:8082 http://114.132.200.210
 
 python3 /home/ubuntu/gygj-migration-20261201/verify_extras.py \
   --pkg /home/ubuntu/gygj-migration-20261201 \
-  --app-origin http://your-server.example.com:8082 \
-  --web-base http://your-server.example.com
+  --app-origin http://114.132.200.210:8082 \
+  --web-base http://114.132.200.210
 ```
 
 安装顺序：`bark-server` → `wecom-push` → `jianli-majiang` → `nginx` → `meter-watch`。`install_runtime.sh` 会先校验 `manifest.json`， `install_extras.sh` 会校验 `extras.json` 的关键文件 SHA256。
@@ -125,7 +125,7 @@ python3 /home/ubuntu/gygj-migration-20261201/verify_extras.py \
 ### 4.2 企微中继
 
 - 只带 `app.py`、`wecom.env`、`state.json`、`README.md`，不带 `__pycache__`/`backups/`/`patch_nginx.py`。
-- unit 的 `WECOM_PUBLIC_URL` 必须改成 `http://your-server.example.com/wecom/`；安装脚本会自动改。
+- unit 的 `WECOM_PUBLIC_URL` 必须改成 `http://114.132.200.210/wecom/`；安装脚本会自动改。
 - 健康：`curl http://127.0.0.1:8090/health` → 200。
 
 ### 4.3 Nginx
@@ -141,7 +141,7 @@ python3 /home/ubuntu/gygj-migration-20261201/verify_extras.py \
 - Node ESM，`package.json` 无外部依赖，无 `node_modules`；新机 Node 18.19.1 与旧机一致。
 - 只带运行文件和 `ledger/`，排除 `.prev`/`.bak`/旧版本 HTML；`admin.password`、`deploy.token` 保持 600。
 - 健康：`curl http://127.0.0.1:8878/` → 302（跳首页）；`/index.html` → 200。
-- 旧地址 `http://your-server.example.com:8878` 在旧机下线后失效；书签要改 `http://your-server.example.com:8878`。
+- 旧地址 `http://114.132.93.85:8878` 在旧机下线后失效；书签要改 `http://114.132.200.210:8878`。
 
 ## 5. 历史分享链接
 
@@ -154,10 +154,10 @@ python3 /home/ubuntu/gygj-migration-20261201/verify_extras.py \
 
 ```bash
 python3 rewrite_share_origin.py --db /opt/meter-watch/house_v2.db \
-  --old http://your-server.example.com --new http://your-server.example.com
+  --old http://114.132.93.85 --new http://114.132.200.210
 # 确认 5 条预览后
 python3 rewrite_share_origin.py --db /opt/meter-watch/house_v2.db \
-  --old http://your-server.example.com --new http://your-server.example.com --apply
+  --old http://114.132.93.85 --new http://114.132.200.210 --apply
 ```
 
 `--apply` 前自动生成 `house_v2.db.pre-origin-<时间>` 快照。重写后用旧 token 实测 3 条。
@@ -172,7 +172,7 @@ python3 rewrite_share_origin.py --db /opt/meter-watch/house_v2.db \
 
 设置页已支持：已连接状态下地址栏可编辑；保存时先请求新地址 `/api/house/health` 和 `/api/house/stats`；通过才保留，失败自动回滚；授权令牌、App Group 镜像、BARK 专用地址一起处理，不重新 enroll。
 
-b69 IPA：`公寓管家1.0-b69.ipa`，10,906,807B，SHA256 `cfd10d72fce107ff83088dac6820d73f10f7bd40aba0b8234b7205de7c010015`。切换时填 `http://your-server.example.com:8082`。
+b69 IPA：`公寓管家1.0-b69.ipa`，10,906,807B，SHA256 `cfd10d72fce107ff83088dac6820d73f10f7bd40aba0b8234b7205de7c010015`。切换时填 `http://114.132.200.210:8082`。
 
 ### 6.3 在线更新
 
@@ -186,7 +186,7 @@ b69 IPA：`公寓管家1.0-b69.ipa`，10,906,807B，SHA256 `cfd10d72fce107ff8308
 4. 通知使用窗口；旧机停五个服务，做冷快照 + 增量。
 5. 新机重装/重启，跑 `verify_migration.py` + `verify_extras.py`。
 6. 本机 `curl` 五个入口：8082 house/meter、8081 ping、8090 health、8878、80 app-update。
-7. 外网 `curl http://your-server.example.com:8082/api/house/health` 等；确认 Lighthouse 防火墙 8081/8082/8090/8878 已放通。
+7. 外网 `curl http://114.132.200.210:8082/api/house/health` 等；确认 Lighthouse 防火墙 8081/8082/8090/8878 已放通。
 8. 发 b69，先切一台测试机，观察房源列表、账本、图片、分享、Bark、企微、麻将。
 9. 观察 10–30 分钟；旧机保持停止但不要删，留回滚。
 10. 旧机保留 80 反代/301 一段时间，处理历史分享链接；确认后再决定是否释放旧 CVM。
@@ -222,7 +222,7 @@ b69 IPA：`公寓管家1.0-b69.ipa`，10,906,807B，SHA256 `cfd10d72fce107ff8308
 - 80/8081/8082/8090/8878 都在监听；
 - Bark `/ping` 200、企微 `/health` 200、麻将 `/` 200/302；
 - `WECOM_PUBLIC_URL` 指向新地址；
-- 配置无 `your-server.example.com`；
+- 配置无 `114.132.93.85`；
 - 房源计数 235/183/52。
 
 ## 10. 已知限制
@@ -232,4 +232,4 @@ b69 IPA：`公寓管家1.0-b69.ipa`，10,906,807B，SHA256 `cfd10d72fce107ff8308
 - 旧机 `certbot-renew` 是 failed，证书绑定旧 IP，不迁；如要 HTTPS 需单独给新 IP 申请证书。
 - 麻将文件旧机有 UID 1234/root 混合；安装脚本统一改 `ubuntu:ubuntu`，服务仍以 root 运行。
 - `/tmp/jm` 是旧副本，不迁；只迁 `/opt/jianli-majiang`。
-- 旧机 22 外网仍拒绝；迁移通过反向隧道 `127.0.0.1:2222`。隧道断则 `ssh gongyu-old` 不可用，重跑旧机上的 `ssh -R 127.0.0.1:2222:127.0.0.1:22 -N ubuntu@your-server.example.com`。
+- 旧机 22 外网仍拒绝；迁移通过反向隧道 `127.0.0.1:2222`。隧道断则 `ssh gongyu-old` 不可用，重跑旧机上的 `ssh -R 127.0.0.1:2222:127.0.0.1:22 -N ubuntu@114.132.200.210`。
