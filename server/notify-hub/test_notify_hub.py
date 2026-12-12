@@ -1209,7 +1209,8 @@ class TestRobotRoutingAndBindings(unittest.TestCase):
         self.bindings = wr.RobotBindings(
             os.path.join(self.tmp.name, "robot_bindings.json"),
             user_lookup=lambda name: ([{"token": self.token, "username": "涛"}]
-                                      if name == "涛" else []))
+                                      if name == "涛" else []),
+            code_provider=lambda: "87654321")
         self.q.bindings = self.bindings
         self.hub.robot_queue = self.q
         self.hub.set_robot({"houseGroupId": "house123@chatroom", "enabled": True})
@@ -1221,7 +1222,7 @@ class TestRobotRoutingAndBindings(unittest.TestCase):
 
         res = self.bindings.request_code("wxid_tao", "")
         self.assertTrue(res["ok"])
-        ok = self.bindings.confirm(res["code"], "涛")
+        ok = self.bindings.confirm("87654321", "涛", res["bindToken"])
         self.assertTrue(ok["ok"])
         self.assertEqual(ok["wxid"], "wxid_tao")
 
@@ -1229,7 +1230,8 @@ class TestRobotRoutingAndBindings(unittest.TestCase):
         self.assertEqual(route, {"type": "user", "id": "wxid_tao"})
 
     def test_push_writes_group_and_private_targets(self):
-        self.bindings.confirm(self.bindings.request_code("wxid_tao", "")["code"], "涛")
+        res = self.bindings.request_code("wxid_tao", "")
+        self.bindings.confirm("87654321", "涛", res["bindToken"])
         self.hub._robot_push("house", "change", "房源", "1座2334上架", target_group="",
                              user_token=self.token)
         self.hub._robot_push("meter", "low", "电表", "1座2334余额低",
@@ -1260,7 +1262,8 @@ class TestRobotRoutingAndBindings(unittest.TestCase):
         r = self.hub.test_robot("测试", "正文", self.token)
         self.assertFalse(r["ok"])
         self.assertEqual(r["error"], "robot_user_not_bound")
-        self.bindings.confirm(self.bindings.request_code("wxid_tao", "")["code"], "涛")
+        res = self.bindings.request_code("wxid_tao", "")
+        self.bindings.confirm("87654321", "涛", res["bindToken"])
         r2 = self.hub.test_robot("测试", "正文", self.token)
         self.assertTrue(r2["ok"])
         self.assertEqual(r2["target"], "wxid_tao")
@@ -1274,7 +1277,8 @@ class TestRobotAppChannel(unittest.TestCase):
         self.view, _ = self.hub.register(code="123456", username="涛", bark_key=KEY_A)
         self.token = self.view["token"]
         q = wr.RobotQueue(Path(self.tmp.name) / "robot.json", token="test-token", codes=["9823"])
-        q.bindings = wr.RobotBindings(Path(self.tmp.name) / "bind.json")
+        q.bindings = wr.RobotBindings(Path(self.tmp.name) / "bind.json",
+                                      code_provider=lambda: "87654321")
         self.hub.robot_queue = q
         self.hub.set_admin_settings({"robot": {
             "enabled": True, "houseGroupId": "12345678@chatroom",
@@ -1283,9 +1287,8 @@ class TestRobotAppChannel(unittest.TestCase):
                         "todo": True, "business": True},
             "users": [],
         }})
-        q.bindings.request_code("wxid_tao_demo_123456", "涛")
-        code = next(iter(q.bindings.doc["codes"].keys()))
-        q.bindings.confirm(code, "涛")
+        res = q.bindings.request_code("wxid_tao_demo_123456", "涛")
+        q.bindings.confirm("87654321", "涛", res["bindToken"])
         # confirm 返回 userToken 可能按用户名查；直接写入当前 nt_ 令牌，模拟绑定链接落库。
         q.bindings.doc["bindings"][self.token] = {
             "wxid": "wxid_tao_demo_123456", "wxName": "涛",

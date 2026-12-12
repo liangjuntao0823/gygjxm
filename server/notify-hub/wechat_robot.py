@@ -318,17 +318,21 @@ class RobotBindings:
 
     绑定流程：
     1. 用户私聊机器人发送「绑定」；
-    2. 插件把 wxid 交给 /api/robot/bind/request，服务端生成 6 位绑定码；
-    3. 插件把绑定码和 /bind?code=xxx 链接回复给该好友；
-    4. 用户打开链接填写 App 用户名，服务端确认后保存 wxid ↔ userToken；
-    5. 服务端再入队一条私聊消息，插件拉取后回复「绑定成功」。
+    2. 插件把 wxid 交给 /api/robot/bind/request，服务端生成一条不展示的
+       链接令牌，返回 /bind?t=xxx；
+    3. 插件只回复链接，不再自动下发绑定码；
+    4. 用户打开链接，填写后台「服务器与文件」里的 8 位机器人绑定码和
+       公寓管家用户名，服务端同时校验链接令牌与全局绑定码；
+    5. 确认后保存 wxid ↔ userToken，并入队一条私聊「绑定成功」。
     """
 
-    CODE_TTL = 600
+    TOKEN_TTL = 30 * 86400
 
-    def __init__(self, path: str | Path, user_lookup: Any = None):
+    def __init__(self, path: str | Path, user_lookup: Any = None,
+                 code_provider: Any = None):
         self.path = Path(path)
         self.user_lookup = user_lookup if callable(user_lookup) else None
+        self.code_provider = code_provider if callable(code_provider) else None
         self.lock = threading.RLock()
         self.doc = self._load()
 
@@ -402,6 +406,7 @@ class RobotBindings:
             return sorted(out, key=lambda x: x.get("boundAt") or "")
 
     def request_code(self, wxid: str, wx_name: str = "") -> dict[str, Any]:
+        """为这个微信生成绑定链接令牌；不生成/返回任何绑定码。"""
         wxid = str(wxid or "").strip()
         if not wxid or wxid.endswith("@chatroom"):
             return {"ok": False, "error": "invalid_wxid", "message": "请用微信私聊机器人，不要发在群里"}
@@ -412,34 +417,48 @@ class RobotBindings:
         with self.lock:
             self._purge_codes()
             codes = self.doc.setdefault("codes", {})
-            # 同一个微信重复发“绑定”只保留最新一个码，避免用户填错旧码。
-            for key in [k for k, v in codes.items() if (v or {}).get("wxid") == wxid]:
-                codes.pop(key, None)
-            for _ in range(20):
-                code = f"{secrets.randbelow(1000000):06d}"
-                if code not in codes:
+            # 同一微信重复发「绑定」复用同一条仍有效的链接，避免旧链接提前失效。
+            token = ""
+            for key, rec in codes.items():
+                if isinstance(rec, dict) and str(rec.get("wxid") or "") == wxid \
+                        and float(rec.get("expiresAt") or 0) > _now():
+                    token = key
                     break
-            else:
-                return {"ok": False, "error": "code_generate_failed"}
-            now = _now()
-            codes[code] = {"wxid": wxid, "wxName": str(wx_name or "")[:80],
-                           "createdAt": now, "expiresAt": now + self.CODE_TTL}
-            self._save()
-        return {"ok": True, "already": False, "code": code,
-                "expiresIn": self.CODE_TTL}
+            if not token:
+                token = secrets.token_urlsafe(24)
+                while token in codes:
+                    token = secrets.token_urlsafe(24)
+                now = _now()
+                codes[token] = {"wxid": wxid, "wxName": str(wx_name or "")[:80],
+                                "createdAt": now, "expiresAt": now + self.TOKEN_TTL}
+                self._save()
+        return {"ok": True, "already": False, "bindToken": token,
+                "expiresIn": self.TOKEN_TTL}
 
-    def confirm(self, code: str, username: str) -> dict[str, Any]:
+    def confirm(self, code: str, username: str, token: str = "") -> dict[str, Any]:
         code = str(code or "").strip()
         username = str(username or "").strip()
+        token = str(token or "").strip()
         if not code or not username:
-            return {"ok": False, "error": "missing_fields", "message": "绑定码和用户名都要填"}
+            return {"ok": False, "error": "missing_fields",
+                    "message": "机器人绑定码和用户名都要填"}
         with self.lock:
             self._purge_codes()
-            rec = (self.doc.get("codes") or {}).get(code)
+            rec = (self.doc.get("codes") or {}).get(token)
             if not isinstance(rec, dict):
-                return {"ok": False, "error": "code_invalid", "message": "绑定码不存在或已过期，回微信重新发「绑定」"}
+                return {"ok": False, "error": "link_invalid",
+                        "message": "绑定链接已失效，回微信重新发「绑定」"}
             wxid = str(rec.get("wxid") or "")
             wx_name = str(rec.get("wxName") or "")
+        expected = ""
+        if self.code_provider is not None:
+            try:
+                expected = str(self.code_provider() or "").strip()
+            except Exception:
+                expected = ""
+        if not expected or not hmac.compare_digest(code, expected):
+            return {"ok": False, "error": "robot_code_invalid",
+                    "message": "机器人绑定码不对或已过期，请到服务器后台查看最新的 8 位码"}
         matches: list[dict[str, Any]] = []
         if self.user_lookup is not None:
             try:
@@ -516,8 +535,8 @@ def _send_html(handler: Any, text: str, code: int = 200) -> bool:
     return True
 
 
-def bind_page_html(code: str = "") -> str:
-    code = html.escape(str(code or ""))
+def bind_page_html(token: str = "") -> str:
+    token = html.escape(str(token or ""))
     return f"""<!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
@@ -535,8 +554,9 @@ button{{width:100%;margin-top:18px;border:0;border-radius:12px;padding:14px;back
 #msg.err{{color:#c62828}}
 </style></head><body><div class="wrap"><div class="card">
 <h1>绑定微信通知</h1>
-<p>填写你在公寓管家里的用户名，例如「涛」或「康」。绑定后，电表、经营、待办等通知会直接发到这个微信。</p>
-<label>绑定码</label><input id="code" value="{code}" maxlength="6" inputmode="numeric">
+<p>填写服务器后台「服务器与文件」里的机器人绑定码，以及你在公寓管家里的用户名。绑定后，电表、经营、待办等通知会直接发到这个微信。</p>
+<input id="token" type="hidden" value="{token}">
+<label>机器人绑定码（8 位）</label><input id="code" maxlength="8" inputmode="numeric" placeholder="输入后台显示的 8 位绑定码" autocomplete="off">
 <label>公寓管家用户名</label><input id="username" placeholder="输入你的用户名" autocomplete="off">
 <button id="ok">确认绑定</button><div id="msg"></div>
 </div></div>
@@ -544,7 +564,7 @@ button{{width:100%;margin-top:18px;border:0;border-radius:12px;padding:14px;back
 document.getElementById('ok').onclick=async function(){{
   const msg=document.getElementById('msg'); msg.className=''; msg.textContent='提交中…';
   try{{
-    const r=await fetch('/api/robot/bind/confirm',{{method:'POST',headers:{{'Content-Type':'application/json'}},body:JSON.stringify({{code:document.getElementById('code').value.trim(),username:document.getElementById('username').value.trim()}})}});
+    const r=await fetch('/api/robot/bind/confirm',{{method:'POST',headers:{{'Content-Type':'application/json'}},body:JSON.stringify({{token:document.getElementById('token').value.trim(),code:document.getElementById('code').value.trim(),username:document.getElementById('username').value.trim()}})}});
     const d=await r.json();
     if(d.ok){{msg.textContent='绑定成功：'+d.username+'。机器人会再发一条确认消息给你。';}}
     else{{msg.className='err'; msg.textContent=d.message||d.error||'绑定失败';}}
@@ -559,8 +579,10 @@ def route_bind_page(handler: Any, queue: RobotQueue) -> bool:
     clean = parsed.path.rstrip("/") or "/"
     if clean != "/bind":
         return False
-    code = (urllib.parse.parse_qs(parsed.query).get("code") or [""])[0]
-    return _send_html(handler, bind_page_html(code))
+    qs = urllib.parse.parse_qs(parsed.query)
+    # 新链接用不展示的 t=令牌；旧 code= 链接在过渡期仍可打开。
+    token = (qs.get("t") or qs.get("code") or [""])[0]
+    return _send_html(handler, bind_page_html(token))
 
 
 
@@ -585,14 +607,15 @@ def route_request(handler: Any, method: str, path: str, queue: RobotQueue) -> bo
     if sub == "health" and method == "GET":
         return send(200, queue.stats())
 
-    # 绑定确认页是公开的，只认 6 位一次性绑定码；没有机器人令牌也能提交。
+    # 绑定确认页是公开的：链接令牌只用来识别哪个微信，绑定码必须填后台 8 位码。
     if sub == "bind/confirm" and method == "POST":
         if queue.bindings is None:
             return send(503, {"ok": False, "error": "bindings_unavailable"})
         body = handler._read_json()
         if not isinstance(body, dict):
             return send(400, {"ok": False, "error": "bad_json"})
-        res = queue.bindings.confirm(body.get("code"), body.get("username"))
+        res = queue.bindings.confirm(body.get("code"), body.get("username"),
+                                     body.get("token") or "")
         if res.get("ok"):
             # 绑定成功通知也走队列，由插件以私聊形式发回给用户。
             try:
@@ -776,7 +799,7 @@ def route_request(handler: Any, method: str, path: str, queue: RobotQueue) -> bo
             host = str(handler.headers.get("X-Forwarded-Host")
                        or handler.headers.get("Host") or "").strip()
             if host and all(c.isalnum() or c in ".-:_" for c in host):
-                res["url"] = f"http://{host}/bind?code={res.get('code')}"
+                res["url"] = f"http://{host}/bind?t={urllib.parse.quote(str(res.get('bindToken') or ''))}"
         return send(200, res)
 
     # 私聊收到「解绑」：按 wxid 解绑，不需要用户知道内部 token。

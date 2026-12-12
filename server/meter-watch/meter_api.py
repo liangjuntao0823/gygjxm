@@ -39,6 +39,12 @@ from typing import Any
 
 import meter_watch as mw
 
+try:  # 机器人绑定码：8 位、24 小时惰性轮换，存 service.json
+    import robot_bind_code as rbind
+except ImportError:
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import robot_bind_code as rbind
+
 try:  # 电表总库与充值记录
     import meter_library as mlib
 except ImportError:  # 源码树兜底
@@ -746,7 +752,11 @@ def serve(store: mw.Store, engine: mw.Engine) -> int:
 
         robot_codes = [] if code_provider is not None else [
             str(svc.get("robot_enroll_code") or "9823").strip()]
-        # 微信好友 -> 通知用户绑定关系；绑定码 6 位、10 分钟有效。
+        # 微信好友 -> 通知用户绑定关系；链接令牌只识别微信，绑定码用后台 8 位码。
+        def _robot_bind_code() -> str:
+            state = rbind.code_state(store.svc, save=store.save_service)
+            return str(state.get("robotBindCode") or "")
+
         def _bind_user_lookup(username: str) -> list[dict[str, str]]:
             want = str(username or "").strip().lower()
             if not want:
@@ -763,7 +773,8 @@ def serve(store: mw.Store, engine: mw.Engine) -> int:
             return out
 
         bindings = wrobot.RobotBindings(str(store.home / "robot_bindings.json"),
-                                        user_lookup=_bind_user_lookup)
+                                        user_lookup=_bind_user_lookup,
+                                        code_provider=_robot_bind_code)
         robot = wrobot.RobotQueue(str(store.home / "robot_queue.json"), token=robot_token,
                                   codes=robot_codes, code_provider=code_provider,
                                   token_verifier=_robot_verify, token_issuer=_robot_issue)

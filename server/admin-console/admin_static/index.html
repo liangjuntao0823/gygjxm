@@ -1286,7 +1286,7 @@ tbody td .subtitle{font-size:9.5px;color:var(--faint);margin-top:2px}
               </div>
               <div class="divider"></div>
               <div class="row" style="justify-content:space-between"><h3 style="font-size:13px;margin:0">绑定微信的用户</h3><span class="subtitle">用户私聊机器人发送「绑定」，点机器人回复的链接填写 App 用户名即可</span></div>
-              <div class="hint-box" style="margin-top:8px"><b>绑定流程</b><br>1. 用户用自己的微信私聊机器人，发送「绑定」；<br>2. 机器人回复 6 位绑定码和链接；<br>3. 用户打开链接，填写公寓管家用户名（如 涛、康）；<br>4. 绑定成功后，机器人会再发一条“绑定成功”私聊。<br>解绑：同一微信私聊机器人发送「解绑」。</div>
+              <div class="hint-box" style="margin-top:8px"><b>绑定流程</b><br>1. 用户用自己的微信私聊机器人，发送「绑定」；<br>2. 机器人回复绑定链接；<br>3. 用户打开链接，填写服务器后台「服务器与文件」里的 8 位机器人绑定码和公寓管家用户名；<br>4. 绑定成功后，机器人会再发一条“绑定成功”私聊。<br>解绑：同一微信私聊机器人发送「解绑」。</div>
               <div class="table-wrap" style="margin-top:8px"><table id="robot-users"><thead><tr><th>App 用户</th><th>绑定的微信</th><th>启用</th><th>状态</th><th>操作</th></tr></thead><tbody></tbody></table></div>
               <div class="divider"></div>
               <div class="row" style="justify-content:space-between"><h3 style="font-size:13px;margin:0">测试推送</h3><span class="subtitle">服务器只写入队列，真正发送由手机插件完成</span></div>
@@ -1352,10 +1352,11 @@ tbody td .subtitle{font-size:9.5px;color:var(--faint);margin-top:2px}
           <div class="kpis" id="sys-stats"></div>
           <div class="card"><div class="card-head"><div class="card-title"><b>服务进程</b><span>meter-watch、麻将与推送中继运行状态</span></div></div><div class="table-wrap" style="margin-top:10px"><table id="sys-svc"><thead><tr><th>服务</th><th>状态</th><th>子状态</th><th>PID</th><th>内存</th><th>操作</th></tr></thead><tbody></tbody></table></div></div>
           <div class="card">
-            <div class="card-head"><div class="card-title"><b>App 设备接入</b><span>公寓管家 App 新设备首次绑定用 · 读写权限 · 24 小时自动轮换</span></div></div>
+            <div class="card-head"><div class="card-title"><b>设备与机器人接入</b><span>公寓管家 App 新设备首次绑定用 · 机器人微信绑定用 · 读写权限 · 24 小时自动轮换</span></div></div>
             <div class="form-grid" style="margin-top:12px">
               <div class="field"><label>App 设备授权码（8 位）</label><div class="row" style="gap:8px"><code id="meter-code" class="kpi-code">读取中…</code><button class="row-btn" id="meter-code-copy">复制</button></div><div class="subtitle" id="meter-code-ttl" style="margin-top:6px">读取中…</div></div>
               <div class="field"><label>轮换</label><div class="row"><button class="btn ghost sm" id="meter-rotate">立即轮换</button><span class="subtitle">旧码立即失效；已绑定 App 不受影响</span></div><div class="subtitle" style="margin-top:6px">只给公寓管家 App 用，不要填进微信插件/第三方工具。</div></div>
+              <div class="field full"><label>机器人绑定码（8 位）</label><div class="row" style="gap:8px"><code id="robot-bind-code" class="kpi-code">读取中…</code><button class="row-btn" id="robot-bind-code-copy">复制</button><button class="row-btn" id="robot-bind-code-rotate">轮换</button></div><div class="subtitle" id="robot-bind-code-ttl" style="margin-top:6px">读取中…</div><div class="subtitle" style="margin-top:6px">用户微信私聊机器人发「绑定」后，在打开的链接里填这个码；只给微信机器人绑定用，不要填进 App。</div></div>
             </div>
           </div>
           <div class="card">
@@ -1486,7 +1487,7 @@ const STATE = {
   usersQuery:'', auditQuery:'', currentTab:'dashboard', remindersBoard:'business',
   commands:[], commandIndex:0
 };
-let codeTimer=null;
+let codeTimer=null,robotCodeTimer=null;
 
 function esc(v){
   return String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -1516,21 +1517,40 @@ function relTime(v){
   if(diff<86400*7)return Math.floor(diff/86400)+' 天前';
   return fmtTime(v);
 }
-function renderEnrollCode(c){
-  const code=$('meter-code');if(!code)return;
-  const value=String(c?.enrollCode||'').trim();
+function renderRobotBindCode(c){
+  const code=$('robot-bind-code');if(!code)return;
+  const value=String(c?.robotBindCode||'').trim();
   if(value){
     code.textContent=value;
-    if(c?.remainingSec!==undefined)startCodeCountdown(c.remainingSec);
+    if(c?.robotBindRemainingSec!==undefined)startRobotCodeCountdown(c.robotBindRemainingSec);
   }else{
     code.textContent='读取失败';
-    const ttl=$('meter-code-ttl');if(ttl)ttl.textContent='';
+    const ttl=$('robot-bind-code-ttl');if(ttl)ttl.textContent='';
   }
 }
+function renderEnrollCode(c){
+  const code=$('meter-code');
+  if(code){
+    const value=String(c?.enrollCode||'').trim();
+    if(value){
+      code.textContent=value;
+      if(c?.remainingSec!==undefined)startCodeCountdown(c.remainingSec);
+    }else{
+      code.textContent='读取失败';
+      const ttl=$('meter-code-ttl');if(ttl)ttl.textContent='';
+    }
+  }
+  renderRobotBindCode(c);
+}
 async function loadEnrollCode(){
-  const code=$('meter-code');if(!code)return;
+  if(!$('meter-code')&&!$('robot-bind-code'))return;
   try{renderEnrollCode(await api('/admin/api/meter/code'))}
-  catch(e){code.textContent='读取失败';const ttl=$('meter-code-ttl');if(ttl)ttl.textContent=''}
+  catch(e){
+    if($('meter-code'))$('meter-code').textContent='读取失败';
+    if($('meter-code-ttl'))$('meter-code-ttl').textContent='';
+    if($('robot-bind-code'))$('robot-bind-code').textContent='读取失败';
+    if($('robot-bind-code-ttl'))$('robot-bind-code-ttl').textContent='';
+  }
 }
 function startCodeCountdown(sec){
   clearInterval(codeTimer);
@@ -1543,6 +1563,18 @@ function startCodeCountdown(sec){
   };
   tick();
   codeTimer=setInterval(tick,1000);
+}
+function startRobotCodeCountdown(sec){
+  clearInterval(robotCodeTimer);
+  let left=Math.max(0,Math.floor(sec));
+  const tick=()=>{
+    const el=$('robot-bind-code-ttl');
+    if(el)el.textContent=fmtRemain(left);
+    if(left<=0){clearInterval(robotCodeTimer);robotCodeTimer=null;loadEnrollCode();return}
+    left--;
+  };
+  tick();
+  robotCodeTimer=setInterval(tick,1000);
 }
 
 async function api(path, opts={}){
@@ -3164,6 +3196,18 @@ $('meter-code-copy').onclick=()=>{
   const ta=document.createElement('textarea');ta.value=text;document.body.appendChild(ta);ta.select();
   try{document.execCommand('copy');toast('已复制 App 设备授权码')}catch(e){toast('复制失败，请手动选中',true)}
   ta.remove();
+};
+$('robot-bind-code-copy').onclick=()=>{
+  const text=($('robot-bind-code').textContent||'').trim();
+  if(!text||text==='读取中…'){toast('机器人绑定码还没读出来',true);return}
+  if(navigator.clipboard&&navigator.clipboard.writeText){navigator.clipboard.writeText(text).then(()=>toast('已复制机器人绑定码'),()=>toast('复制失败，请手动选中',true));return}
+  const ta=document.createElement('textarea');ta.value=text;document.body.appendChild(ta);ta.select();
+  try{document.execCommand('copy');toast('已复制机器人绑定码')}catch(e){toast('复制失败，请手动选中',true)}
+  ta.remove();
+};
+$('robot-bind-code-rotate').onclick=async()=>{
+  if(!await uiConfirm('立即轮换机器人绑定码？旧码即刻失效。\n已绑定微信不受影响。',{okText:'立即轮换'}))return;
+  await api('/admin/api/meter/robot-code/rotate',{method:'POST'});toast('机器人绑定码已轮换');loadEnrollCode();
 };
 
 /* ---------- 服务器 ---------- */

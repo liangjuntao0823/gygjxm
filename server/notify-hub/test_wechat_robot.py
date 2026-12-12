@@ -162,18 +162,21 @@ class RobotRouteTest(unittest.TestCase):
         self.q.bindings = wr.RobotBindings(
             Path(self.tmp.name) / "b.json",
             user_lookup=lambda name: [{"token": "nt_tao", "username": "涛"}]
-            if name == "涛" else [])
+            if name == "涛" else [],
+            code_provider=lambda: "87654321")
         h = FakeHandler("/api/robot/bind/request", token="test-token",
                         body={"wxid": "wxid_tao", "wxName": "涛的微信"})
         h.headers["Host"] = "114.132.200.210:8082"
         self.assertTrue(wr.route_request(h, "POST", "/api/robot/bind/request", self.q))
         self.assertEqual(h.code, 200)
         self.assertTrue(h.sent["ok"])
-        self.assertRegex(h.sent["code"], r"^\d{6}$")
-        self.assertIn("/bind?code=", h.sent["url"])
+        self.assertNotIn("code", h.sent)
+        self.assertRegex(h.sent["bindToken"], r"^[A-Za-z0-9_-]{20,}$")
+        self.assertIn("/bind?t=", h.sent["url"])
 
-        code = h.sent["code"]
-        h = FakeHandler("/api/robot/bind/confirm", body={"code": code, "username": "涛"})
+        token = h.sent["bindToken"]
+        h = FakeHandler("/api/robot/bind/confirm",
+                        body={"token": token, "code": "87654321", "username": "涛"})
         self.assertTrue(wr.route_request(h, "POST", "/api/robot/bind/confirm", self.q))
         self.assertEqual(h.code, 200)
         self.assertTrue(h.sent["ok"])

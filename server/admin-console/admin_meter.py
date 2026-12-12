@@ -26,9 +26,11 @@ from typing import Any
 
 try:
     from meter_room import room_fields
+    import robot_bind_code
 except ImportError:  # 源码树/单测兜底
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "meter-watch"))
     from meter_room import room_fields
+    import robot_bind_code
 
 CODE_ROTATE_SEC = 24 * 3600
 
@@ -63,11 +65,13 @@ class MeterConsole:
         svc = self.store.svc
         rotated = float(svc.get("enroll_code_rotated_at") or 0.0)
         remaining = max(0, int(CODE_ROTATE_SEC - (time.time() - rotated))) if rotated else CODE_ROTATE_SEC
+        robot = robot_bind_code.code_state(svc, save=self.store.save_service)
         return {
             "enrollCode": str(svc.get("enroll_code") or ""),
             "rotatedAt": rotated,
             "remainingSec": remaining,
             "rotateIntervalSec": CODE_ROTATE_SEC,
+            **robot,
         }
 
     def rotate_code(self) -> dict[str, Any]:
@@ -75,6 +79,11 @@ class MeterConsole:
         svc = self.store.svc
         return {"ok": True, "enrollCode": str(svc.get("enroll_code") or ""),
                 "rotatedAt": float(svc.get("enroll_code_rotated_at") or 0.0)}
+
+    def rotate_robot_code(self) -> dict[str, Any]:
+        svc = self.store.svc
+        robot = robot_bind_code.code_state(svc, save=self.store.save_service, force=True)
+        return {"ok": True, **robot}
 
     def _maybe_rotate(self, force: bool) -> None:
         svc = self.store.svc

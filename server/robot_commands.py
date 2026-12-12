@@ -156,7 +156,7 @@ DEFAULT_COMMANDS: list[dict[str, Any]] = [
           ["战绩"], mode="contains", order=8),
 
     # 插件固定（只展示，不可改）
-    _item("plugin.bind", "plugin", "绑定", "插件收到「绑定」后向服务端申请 6 位绑定码",
+    _item("plugin.bind", "plugin", "绑定", "插件收到「绑定」后回复绑定链接，用户在链接里填后台 8 位机器人绑定码",
           ["绑定"], editable=False, order=1),
     _item("plugin.unbind", "plugin", "解绑", "插件直接解除当前微信与账号的绑定",
           ["解绑"], editable=False, order=2),

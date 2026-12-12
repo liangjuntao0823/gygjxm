@@ -10,7 +10,7 @@ const STATE = {
   usersQuery:'', auditQuery:'', currentTab:'dashboard', remindersBoard:'business',
   commands:[], commandIndex:0
 };
-let codeTimer=null;
+let codeTimer=null,robotCodeTimer=null;
 
 function esc(v){
   return String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -40,21 +40,40 @@ function relTime(v){
   if(diff<86400*7)return Math.floor(diff/86400)+' 天前';
   return fmtTime(v);
 }
-function renderEnrollCode(c){
-  const code=$('meter-code');if(!code)return;
-  const value=String(c?.enrollCode||'').trim();
+function renderRobotBindCode(c){
+  const code=$('robot-bind-code');if(!code)return;
+  const value=String(c?.robotBindCode||'').trim();
   if(value){
     code.textContent=value;
-    if(c?.remainingSec!==undefined)startCodeCountdown(c.remainingSec);
+    if(c?.robotBindRemainingSec!==undefined)startRobotCodeCountdown(c.robotBindRemainingSec);
   }else{
     code.textContent='读取失败';
-    const ttl=$('meter-code-ttl');if(ttl)ttl.textContent='';
+    const ttl=$('robot-bind-code-ttl');if(ttl)ttl.textContent='';
   }
 }
+function renderEnrollCode(c){
+  const code=$('meter-code');
+  if(code){
+    const value=String(c?.enrollCode||'').trim();
+    if(value){
+      code.textContent=value;
+      if(c?.remainingSec!==undefined)startCodeCountdown(c.remainingSec);
+    }else{
+      code.textContent='读取失败';
+      const ttl=$('meter-code-ttl');if(ttl)ttl.textContent='';
+    }
+  }
+  renderRobotBindCode(c);
+}
 async function loadEnrollCode(){
-  const code=$('meter-code');if(!code)return;
+  if(!$('meter-code')&&!$('robot-bind-code'))return;
   try{renderEnrollCode(await api('/admin/api/meter/code'))}
-  catch(e){code.textContent='读取失败';const ttl=$('meter-code-ttl');if(ttl)ttl.textContent=''}
+  catch(e){
+    if($('meter-code'))$('meter-code').textContent='读取失败';
+    if($('meter-code-ttl'))$('meter-code-ttl').textContent='';
+    if($('robot-bind-code'))$('robot-bind-code').textContent='读取失败';
+    if($('robot-bind-code-ttl'))$('robot-bind-code-ttl').textContent='';
+  }
 }
 function startCodeCountdown(sec){
   clearInterval(codeTimer);
@@ -67,6 +86,18 @@ function startCodeCountdown(sec){
   };
   tick();
   codeTimer=setInterval(tick,1000);
+}
+function startRobotCodeCountdown(sec){
+  clearInterval(robotCodeTimer);
+  let left=Math.max(0,Math.floor(sec));
+  const tick=()=>{
+    const el=$('robot-bind-code-ttl');
+    if(el)el.textContent=fmtRemain(left);
+    if(left<=0){clearInterval(robotCodeTimer);robotCodeTimer=null;loadEnrollCode();return}
+    left--;
+  };
+  tick();
+  robotCodeTimer=setInterval(tick,1000);
 }
 
 async function api(path, opts={}){

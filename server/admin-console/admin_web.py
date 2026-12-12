@@ -208,6 +208,8 @@ def _audit_write_request(admin: Any, actor: str, method: str, path: str) -> None
         target = "远程配置"
     elif rest == "meter/code/rotate":
         action, target = "rotate", "接入码"
+    elif rest == "meter/robot-code/rotate":
+        action, target = "rotate", "机器人绑定码"
     elif rest.startswith("meter/tenants/"):
         target = "电表值守"
     elif rest.startswith("house/users/"):
@@ -595,6 +597,9 @@ def route_request(handler: Any, method: str, path: str, admin: Any) -> bool:
         return True
     if path == PREFIX + "/api/meter/code/rotate" and method == "POST":
         _send_json(handler, 200, {"ok": True, **admin.meter.rotate_code()})
+        return True
+    if path == PREFIX + "/api/meter/robot-code/rotate" and method == "POST":
+        _send_json(handler, 200, {"ok": True, **admin.meter.rotate_robot_code()})
         return True
     if path == PREFIX + "/api/meter/export" and method == "GET":
         data, fname = admin.meter.snapshot_export()

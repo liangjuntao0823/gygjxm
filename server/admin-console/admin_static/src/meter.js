@@ -644,6 +644,18 @@ $('meter-code-copy').onclick=()=>{
   try{document.execCommand('copy');toast('已复制 App 设备授权码')}catch(e){toast('复制失败，请手动选中',true)}
   ta.remove();
 };
+$('robot-bind-code-copy').onclick=()=>{
+  const text=($('robot-bind-code').textContent||'').trim();
+  if(!text||text==='读取中…'){toast('机器人绑定码还没读出来',true);return}
+  if(navigator.clipboard&&navigator.clipboard.writeText){navigator.clipboard.writeText(text).then(()=>toast('已复制机器人绑定码'),()=>toast('复制失败，请手动选中',true));return}
+  const ta=document.createElement('textarea');ta.value=text;document.body.appendChild(ta);ta.select();
+  try{document.execCommand('copy');toast('已复制机器人绑定码')}catch(e){toast('复制失败，请手动选中',true)}
+  ta.remove();
+};
+$('robot-bind-code-rotate').onclick=async()=>{
+  if(!await uiConfirm('立即轮换机器人绑定码？旧码即刻失效。\n已绑定微信不受影响。',{okText:'立即轮换'}))return;
+  await api('/admin/api/meter/robot-code/rotate',{method:'POST'});toast('机器人绑定码已轮换');loadEnrollCode();
+};
 
 /* ---------- 服务器 ---------- */
 async function loadSys(){

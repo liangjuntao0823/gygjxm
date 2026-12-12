@@ -339,6 +339,16 @@ class MeterConsoleTests(unittest.TestCase):
         self.assertTrue(res["ok"])
         self.assertNotEqual(res["enrollCode"], before)
         self.assertRegex(res["enrollCode"], r"^\d{8}$")
+        # 机器人绑定码独立 8 位、可单独轮换
+        self.assertRegex(info2["robotBindCode"], r"^\d{8}$")
+        before_robot = info2["robotBindCode"]
+        r2 = mc.rotate_robot_code()
+        self.assertTrue(r2["ok"])
+        self.assertNotEqual(r2["robotBindCode"], before_robot)
+        self.assertRegex(r2["robotBindCode"], r"^\d{8}$")
+        # 25 小时不轮换时自动换新
+        store.svc["robot_bind_code_rotated_at"] = time.time() - 25 * 3600
+        self.assertNotEqual(mc.code_info()["robotBindCode"], r2["robotBindCode"])
 
     def test_snapshot_export(self) -> None:
         _, _, mc = self._build()
