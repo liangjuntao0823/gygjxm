@@ -25,7 +25,7 @@
 - `GET /api/robot/health`：不需要令牌，查看队列状态
 - `GET /api/robot/pull?since=<lastId>&limit=20`：需要 `Authorization: Bearer <robot_token>`
 - `POST /api/robot/ack`：发送成功后回执 `{"ids":[1,2]}`
-- `POST /api/robot/token`：填后台「外部只读接入」的 4 位只读码（示例值 `0000`），返回 `scope: robot` 的专用令牌（插件自动调用）
+- `POST /api/robot/token`：填后台「外部只读接入」的 4 位只读码（示例值 `9823`），返回 `scope: robot` 的专用令牌（插件自动调用）
 - `POST /api/robot/bind/request`：插件收到私聊「绑定」后调用，`{wxid,wxName}` → `{code,url}`
 - `POST /api/robot/bind/confirm`：绑定页提交 `{code,username}`，成功后入队一条私聊「绑定成功」
 - `POST /api/robot/bind/unbind`：按 `wxid` 解绑
@@ -64,7 +64,7 @@ killall -9 WeChat 2>/dev/null || true
 
 1. 装好后有两个入口：任意聊天页右上角的蓝色「机器人」悬浮按钮（在群里打开就能直接抓当前群；微信自绘导航栏不认 navigationItem，所以改成贴在聊天页右上角），或「收纳插件」插件箱里的「微信推送机器人」。
 2. 服务器地址默认 `http://114.132.200.210:8082`，第一次用改成自己的服务器地址。
-3. 填后台「只读接入」的 4 位接入码（示例值 `0000`），点「用只读码获取 / 更新令牌」。只认这一个码；8 位 App 接入码不要填进来。
+3. 填后台「只读接入」的 4 位接入码（示例值 `9823`），点「用只读码获取 / 更新令牌」。只认这一个码；8 位 App 接入码不要填进来。
 4. 在目标房源群里点右上角「机器人」打开设置，点「抓当前群 ID」；抓到 `xxxxxxxx@chatroom` 后点「复制当前群 ID」，去后台「房源播报群 ID」粘贴保存。
 5. 用户用自己的微信私聊机器人发送「绑定」，机器人回复 6 位绑定码和链接；打开链接填公寓管家用户名（涛、康等），提交后机器人再私聊一条「绑定成功」。
 6. 后台「推送中心 → 微信机器人」点「测试房源群」应进群；用户行点「测试私聊」应进对应微信。

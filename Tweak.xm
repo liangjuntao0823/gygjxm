@@ -1116,7 +1116,7 @@ static UILabel *HBLabel(NSString *text, UIFont *font, UIColor *color) {
     [super viewWillAppear:animated];
     self.urlField.text = HBStr(kBaseURL) ?: kDefaultBase;
     NSString *code = HBStr(kCode);
-    if (code.length != 4) code = @"0000";
+    if (code.length != 4) code = @"9823";
     self.codeField.text = code;
     // 房源兜底群只认用户显式点「抓当前群」保存的值；打开面板不再自动跟随当前群。
     self.groupField.text = HBStr(kGroupID) ?: @"";
@@ -1257,7 +1257,7 @@ static UILabel *HBLabel(NSString *text, UIFont *font, UIColor *color) {
     self.codeField = [self pillFieldWithFont:[UIFont monospacedSystemFontOfSize:15 weight:UIFontWeightBold]
                                    alignment:NSTextAlignmentCenter];
     self.codeField.keyboardType = UIKeyboardTypeNumberPad;
-    self.codeField.placeholder = @"0000";
+    self.codeField.placeholder = @"9823";
     self.codeField.delegate = self;
 
     self.groupField = [self pillFieldWithFont:[UIFont monospacedSystemFontOfSize:10 weight:UIFontWeightRegular]
