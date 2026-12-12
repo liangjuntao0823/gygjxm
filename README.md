@@ -11,7 +11,7 @@ powershell -ExecutionPolicy Bypass -File scripts/fetch-ffmpeg.ps1
 dotnet build GongyuPcUploader.csproj
 ```
 
-`ffmpeg.exe` 约 163MB，超过 GitHub 单文件限制，所以不进仓库；构建前用上面的脚本下载到 `Assets/ffmpeg.exe`。
+`ffmpeg.exe` 约 163MB，超过 GitHub 单文件限制，所以不进仓库；构建前用上面的脚本下载到 `Assets/ffmpeg.exe`；脚本固定下载生产同版本 `N-128837-g986bab2b47-20261112`，并校验 SHA256。
 
 ## 发布
 

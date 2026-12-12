@@ -29,7 +29,7 @@
   </ItemGroup>
 
   <ItemGroup>
-    <EmbeddedResource Include="Assets/ffmpeg.exe" LogicalName="GongyuPcUploader.ffmpeg.exe" Condition="Exists('Assets/ffmpeg.exe')" />
+    <EmbeddedResource Include="Assets/ffmpeg.exe" LogicalName="GongyuPcUploader.ffmpeg.exe" />
     <AvaloniaResource Include="Assets/icon.png" Condition="Exists('Assets/icon.png')" />
   </ItemGroup>
 </Project>
