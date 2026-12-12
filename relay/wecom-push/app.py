@@ -38,7 +38,7 @@ CALLBACK_TOKEN = os.environ.get("WECOM_CALLBACK_TOKEN", "").strip()
 CALLBACK_AES_KEY = os.environ.get("WECOM_CALLBACK_AES_KEY", "").strip()
 HOST = os.environ.get("WECOM_HOST", "127.0.0.1")
 PORT = int(os.environ.get("WECOM_PORT", "8090"))
-PUBLIC_URL = os.environ.get("WECOM_PUBLIC_URL", "http://your-server.example.com/wecom/")
+PUBLIC_URL = os.environ.get("WECOM_PUBLIC_URL", "http://114.132.93.85/wecom/")
 QYAPI = "https://qyapi.weixin.qq.com/cgi-bin"
 
 _state_lock = threading.Lock()
@@ -185,7 +185,7 @@ def _friendly_error(errcode: Any, errmsg: Any) -> str:
         "40014": "access_token无效，请重试",
         "42001": "access_token已过期，请重试",
         "60011": "应用没有权限，请检查应用可见范围",
-        "60020": "服务器IP不在应用的可信IP列表。请到企业微信后台 → 应用 → 企业可信IP，加入 your-server.example.com",
+        "60020": "服务器IP不在应用的可信IP列表。请到企业微信后台 → 应用 → 企业可信IP，加入 114.132.93.85",
         "81013": "接收成员UserID不正确，或该成员不在应用可见范围内",
         "45009": "企业微信接口调用超过频率限制，请稍后再试",
         "301002": "应用不存在或AgentId不正确",
@@ -339,7 +339,7 @@ li{margin:7px 0}
         <li>企业微信管理后台 →「我的企业」→ 复制<b>企业ID</b>。</li>
         <li>「应用管理」→ 自建 → 创建应用，名字随便，比如「公寓管家推送」。</li>
         <li>进应用详情，复制 <b>AgentId</b> 和 <b>Secret</b>。</li>
-        <li>应用「可见范围」把自己加进去；「企业可信IP」加入 <span class="mono">your-server.example.com</span>。</li>
+        <li>应用「可见范围」把自己加进去；「企业可信IP」加入 <span class="mono">114.132.93.85</span>。</li>
         <li>「我的企业」→「微信插件」→ 获取邀请关注二维码，用微信扫码关注。</li>
         <li>「通讯录」里点开自己，复制 <b>UserID</b>（不是姓名、不是手机号），填到上面。</li>
       </ol>

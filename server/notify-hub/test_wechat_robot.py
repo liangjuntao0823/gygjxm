@@ -165,7 +165,7 @@ class RobotRouteTest(unittest.TestCase):
             if name == "涛" else [])
         h = FakeHandler("/api/robot/bind/request", token="test-token",
                         body={"wxid": "wxid_tao", "wxName": "涛的微信"})
-        h.headers["Host"] = "your-server.example.com:8082"
+        h.headers["Host"] = "114.132.93.85:8082"
         self.assertTrue(wr.route_request(h, "POST", "/api/robot/bind/request", self.q))
         self.assertEqual(h.code, 200)
         self.assertTrue(h.sent["ok"])

@@ -13,7 +13,7 @@ Environment=WECOM_STATE=/opt/wecom-push/state.json
 Environment=WECOM_HOST=127.0.0.1
 Environment=WECOM_PORT=8090
 Environment=WECOM_SETUP_PAGE=0
-Environment=WECOM_PUBLIC_URL=http://your-server.example.com/wecom/
+Environment=WECOM_PUBLIC_URL=http://114.132.93.85/wecom/
 ExecStart=/usr/bin/python3 /opt/wecom-push/app.py
 Restart=always
 RestartSec=3

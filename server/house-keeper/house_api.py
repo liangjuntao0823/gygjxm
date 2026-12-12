@@ -48,7 +48,7 @@ MEDIA_BODY_LIMIT = 500 * 1024 * 1024
 BACKUP_BODY_LIMIT = 8 * 1024 * 1024 * 1024
 # 备份目录归属：当前单库固定 default；阶段 D 可按令牌隔离
 BACKUP_OWNER = "default"
-# 对外分享域名（微信抓取只用 80/443）。由 systemd 注入，例如 http://your-server.example.com；
+# 对外分享域名（微信抓取只用 80/443）。由 systemd 注入，例如 http://114.132.93.85；
 # 为空时仍按请求 Host 生成，保持旧行为。
 PUBLIC_ORIGIN = (os.environ.get("HOUSE_PUBLIC_ORIGIN") or "").strip().rstrip("/")
 # 是否信任反向代理写入的 X-Forwarded-For。默认不信任，避免客户端伪造随机 IP

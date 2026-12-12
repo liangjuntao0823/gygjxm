@@ -7,14 +7,14 @@
 - 代码：`/opt/wecom-push/app.py`
 - 配置：`/opt/wecom-push/state.json`（权限 600，内含 Secret）
 - 服务：`systemctl status wecom-push`
-- 对外入口：`http://your-server.example.com/wecom/`（独立配置页已关闭，访问会返回 404；API 仍由后台代理，需 `X-Setup-Token`）
+- 对外入口：`http://114.132.93.85/wecom/`（独立配置页已关闭，访问会返回 404；API 仍由后台代理，需 `X-Setup-Token`）
 
 ## 第一次配置（后台「推送通道 → 企业微信通道」里也有提示）
 
 1. 企业微信管理后台 →「我的企业」→ 复制**企业ID**（corpid，ww 开头）。
 2. 「应用管理」→ 自建 → 创建应用，例如「公寓管家推送」。
 3. 进应用详情，复制 **AgentId** 和 **Secret**。
-4. 应用「可见范围」把自己加进去；「企业可信IP」加入 `your-server.example.com`。
+4. 应用「可见范围」把自己加进去；「企业可信IP」加入 `114.132.93.85`。
 5. 「我的企业」→「微信插件」→ 获取邀请关注二维码，用微信扫码关注。
 6. 「通讯录」里点开自己，复制 **UserID**（不是姓名/手机号）。
 7. 打开公寓管家后台「推送通道 → 企业微信通道」，填入 corpid / AgentId / Secret / 默认接收人，保存并验证。

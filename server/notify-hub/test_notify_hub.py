@@ -53,11 +53,11 @@ class TestParseBarkKey(unittest.TestCase):
         self.assertEqual(nh.parse_bark_key(KEY_A), KEY_A)
 
     def test_full_push_url(self):
-        url = f"http://your-server.example.com:8081/{KEY_A}/%E6%A0%87%E9%A2%98/%E6%AD%A3%E6%96%87"
+        url = f"http://114.132.93.85:8081/{KEY_A}/%E6%A0%87%E9%A2%98/%E6%AD%A3%E6%96%87"
         self.assertEqual(nh.parse_bark_key(url), KEY_A)
 
     def test_host_key_title_without_scheme(self):
-        self.assertEqual(nh.parse_bark_key(f"your-server.example.com:8081/{KEY_B}/标题/正文"), KEY_B)
+        self.assertEqual(nh.parse_bark_key(f"114.132.93.85:8081/{KEY_B}/标题/正文"), KEY_B)
 
     def test_url_inside_text(self):
         self.assertEqual(nh.parse_bark_key(f"复制 Bark 链接 https://api.day.app/{KEY_C} 查看"), KEY_C)
