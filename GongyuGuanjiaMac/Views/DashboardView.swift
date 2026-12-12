@@ -39,7 +39,7 @@ struct DashboardView: View {
     // MARK: 顶栏
     @State private var currentTime = Date()
     @State private var showRefreshTip = false
-    @State private var userTitle = "A0-米兰租赁测试用户13800000000"
+    @State private var userTitle = "A0-米兰租赁梁涛13288251132"
     @State private var userSubtitle = "选择大于一切，专业省心租好房"
     @State private var editText = ""
     @State private var showEditTitle = false

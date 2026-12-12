@@ -818,7 +818,7 @@ struct WatermarkSettings: Codable, Equatable {
     var offsetX: Double
     var offsetY: Double
 
-    static let defaultText = "测试用户-13800000000"
+    static let defaultText = "梁涛-13288251132"
     static let `default` = WatermarkSettings(enabled: true, text: defaultText, fontSize: 14, opacity: 0.5, position: .bottomRight, offsetX: 12, offsetY: 12)
 }
 
@@ -1209,16 +1209,16 @@ extension CosUploader {
     }
 }
 
-// MARK: - 名片姓名电话（设置页可编辑，默认测试用户/13800000000）
+// MARK: - 名片姓名电话（设置页可编辑，默认梁涛/13288251132）
 
 enum ShareNameStore {
     static var displayName: String {
         let v = (KeychainStore.load(KeychainKey.shareName) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        return v.isEmpty ? "测试用户" : v
+        return v.isEmpty ? "梁涛" : v
     }
     static var displayPhone: String {
         let v = (KeychainStore.load(KeychainKey.sharePhone) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        return v.isEmpty ? "13800000000" : v
+        return v.isEmpty ? "13288251132" : v
     }
     static func save(name: String, phone: String) {
         _ = KeychainStore.save(name, for: KeychainKey.shareName)
@@ -1754,8 +1754,8 @@ extension CosUploader {
           <div class="top">
             <div class="avatar" id="avatar">梁</div>
             <div>
-              <div class="nm" id="nameText">测试用户</div>
-              <div class="ph-t" id="phoneText">13800000000</div>
+              <div class="nm" id="nameText">梁涛</div>
+              <div class="ph-t" id="phoneText">13288251132</div>
               <div style="font-size:12px;color:#8a919e;margin-top:2px;">微信同号 · 24小时可约看房</div>
             </div>
           </div>
@@ -1829,7 +1829,7 @@ extension CosUploader {
           fetch(FETCH_URL).then(function(r){ return r.json(); }).then(function(d){
             ROOMS = (d && d.rooms) || [];
             buildFilters(); render();
-            var name = (d && d.name) || "测试用户"; var phone = (d && d.phone) || "13800000000";
+            var name = (d && d.name) || "梁涛"; var phone = (d && d.phone) || "13288251132";
             document.getElementById("nameText").textContent = name;
             document.getElementById("phoneText").textContent = phone;
             var a = document.getElementById("avatar"); a.textContent = name.length ? name[0] : "梁";

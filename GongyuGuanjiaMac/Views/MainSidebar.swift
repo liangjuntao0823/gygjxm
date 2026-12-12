@@ -154,7 +154,7 @@ struct InitWizardView: View {
     @State private var region = "ap-hongkong"
     @State private var secretId = ""
     @State private var secretKey = ""
-    @State private var customDomain = "share.example.com"
+    @State private var customDomain = "share.fangyuan88.site"
     @State private var functionURL = ""
     @State private var username = ""
     @State private var testing = false
@@ -187,7 +187,7 @@ struct InitWizardView: View {
                 TextField("地域（如 ap-hongkong）", text: $region)
                 SecureField("SecretId", text: $secretId)
                 SecureField("SecretKey", text: $secretKey)
-                TextField("自定义域名（如 share.example.com）", text: $customDomain)
+                TextField("自定义域名（如 share.fangyuan88.site）", text: $customDomain)
                 TextField("云函数地址", text: $functionURL)
             }
             .textFieldStyle(.roundedBorder)

@@ -287,7 +287,7 @@ struct SettingsView: View {
                             }
                             HStack(spacing: 10) {
                                 Text("开发者").font(.system(size: 15, weight: .medium)).foregroundColor(.themeText2)
-                                Text("测试用户").font(.system(size: 15, weight: .medium)).foregroundColor(.themeText)
+                                Text("梁涛").font(.system(size: 15, weight: .medium)).foregroundColor(.themeText)
                                 Spacer()
                             }
                             HStack(spacing: 10) {
