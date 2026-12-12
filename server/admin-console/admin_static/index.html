@@ -3212,6 +3212,7 @@ $('robot-bind-code-rotate').onclick=async()=>{
 
 /* ---------- 服务器 ---------- */
 async function loadSys(){
+  loadEnrollCode();
   try{
     const [o,s,a]=await Promise.all([api('/admin/api/sys/overview'),api('/admin/api/sys/services'),api('/admin/api/sys/audit')]);
     const ov=o.overview||{};
