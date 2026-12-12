@@ -65,8 +65,8 @@
         <StackPanel Spacing="13">
           <StackPanel>
             <TextBlock Classes="label" Text="服务器地址"/>
-            <TextBox Name="ServerBox" PlaceholderText="http://your-server.example.com:8082"/>
-            <TextBlock Classes="hint" Text="填到端口即可，例如 http://your-server.example.com:8082；末尾不要带 /api。"/>
+            <TextBox Name="ServerBox" PlaceholderText="http://114.132.200.210:8082"/>
+            <TextBlock Classes="hint" Text="填到端口即可，例如 http://114.132.200.210:8082；末尾不要带 /api。"/>
           </StackPanel>
 
           <StackPanel>

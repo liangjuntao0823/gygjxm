@@ -38,7 +38,7 @@ public sealed class ServerHouseClient : IDisposable
         {
             ["code"] = trimmed,
             ["device"] = "Windows",
-            ["username"] = string.IsNullOrWhiteSpace(username) ? "测试用户" : username.Trim()
+            ["username"] = string.IsNullOrWhiteSpace(username) ? "涛" : username.Trim()
         };
         var (status, body) = await SendJsonAsync(HttpMethod.Post, "/api/meter/enroll", payload, auth: false, ct);
         if (status == HttpStatusCode.Forbidden)

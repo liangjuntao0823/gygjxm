@@ -19,8 +19,8 @@ dotnet build GongyuPcUploader.csproj
 dotnet publish GongyuPcUploader.csproj -c Release -r win-x64 --self-contained true
 ```
 
-## 已脱敏
+## 生产配置
 
-默认服务器地址已改为 `your-server.example.com`，首次打开在设置页填自己的服务器地址和接入码。
+默认服务器地址为 `http://114.132.200.210:8082`，默认房源负责人是 `涛`，首次打开可在设置页修改。
 
 仓库不包含 `bin/`、`obj/`、`dist/`、安装包和真实令牌。

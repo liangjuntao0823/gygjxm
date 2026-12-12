@@ -9,9 +9,9 @@ public sealed class AppSettings
     /// <summary>电脑端固定设备标识，服务端用于区分写入来源。</summary>
     public const string PcOriginDeviceId = "pc-uploader";
 
-    [JsonPropertyName("ownerUsername")] public string OwnerUsername { get; set; } = "测试用户";
-    /// <summary>公寓管家服务器根地址，例如 http://your-server.example.com:8082。</summary>
-    [JsonPropertyName("serverUrl")] public string ServerUrl { get; set; } = "http://your-server.example.com:8082";
+    [JsonPropertyName("ownerUsername")] public string OwnerUsername { get; set; } = "涛";
+    /// <summary>公寓管家服务器根地址，例如 http://114.132.200.210:8082。</summary>
+    [JsonPropertyName("serverUrl")] public string ServerUrl { get; set; } = "http://114.132.200.210:8082";
     /// <summary>授权码换来的长期 Bearer 令牌；只存本机，不在界面显示。</summary>
     [JsonPropertyName("serverToken")] public string ServerToken { get; set; } = "";
     [JsonPropertyName("compressMedia")] public bool CompressMedia { get; set; } = true;
@@ -28,9 +28,9 @@ public sealed class AppSettings
 
     public void Normalize()
     {
-        OwnerUsername = string.IsNullOrWhiteSpace(OwnerUsername) ? "测试用户" : OwnerUsername.Trim();
+        OwnerUsername = string.IsNullOrWhiteSpace(OwnerUsername) ? "涛" : OwnerUsername.Trim();
         ServerUrl = string.IsNullOrWhiteSpace(ServerUrl)
-            ? "http://your-server.example.com:8082"
+            ? "http://114.132.200.210:8082"
             : ServerUrl.Trim().TrimEnd('/');
         ServerToken = (ServerToken ?? "").Trim();
     }

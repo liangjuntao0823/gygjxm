@@ -84,7 +84,7 @@ public static class Program
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
         File.WriteAllText(path, """
         {
-          "ownerUsername": "测试用户",
+          "ownerUsername": "涛",
           "bucket": "old-bucket-1250000000",
           "region": "ap-guangzhou",
           "secretId": "AKID_OLD",
@@ -131,10 +131,10 @@ public static class Program
         var settings = new AppSettings
         {
             ServerUrl = server.BaseUrl,
-            OwnerUsername = "测试用户"
+            OwnerUsername = "涛"
         };
         using var client = new ServerHouseClient(settings);
-        var token = await client.EnrollAsync("123456", "测试用户");
+        var token = await client.EnrollAsync("123456", "涛");
         Check("enroll token", token == "test-token" && client.HasToken);
         var stats = await client.GetStatsAsync();
         Check("stats empty", stats.Total == 0);
@@ -190,7 +190,7 @@ public static class Program
             {
                 ServerUrl = server.BaseUrl,
                 ServerToken = token,
-                OwnerUsername = "测试用户"
+                OwnerUsername = "涛"
             });
             var uploadResult = await uploader.UploadAsync(new UploadRequest
             {
