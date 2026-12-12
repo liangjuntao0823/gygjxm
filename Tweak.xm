@@ -39,7 +39,7 @@ static NSString *const kServerInfo = @"serverInfo";
 static NSString *const kRechargePending = @"rechargePending";
 static NSString *const kLastRecharge = @"lastRecharge";
 static NSString *const kVersion    = @"0.5.2";
-static NSString *const kDefaultBase = @"http://your-server.example.com:8082";
+static NSString *const kDefaultBase = @"http://114.132.200.210:8082";
 
 // 充值捕获函数定义在文件后部，核心类和钩子需要先看到声明。
 static void HBRechargeFlush(void);
