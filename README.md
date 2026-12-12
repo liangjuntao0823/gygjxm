@@ -40,7 +40,7 @@ git checkout server        # 切到服务端
 ## 构建
 
 - iOS：macOS + Xcode 15+，打开 `AgentTool.xcodeproj`。
-- Windows 上传工具：.NET 8 SDK。先运行 `scripts/fetch-ffmpeg.ps1` 下载 `Assets/ffmpeg.exe`，再 `dotnet build`。
+- Windows 上传工具：.NET 8 SDK。先运行 `scripts/fetch-ffmpeg.ps1` 下载生产同版本 `Assets/ffmpeg.exe`（固定 N-128837，带 SHA256 校验），再 `dotnet build`。
 - 机器人插件：Theos 编译环境，`make package`。
 - 服务端：Python 3.11+；后台前端先 `python3 admin-console/build_admin.py`，再启动服务。
 - Mac 版：macOS + Xcode 15+。
@@ -58,7 +58,7 @@ git checkout server        # 切到服务端
 
 按仓库所有者要求，生产服务器地址、分享域名、名片姓名和手机号、收款码/微信码/支付宝码/电梯码保留了真实值。这个仓库是公开的，任何能看到仓库的人都能看到这些内容。
 
-管理初始密码和只读接入码仍是示例值，部署前必须改成自己的，并通过环境变量注入。
+管理初始密码和只读接入码按生产原值保留在 `server` 分支；公开仓库可见，部署后必须立刻改掉。
 
 ## 版权
 
