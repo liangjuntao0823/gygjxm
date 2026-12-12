@@ -785,7 +785,7 @@ def route_request(handler: Any, method: str, path: str, queue: RobotQueue) -> bo
                 log.exception("充值心跳处理失败")
         return send(200, res)
 
-    # 插件在私聊收到「绑定」后调用这里；返回绑定码和手机可打开的链接。
+    # 插件在私聊收到「绑定」后调用这里；只返回链接令牌和手机可打开的链接，不下发绑定码。
     if sub == "bind/request" and method == "POST":
         if queue.bindings is None:
             return send(503, {"ok": False, "error": "bindings_unavailable"})
