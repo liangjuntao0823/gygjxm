@@ -1,0 +1,63 @@
+# gyyjxm · 公寓管家全线源码
+
+这个仓库把“公寓管家”相关的产品源码集中在一起。每个产品一个分支，进对应分支就能看到完整工程。
+
+## 分支
+
+| 分支 | 产品 | 当前版本 |
+|---|---|---|
+| `main` | 仓库说明，不放业务代码 | - |
+| `app-ios` | 公寓管家 iOS App | 1.2 / b91 |
+| `pc-uploader` | Windows 上传工具 | 1.4.0 |
+| `robot-plugin` | 越狱微信推送机器人插件 | 0.5.2 |
+| `server` | 服务器后台、房源/电表/通知服务、企微中继、迁移脚本 | 2026-12-12 |
+| `legacy-ios-2.72` | 旧版 iOS App（生产仍在用） | 2.72 / b206 |
+| `mac-app` | 公寓管家 Mac 版 | 1.2.15 / b18 |
+| `mahjong-game` | 监利红中麻将游戏（机器人附加业务，独立于公寓管家） | 1.5.x |
+
+版本标签：
+
+- `ios-v1.2-b91`
+- `pc-v1.4.0`
+- `plugin-v0.5.2`
+- `server-2026-12-12`
+- `legacy-ios-v2.72-b206`
+- `mac-v1.2.15-b18`
+- `mahjong-v1.5.2`
+
+## 怎么用
+
+```bash
+git clone https://github.com/liangjuntao0823/gygjxm.git
+cd gyyjxm
+git branch -a
+git checkout app-ios       # 切到 iOS
+git checkout server        # 切到服务端
+```
+
+每个分支根目录就是该产品的工程目录，不混放其他产品代码。
+
+## 构建
+
+- iOS：macOS + Xcode 15+，打开 `AgentTool.xcodeproj`。
+- Windows 上传工具：.NET 8 SDK。先运行 `scripts/fetch-ffmpeg.ps1` 下载 `Assets/ffmpeg.exe`，再 `dotnet build`。
+- 机器人插件：Theos 编译环境，`make package`。
+- 服务端：Python 3.11+；后台前端先 `python3 admin-console/build_admin.py`，再启动服务。
+- Mac 版：macOS + Xcode 15+。
+- 麻将游戏：Node.js 18+，`node server.js`。
+
+## 安全约定
+
+这个仓库是公开仓库，但**不是开源项目**。没有授权，不授予复制、分发、商用权利。
+
+仓库里不保存：
+
+- 真实数据库、房源图片视频、备份文件
+- `.env`、`service.json`、`tenants.json`、`admin.json`、令牌、证书
+- 真实收款码、电梯码、手机号、身份证、租客资料
+
+代码里的服务器地址、管理初始密码、只读接入码都是示例值。部署前必须改成自己的，并通过环境变量注入。
+
+## 版权
+
+Copyright (c) 2026 liangjuntao0823. All rights reserved.
