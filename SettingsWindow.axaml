@@ -1,0 +1,113 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        x:Class="GongyuPcUploader.SettingsWindow"
+        Title="服务器连接设置"
+        Width="620" Height="610" MinWidth="560" MinHeight="560"
+        WindowStartupLocation="CenterOwner"
+        Background="#F3F5F4"
+        FontFamily="Microsoft YaHei UI, Segoe UI, Inter"
+        Icon="avares://GongyuPcUploader/Assets/icon.png">
+
+  <Window.Styles>
+    <Style Selector="TextBlock.label">
+      <Setter Property="FontSize" Value="12"/>
+      <Setter Property="FontWeight" Value="SemiBold"/>
+      <Setter Property="Foreground" Value="#425C53"/>
+      <Setter Property="Margin" Value="0,0,0,5"/>
+    </Style>
+    <Style Selector="TextBlock.hint">
+      <Setter Property="FontSize" Value="11"/>
+      <Setter Property="Foreground" Value="#91A39C"/>
+      <Setter Property="Margin" Value="0,4,0,0"/>
+      <Setter Property="TextWrapping" Value="Wrap"/>
+    </Style>
+    <Style Selector="TextBox">
+      <Setter Property="Height" Value="38"/>
+      <Setter Property="Padding" Value="10,0"/>
+      <Setter Property="FontSize" Value="12"/>
+      <Setter Property="Background" Value="#FAFCFB"/>
+      <Setter Property="BorderBrush" Value="#DCE6E2"/>
+      <Setter Property="BorderThickness" Value="1"/>
+      <Setter Property="VerticalContentAlignment" Value="Center"/>
+    </Style>
+    <Style Selector="Button">
+      <Setter Property="Height" Value="38"/>
+      <Setter Property="Padding" Value="16,0"/>
+      <Setter Property="FontSize" Value="13"/>
+    </Style>
+    <Style Selector="Button.primary">
+      <Setter Property="Background" Value="#1F8A70"/>
+      <Setter Property="Foreground" Value="White"/>
+      <Setter Property="FontWeight" Value="SemiBold"/>
+    </Style>
+    <Style Selector="Button.secondary">
+      <Setter Property="Background" Value="#EAF4F0"/>
+      <Setter Property="Foreground" Value="#176B56"/>
+      <Setter Property="FontWeight" Value="SemiBold"/>
+    </Style>
+    <Style Selector="Button.ghost">
+      <Setter Property="Background" Value="Transparent"/>
+      <Setter Property="Foreground" Value="#5C746B"/>
+      <Setter Property="BorderBrush" Value="#D9E5E0"/>
+      <Setter Property="BorderThickness" Value="1"/>
+    </Style>
+  </Window.Styles>
+
+  <Grid RowDefinitions="Auto,*,Auto" Margin="24,20,24,18" RowSpacing="14">
+    <StackPanel Grid.Row="0" Spacing="4">
+      <TextBlock Text="服务器连接设置" FontSize="22" FontWeight="SemiBold" Foreground="#123B31"/>
+      <TextBlock Text="连接公寓管家新服务器；房源、媒体和操作日志全部走服务器，不再使用 COS。"
+                 FontSize="11" Foreground="#8AA39A" TextWrapping="Wrap"/>
+    </StackPanel>
+
+    <Border Grid.Row="1" Background="White" BorderBrush="#E4ECE8" BorderThickness="1" CornerRadius="14" Padding="22">
+      <ScrollViewer VerticalScrollBarVisibility="Auto">
+        <StackPanel Spacing="13">
+          <StackPanel>
+            <TextBlock Classes="label" Text="服务器地址"/>
+            <TextBox Name="ServerBox" PlaceholderText="http://your-server.example.com:8082"/>
+            <TextBlock Classes="hint" Text="填到端口即可，例如 http://your-server.example.com:8082；末尾不要带 /api。"/>
+          </StackPanel>
+
+          <StackPanel>
+            <TextBlock Classes="label" Text="服务器授权码"/>
+            <TextBox Name="AuthCodeBox" PlaceholderText="首次连接填写；已连接时留空则沿用本机令牌"/>
+            <TextBlock Classes="hint" Text="授权码只在点「连接/保存」时换取长期令牌，不会保存在设置文件里。"/>
+          </StackPanel>
+
+          <Border Background="#F7FAF9" BorderBrush="#E6EFEB" BorderThickness="1" CornerRadius="10" Padding="12">
+            <StackPanel Spacing="6">
+              <TextBlock Name="TokenStatus" FontSize="12" Foreground="#425C53" TextWrapping="Wrap"/>
+              <TextBlock Classes="hint" Margin="0" Text="长期令牌只保存在本机 %APPDATA%\GongyuPcUploader\settings.json；换服务器或换账号时重新填授权码连接。"/>
+            </StackPanel>
+          </Border>
+
+          <StackPanel>
+            <TextBlock Classes="label" Text="操作者显示名（仅本机备注）"/>
+            <TextBox Name="OwnerBox" PlaceholderText="如：涛"/>
+            <TextBlock Classes="hint" Text="上传到服务器的操作者固定为「pc端」，这里只用于本机识别，不影响服务器身份。"/>
+          </StackPanel>
+
+          <Border Background="#F7FAF9" BorderBrush="#E6EFEB" BorderThickness="1" CornerRadius="10" Padding="12">
+            <CheckBox Name="CompressBox" Content="上传前压缩图片和视频（与手机端一致）" FontSize="12" Foreground="#425C53"/>
+          </Border>
+
+          <Border Background="#FFF8E8" BorderBrush="#EED9A8" BorderThickness="1" CornerRadius="10" Padding="12">
+            <TextBlock Text="令牌相当于账号密码，请勿把 settings.json 发给别人。服务器地址和令牌只用于本机直连公寓管家服务器。"
+                       FontSize="11" Foreground="#8B6B24" TextWrapping="Wrap"/>
+          </Border>
+
+          <TextBlock Name="TestStatus" FontSize="11" Foreground="#607A71" TextWrapping="Wrap"/>
+        </StackPanel>
+      </ScrollViewer>
+    </Border>
+
+    <Grid Grid.Row="2" ColumnDefinitions="Auto,*,Auto" ColumnSpacing="10">
+      <Button Grid.Column="0" Classes="secondary" Content="测试连接" Click="Test_Click"/>
+      <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="8">
+        <Button Classes="ghost" Content="取消" Click="Cancel_Click"/>
+        <Button Classes="primary" Content="连接并保存" Width="130" Click="Save_Click"/>
+      </StackPanel>
+    </Grid>
+  </Grid>
+</Window>

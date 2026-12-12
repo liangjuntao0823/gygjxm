@@ -1,0 +1,113 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        x:Class="GongyuPcUploader.DuplicateMediaWindow"
+        Title="重复房源 · 照片视频"
+        Width="780" Height="580" MinWidth="640" MinHeight="460"
+        WindowStartupLocation="CenterOwner"
+        Background="#F3F5F4"
+        FontFamily="Microsoft YaHei UI, Segoe UI, Inter">
+
+  <Window.Styles>
+    <Style Selector="TextBlock">
+      <Setter Property="Foreground" Value="#20332D"/>
+    </Style>
+    <Style Selector="TextBlock.sub">
+      <Setter Property="FontSize" Value="12"/>
+      <Setter Property="Foreground" Value="#72847D"/>
+    </Style>
+    <Style Selector="Button">
+      <Setter Property="FontSize" Value="13"/>
+      <Setter Property="Padding" Value="16,0"/>
+      <Setter Property="Height" Value="38"/>
+      <Setter Property="CornerRadius" Value="9"/>
+      <Setter Property="HorizontalContentAlignment" Value="Center"/>
+      <Setter Property="VerticalContentAlignment" Value="Center"/>
+    </Style>
+    <Style Selector="Button.primary">
+      <Setter Property="Background" Value="#1F8A70"/>
+      <Setter Property="Foreground" Value="White"/>
+      <Setter Property="FontWeight" Value="SemiBold"/>
+    </Style>
+    <Style Selector="Button.secondary">
+      <Setter Property="Background" Value="#EAF4F0"/>
+      <Setter Property="Foreground" Value="#176B56"/>
+      <Setter Property="FontWeight" Value="SemiBold"/>
+    </Style>
+    <Style Selector="Button.ghost">
+      <Setter Property="Background" Value="Transparent"/>
+      <Setter Property="Foreground" Value="#5C746B"/>
+      <Setter Property="BorderBrush" Value="#D9E5E0"/>
+      <Setter Property="BorderThickness" Value="1"/>
+    </Style>
+    <Style Selector="Button.danger">
+      <Setter Property="Background" Value="Transparent"/>
+      <Setter Property="Foreground" Value="#C14F43"/>
+    </Style>
+    <Style Selector="Border.card">
+      <Setter Property="Background" Value="White"/>
+      <Setter Property="BorderBrush" Value="#E4ECE8"/>
+      <Setter Property="BorderThickness" Value="1"/>
+      <Setter Property="CornerRadius" Value="14"/>
+      <Setter Property="Padding" Value="20"/>
+    </Style>
+  </Window.Styles>
+
+  <Grid RowDefinitions="Auto,*,Auto" Margin="24,20,24,18" RowSpacing="14">
+    <Border Grid.Row="0" Classes="card" Padding="18,15">
+      <StackPanel Spacing="6">
+        <StackPanel Orientation="Horizontal" Spacing="10">
+          <TextBlock Text="重复房源媒体" FontSize="17" FontWeight="SemiBold" Foreground="#123B31"/>
+          <Border Background="#EAF4F0" CornerRadius="8" Padding="8,3" VerticalAlignment="Center">
+            <TextBlock Name="RoomTitle" Text="—" FontSize="11" Foreground="#176B56" FontWeight="SemiBold"/>
+          </Border>
+        </StackPanel>
+        <TextBlock Classes="sub" TextWrapping="Wrap"
+                   Text="下面是这套房已经上传到服务器的照片和视频。点「移除」只是做标记，关闭窗口不会改动服务器；回到主界面点「覆盖上传」时才会真正删掉标记的旧媒体。"/>
+      </StackPanel>
+    </Border>
+
+    <Border Grid.Row="1" Classes="card" Padding="14,12">
+      <ScrollViewer VerticalScrollBarVisibility="Auto">
+        <ItemsControl Name="MediaGrid">
+          <ItemsControl.ItemsPanel>
+            <ItemsPanelTemplate>
+              <WrapPanel/>
+            </ItemsPanelTemplate>
+          </ItemsControl.ItemsPanel>
+          <ItemsControl.ItemTemplate>
+            <DataTemplate>
+              <Border Width="152" Margin="0,0,12,12" CornerRadius="10" Background="#F7FAF9"
+                      BorderBrush="#E6EFEB" BorderThickness="1" Padding="8">
+                <StackPanel Spacing="7">
+                  <Border Height="104" CornerRadius="8" Background="#E6F0EB" ClipToBounds="True">
+                    <Grid>
+                      <Image Source="{Binding Thumbnail}" Stretch="UniformToFill"
+                             IsVisible="{Binding HasThumbnail}"/>
+                      <TextBlock Text="{Binding KindText}" FontSize="11" FontWeight="SemiBold"
+                                 Foreground="#2C6B59" HorizontalAlignment="Center" VerticalAlignment="Center"
+                                 IsVisible="{Binding NoThumbnail}"/>
+                    </Grid>
+                  </Border>
+                  <TextBlock Text="{Binding FileName}" FontSize="11" Foreground="#29483E"
+                             TextTrimming="CharacterEllipsis"/>
+                  <Grid ColumnDefinitions="*,Auto" ColumnSpacing="6">
+                    <Button Classes="secondary" Content="打开" Height="28" Padding="10,0" Click="Open_Click"/>
+                    <Button Grid.Column="1" Classes="danger" Content="移除" Height="28" Padding="10,0" Click="Remove_Click"/>
+                  </Grid>
+                </StackPanel>
+              </Border>
+            </DataTemplate>
+          </ItemsControl.ItemTemplate>
+        </ItemsControl>
+      </ScrollViewer>
+    </Border>
+
+    <Grid Grid.Row="2" ColumnDefinitions="*,Auto" ColumnSpacing="12">
+      <TextBlock Name="StatusText" Classes="sub" VerticalAlignment="Center" TextWrapping="Wrap" Text="—"/>
+      <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8">
+        <Button Classes="ghost" Content="撤销标记" Click="Undo_Click"/>
+        <Button Classes="primary" Content="完成" Width="96" Click="Done_Click"/>
+      </StackPanel>
+    </Grid>
+  </Grid>
+</Window>

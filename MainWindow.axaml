@@ -1,0 +1,557 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        x:Class="GongyuPcUploader.MainWindow"
+        Title="公寓管家 · 电脑端新增房源"
+        Width="1120" Height="800" MinWidth="980" MinHeight="700"
+        WindowStartupLocation="CenterScreen"
+        Background="#F3F5F4"
+        FontFamily="Microsoft YaHei UI, Segoe UI, Inter"
+        KeyDown="Window_KeyDown"
+        Icon="avares://GongyuPcUploader/Assets/icon.png">
+
+  <Window.Styles>
+    <Style Selector="TextBlock">
+      <Setter Property="Foreground" Value="#20332D"/>
+    </Style>
+    <Style Selector="TextBlock.h1">
+      <Setter Property="FontSize" Value="24"/>
+      <Setter Property="FontWeight" Value="SemiBold"/>
+      <Setter Property="Foreground" Value="#123B31"/>
+    </Style>
+    <Style Selector="TextBlock.sub">
+      <Setter Property="FontSize" Value="12"/>
+      <Setter Property="Foreground" Value="#72847D"/>
+    </Style>
+    <Style Selector="TextBlock.label">
+      <Setter Property="FontSize" Value="12"/>
+      <Setter Property="FontWeight" Value="SemiBold"/>
+      <Setter Property="Foreground" Value="#425C53"/>
+      <Setter Property="Margin" Value="0,0,0,6"/>
+    </Style>
+    <Style Selector="TextBlock.hint">
+      <Setter Property="FontSize" Value="11"/>
+      <Setter Property="Foreground" Value="#91A39C"/>
+      <Setter Property="Margin" Value="0,5,0,0"/>
+      <Setter Property="TextWrapping" Value="Wrap"/>
+    </Style>
+    <Style Selector="TextBox">
+      <Setter Property="Height" Value="40"/>
+      <Setter Property="Padding" Value="11,0"/>
+      <Setter Property="FontSize" Value="13"/>
+      <Setter Property="Background" Value="#FAFCFB"/>
+      <Setter Property="BorderBrush" Value="#DCE6E2"/>
+      <Setter Property="BorderThickness" Value="1"/>
+      <Setter Property="VerticalContentAlignment" Value="Center"/>
+    </Style>
+    <Style Selector="ComboBox">
+      <Setter Property="Height" Value="40"/>
+      <Setter Property="FontSize" Value="13"/>
+      <Setter Property="Background" Value="#FAFCFB"/>
+      <Setter Property="BorderBrush" Value="#DCE6E2"/>
+    </Style>
+    <Style Selector="Button">
+      <Setter Property="FontSize" Value="13"/>
+      <Setter Property="Padding" Value="16,0"/>
+      <Setter Property="Height" Value="38"/>
+      <Setter Property="CornerRadius" Value="9"/>
+      <Setter Property="HorizontalContentAlignment" Value="Center"/>
+      <Setter Property="VerticalContentAlignment" Value="Center"/>
+    </Style>
+    <Style Selector="Button.thumbClose">
+      <Setter Property="Width" Value="20"/>
+      <Setter Property="Height" Value="20"/>
+      <Setter Property="Padding" Value="0"/>
+      <Setter Property="CornerRadius" Value="10"/>
+      <Setter Property="FontSize" Value="12"/>
+      <Setter Property="Background" Value="#99000000"/>
+      <Setter Property="Foreground" Value="White"/>
+      <Setter Property="HorizontalContentAlignment" Value="Center"/>
+      <Setter Property="VerticalContentAlignment" Value="Center"/>
+    </Style>
+    <Style Selector="Button.primary">
+      <Setter Property="Background" Value="#1F8A70"/>
+      <Setter Property="Foreground" Value="White"/>
+      <Setter Property="FontWeight" Value="SemiBold"/>
+    </Style>
+    <Style Selector="Button.primary:pointerover">
+      <Setter Property="Background" Value="#17745D"/>
+    </Style>
+    <Style Selector="Button.primary:disabled">
+      <Setter Property="Background" Value="#9CC9BC"/>
+    </Style>
+    <Style Selector="Button.secondary">
+      <Setter Property="Background" Value="#EAF4F0"/>
+      <Setter Property="Foreground" Value="#176B56"/>
+      <Setter Property="FontWeight" Value="SemiBold"/>
+    </Style>
+    <Style Selector="Button.secondary:pointerover">
+      <Setter Property="Background" Value="#DCEDE6"/>
+    </Style>
+    <Style Selector="Button.ghost">
+      <Setter Property="Background" Value="Transparent"/>
+      <Setter Property="Foreground" Value="#5C746B"/>
+      <Setter Property="BorderBrush" Value="#D9E5E0"/>
+      <Setter Property="BorderThickness" Value="1"/>
+    </Style>
+    <Style Selector="Button.ghost:pointerover">
+      <Setter Property="Background" Value="#F0F6F3"/>
+    </Style>
+    <Style Selector="Button.danger">
+      <Setter Property="Background" Value="Transparent"/>
+      <Setter Property="Foreground" Value="#C14F43"/>
+    </Style>
+    <Style Selector="Button.nav">
+      <Setter Property="Height" Value="48"/>
+      <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+      <Setter Property="Background" Value="Transparent"/>
+      <Setter Property="Foreground" Value="#AFC8C0"/>
+      <Setter Property="FontSize" Value="13"/>
+      <Setter Property="Padding" Value="12,0"/>
+    </Style>
+    <Style Selector="Button.nav:pointerover">
+      <Setter Property="Background" Value="#174A3E"/>
+      <Setter Property="Foreground" Value="#E8F4EF"/>
+    </Style>
+    <Style Selector="Button.nav.active">
+      <Setter Property="Background" Value="#1C5A4A"/>
+      <Setter Property="Foreground" Value="White"/>
+      <Setter Property="FontWeight" Value="SemiBold"/>
+    </Style>
+    <Style Selector="Button.nav TextBlock">
+      <Setter Property="Foreground" Value="#AFC8C0"/>
+    </Style>
+    <Style Selector="Button.nav.active TextBlock">
+      <Setter Property="Foreground" Value="White"/>
+    </Style>
+    <Style Selector="Border.card">
+      <Setter Property="Background" Value="White"/>
+      <Setter Property="BorderBrush" Value="#E4ECE8"/>
+      <Setter Property="BorderThickness" Value="1"/>
+      <Setter Property="CornerRadius" Value="14"/>
+      <Setter Property="Padding" Value="24"/>
+    </Style>
+    <Style Selector="Border.soft">
+      <Setter Property="Background" Value="#F7FAF9"/>
+      <Setter Property="BorderBrush" Value="#DDE9E4"/>
+      <Setter Property="BorderThickness" Value="1"/>
+      <Setter Property="CornerRadius" Value="10"/>
+      <Setter Property="Padding" Value="12"/>
+    </Style>
+    <Style Selector="Border.chip">
+      <Setter Property="CornerRadius" Value="20"/>
+      <Setter Property="Padding" Value="8,3"/>
+      <Setter Property="Background" Value="#E9F5F0"/>
+    </Style>
+    <Style Selector="TextBlock.chip">
+      <Setter Property="FontSize" Value="11"/>
+      <Setter Property="Foreground" Value="#176B56"/>
+      <Setter Property="FontWeight" Value="SemiBold"/>
+    </Style>
+  </Window.Styles>
+
+  <Grid RowDefinitions="Auto,*">
+    <!-- 顶部细条 -->
+    <Border Grid.Row="0" Height="3" Background="#1F8A70"/>
+    <Grid Grid.Row="1" ColumnDefinitions="232,*">
+      <!-- 侧栏 -->
+      <Border Grid.Column="0" Background="#0E3A31" Padding="20,26,20,20">
+        <Grid RowDefinitions="Auto,*,Auto">
+          <StackPanel Spacing="12">
+            <StackPanel Orientation="Horizontal" Spacing="12">
+              <Border Width="42" Height="42" CornerRadius="12" Background="#1F8A70">
+                <TextBlock Text="公" Foreground="White" FontSize="19" FontWeight="Bold"
+                           HorizontalAlignment="Center" VerticalAlignment="Center"/>
+              </Border>
+              <StackPanel VerticalAlignment="Center" Spacing="2">
+                <TextBlock Text="公寓管家" Foreground="White" FontSize="17" FontWeight="SemiBold"/>
+                <TextBlock Text="电脑端 · 新增房源" Foreground="#8DB3A7" FontSize="11"/>
+              </StackPanel>
+            </StackPanel>
+            <Border Height="1" Background="#1B4C40" Margin="0,10,0,4"/>
+          </StackPanel>
+
+          <StackPanel Grid.Row="1" Spacing="8" Margin="0,26,0,0">
+            <TextBlock Text="工作台" Foreground="#6E9C8E" FontSize="10" FontWeight="SemiBold"
+                       Margin="12,0,0,6"/>
+            <Button Name="NavUpload" Classes="nav active" Click="NavUpload_Click">
+              <Grid ColumnDefinitions="30,*">
+                <TextBlock Text="＋" FontSize="16" Foreground="#D6EEE5" VerticalAlignment="Center"/>
+                <TextBlock Grid.Column="1" Text="新增房源" Foreground="#E8F4EF" VerticalAlignment="Center"/>
+              </Grid>
+            </Button>
+            <Button Name="NavLogs" Classes="nav" Click="NavLogs_Click">
+              <Grid ColumnDefinitions="30,*">
+                <TextBlock Text="≡" FontSize="15" Foreground="#D6EEE5" VerticalAlignment="Center"/>
+                <TextBlock Grid.Column="1" Text="服务器日志" Foreground="#C9DED6" VerticalAlignment="Center"/>
+              </Grid>
+            </Button>
+
+            <Border Height="1" Background="#1B4C40" Margin="0,18,0,8"/>
+            <Border Background="#143F35" CornerRadius="12" Padding="14" Margin="0,4,0,0">
+              <StackPanel Spacing="6">
+                <TextBlock Text="同步说明" Foreground="#D8ECE5" FontSize="12" FontWeight="SemiBold"/>
+                <TextBlock Text="电脑端只负责新增房源，不显示全部房源。写入服务器后由手机端自动识别。"
+                           Foreground="#8FB9AB" FontSize="11" TextWrapping="Wrap" LineHeight="17"/>
+              </StackPanel>
+            </Border>
+          </StackPanel>
+
+          <StackPanel Grid.Row="2" Spacing="10">
+            <Border Height="1" Background="#1B4C40"/>
+            <StackPanel Orientation="Horizontal" Spacing="8">
+              <Border Width="7" Height="7" CornerRadius="4" Background="#62D3A8" VerticalAlignment="Center"/>
+              <TextBlock Name="SidebarStatus" Text="服务器连接就绪" Foreground="#9CC5B7" FontSize="11"/>
+            </StackPanel>
+            <TextBlock Name="SidebarOperator" Text="操作者：pc端" Foreground="#719C8D" FontSize="10"/>
+            <TextBlock Name="SidebarIndex" Text="服务器房源索引加载中…" Foreground="#719C8D" FontSize="10"
+                       TextWrapping="Wrap" LineHeight="15"/>
+            <TextBlock Text="v1.4.0 · Windows" Foreground="#5E8A7B" FontSize="10"/>
+          </StackPanel>
+        </Grid>
+      </Border>
+
+      <!-- 主内容 -->
+      <Grid Grid.Column="1" RowDefinitions="Auto,*">
+        <Border Grid.Row="0" Background="White" BorderBrush="#E2EAE6" BorderThickness="0,0,0,1"
+                Padding="30,20,28,16">
+          <Grid ColumnDefinitions="*,Auto">
+            <StackPanel Spacing="4">
+              <TextBlock Name="PageTitle" Classes="h1" Text="新增房源"/>
+              <TextBlock Name="PageSubtitle" Classes="sub" Text="录入房源信息，媒体按手机端规格处理后同步到服务器"/>
+            </StackPanel>
+            <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+              <Button Name="RefreshLogsButton" Classes="ghost" Content="刷新日志" Click="RefreshLogs_Click"/>
+              <Button Name="SettingsButton" Classes="ghost" Content="设置" Click="Settings_Click"/>
+            </StackPanel>
+          </Grid>
+        </Border>
+
+        <Grid Grid.Row="1">
+          <!-- 新增房源页 -->
+          <ScrollViewer Name="UploadPage" VerticalScrollBarVisibility="Auto" Padding="30,22,30,28">
+            <StackPanel Spacing="16">
+              <Border Name="PendingBar" IsVisible="False" Background="#FFF7E7" BorderBrush="#EACB91"
+                      BorderThickness="1" CornerRadius="12" Padding="16,12">
+                <Grid ColumnDefinitions="*,Auto">
+                  <StackPanel Orientation="Horizontal" Spacing="12">
+                    <Border Width="30" Height="30" CornerRadius="15" Background="#F0B74C" VerticalAlignment="Center">
+                      <TextBlock Text="!" Foreground="White" FontWeight="Bold" FontSize="15"
+                                 HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                    </Border>
+                    <StackPanel Spacing="2" VerticalAlignment="Center">
+                      <TextBlock Name="PendingTitle" Text="待重试媒体" FontWeight="SemiBold" FontSize="13" Foreground="#7A5414"/>
+                      <TextBlock Name="PendingDetail" Classes="sub" Foreground="#9A7841" Text="—"/>
+                    </StackPanel>
+                  </StackPanel>
+                  <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                    <Button Name="RetryPendingButton" Classes="secondary" Content="立即重试" Click="RetryPending_Click"/>
+                    <Button Classes="ghost" Content="收起" Click="DismissPending_Click"/>
+                  </StackPanel>
+                </Grid>
+              </Border>
+
+              <Grid ColumnDefinitions="1.45*,1*" ColumnSpacing="16">
+                <!-- 左：房源信息 -->
+                <Border Grid.Column="0" Classes="card">
+                  <StackPanel Spacing="18">
+                    <Grid ColumnDefinitions="*,Auto" ColumnSpacing="10">
+                      <StackPanel Grid.Column="0" Spacing="4">
+                        <StackPanel Orientation="Horizontal" Spacing="10">
+                          <TextBlock Text="房源信息" FontSize="17" FontWeight="SemiBold" Foreground="#123B31"/>
+                          <Border Classes="chip" VerticalAlignment="Center">
+                            <TextBlock Classes="chip" Text="写入服务器房源库"/>
+                          </Border>
+                        </StackPanel>
+                        <TextBlock Text="房号必须带 1- 或 2- 前缀；同座同房号不可重复收录。" Classes="sub"/>
+                      </StackPanel>
+                      <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Top">
+                        <Button Name="ClearFormButton" Classes="ghost" Content="一键清空" Click="ClearForm_Click"/>
+                        <Button Name="PasteImportButton" Classes="secondary"
+                                Content="从剪贴板识别"
+                                Click="PasteImport_Click"/>
+                      </StackPanel>
+                    </Grid>
+
+                    <Border Name="PasteCard" IsVisible="False" Background="#EEF7F2" BorderBrush="#B9DCCB"
+                            BorderThickness="1" CornerRadius="12" Padding="14,11">
+                      <StackPanel Spacing="8">
+                        <TextBlock Name="PasteResultText" TextWrapping="Wrap" FontSize="12" Foreground="#1F5C49"/>
+                        <TextBlock Name="PasteSkipText" TextWrapping="Wrap" FontSize="11" Foreground="#76887F"
+                                   IsVisible="False"/>
+                        <StackPanel Orientation="Horizontal" Spacing="8" HorizontalAlignment="Right">
+                          <Button Name="PasteApplyButton" Classes="secondary" Content="填入空白项"
+                                  Click="PasteApply_Click"/>
+                          <Button Name="PasteCancelButton" Classes="ghost" Content="关闭"
+                                  Click="PasteCancel_Click"/>
+                        </StackPanel>
+                      </StackPanel>
+                    </Border>
+
+                    <Grid ColumnDefinitions="*,*" RowDefinitions="Auto,Auto,Auto,Auto" ColumnSpacing="14" RowSpacing="14">
+                      <StackPanel Grid.Row="0" Grid.Column="0">
+                        <TextBlock Classes="label" Text="房号 *"/>
+                        <TextBox Name="RoomBox" PlaceholderText="如：1-2334上 / 2-1418下" TextChanged="RoomBox_TextChanged"/>
+                        <TextBlock Classes="hint" Text="1- 开头为 1 座，2- 开头为 2 座"/>
+                        <TextBlock Name="DuplicateHint" FontSize="11" Foreground="#C0392B" TextWrapping="Wrap"
+                                   Margin="0,5,0,0" IsVisible="False"/>
+                        <TextBlock Name="DuplicateMediaHint" FontSize="11" Foreground="#8A6A1F" TextWrapping="Wrap"
+                                   Margin="0,3,0,0" IsVisible="False"/>
+                      </StackPanel>
+                      <StackPanel Grid.Row="0" Grid.Column="1">
+                        <TextBlock Classes="label" Text="房东"/>
+                        <ComboBox Name="LandlordBox" IsEditable="True" PlaceholderText="如：康 / 业主"/>
+                        <TextBlock Classes="hint" Text="可直接输入新值，下拉为服务器已有房东"/>
+                      </StackPanel>
+
+                      <StackPanel Grid.Row="1" Grid.Column="0">
+                        <TextBlock Classes="label" Text="户型"/>
+                        <ComboBox Name="LayoutBox" IsEditable="True" PlaceholderText="如：单间 / 户型复式"/>
+                        <TextBlock Classes="hint" Text="可直接输入新值，下拉为服务器已有户型"/>
+                      </StackPanel>
+                      <StackPanel Grid.Row="1" Grid.Column="1">
+                        <TextBlock Classes="label" Text="租金（元/月）"/>
+                        <TextBox Name="PriceBox" PlaceholderText="如：1100"/>
+                        <TextBlock Classes="hint" Text="不能解析时按 0 元记录，与手机端一致"/>
+                      </StackPanel>
+
+                      <StackPanel Grid.Row="2" Grid.Column="0">
+                        <TextBlock Classes="label" Text="密码"/>
+                        <TextBox Name="PasswordBox" PlaceholderText="门锁密码，可留空"/>
+                      </StackPanel>
+                      <StackPanel Grid.Row="2" Grid.Column="1">
+                        <TextBlock Classes="label" Text="状态"/>
+                        <ComboBox Name="StatusCombo" SelectedIndex="0">
+                          <ComboBoxItem Content="待租（可带看）"/>
+                          <ComboBoxItem Content="已出租"/>
+                        </ComboBox>
+                      </StackPanel>
+
+                      <StackPanel Grid.Row="3" Grid.Column="0" Grid.ColumnSpan="2">
+                        <TextBlock Classes="label" Text="备注"/>
+                        <TextBox Name="RemarkBox" PlaceholderText="如：全屋定制、家电齐全（可留空）" Height="62"
+                                 AcceptsReturn="True" TextWrapping="Wrap" VerticalContentAlignment="Top" Padding="11,9"/>
+                        <TextBlock Classes="hint" Text="只有明确填写「全屋定制」等备注时才写入；不会自动添加户型说明。"/>
+                      </StackPanel>
+                    </Grid>
+
+                    <Border Height="1" Background="#EEF3F0"/>
+                    <StackPanel Spacing="10">
+                      <CheckBox Name="CompressCheck" IsChecked="True" Content="压缩图片（与手机端一致）"
+                                FontSize="12" Foreground="#425C53"/>
+                      <TextBlock Classes="hint" Margin="0"
+                                 Text="图片：长边≤1600、JPEG q0.8；视频：始终按手机端 H.264/AAC 规格转码。关闭压缩时图片 q0.85、不缩尺寸。"/>
+                    </StackPanel>
+                  </StackPanel>
+                </Border>
+
+                <!-- 右：媒体 -->
+                <Border Grid.Column="1" Classes="card">
+                  <Grid RowDefinitions="Auto,Auto,*,Auto" RowSpacing="14">
+                    <StackPanel Spacing="4">
+                      <StackPanel Orientation="Horizontal" Spacing="10">
+                        <TextBlock Text="房源媒体" FontSize="17" FontWeight="SemiBold" Foreground="#123B31"/>
+                        <Border Classes="chip" VerticalAlignment="Center">
+                          <TextBlock Name="MediaCountChip" Classes="chip" Text="0 个"/>
+                        </Border>
+                      </StackPanel>
+                      <TextBlock Text="图片和视频会按手机端命名、压缩/转码后上传。" Classes="sub"/>
+                    </StackPanel>
+
+                    <Border Grid.Row="1" Name="DropZone" Classes="soft" MinHeight="150" Padding="10,10,10,10"
+                            DragDrop.AllowDrop="True" DragDrop.DragOver="DropZone_DragOver" DragDrop.Drop="DropZone_Drop">
+                      <Grid RowDefinitions="Auto,Auto" RowSpacing="8">
+                        <StackPanel Name="DropZoneEmpty" HorizontalAlignment="Center" VerticalAlignment="Center"
+                                    Spacing="7" Margin="0,10,0,10">
+                          <Border Width="42" Height="42" CornerRadius="12" Background="#DFF1EA" HorizontalAlignment="Center">
+                            <TextBlock Text="＋" FontSize="21" Foreground="#1F8A70" FontWeight="Bold"
+                                       HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                          </Border>
+                          <TextBlock Text="拖拽图片 / 视频到这里" FontSize="12" FontWeight="SemiBold" Foreground="#34584C"
+                                     HorizontalAlignment="Center"/>
+                          <TextBlock Text="也可以点「选择文件」，或复制后按 Ctrl+V" FontSize="11" Foreground="#8AA39A"
+                                     HorizontalAlignment="Center"/>
+                        </StackPanel>
+
+                        <ScrollViewer Name="ThumbScroll" IsVisible="False" VerticalScrollBarVisibility="Auto"
+                                      MaxHeight="232">
+                          <ItemsControl Name="ThumbList">
+                            <ItemsControl.ItemsPanel>
+                              <ItemsPanelTemplate>
+                                <WrapPanel/>
+                              </ItemsPanelTemplate>
+                            </ItemsControl.ItemsPanel>
+                            <ItemsControl.ItemTemplate>
+                              <DataTemplate>
+                                <Border Width="76" Height="76" Margin="0,0,8,8" CornerRadius="9"
+                                        Background="#E6F0EB" ClipToBounds="True">
+                                  <Grid>
+                                    <Image Source="{Binding Thumbnail}" Stretch="UniformToFill"
+                                           IsVisible="{Binding HasThumbnail}"/>
+                                    <TextBlock Text="{Binding KindText}" FontSize="11" FontWeight="SemiBold"
+                                               Foreground="#2C6B59" HorizontalAlignment="Center" VerticalAlignment="Center"
+                                               IsVisible="{Binding NoThumbnail}"/>
+                                    <Button Classes="thumbClose" Content="×" HorizontalAlignment="Right"
+                                            VerticalAlignment="Top" Margin="2" Click="RemoveMedia_Click"/>
+                                  </Grid>
+                                </Border>
+                              </DataTemplate>
+                            </ItemsControl.ItemTemplate>
+                          </ItemsControl>
+                        </ScrollViewer>
+
+                        <StackPanel Grid.Row="1" Orientation="Horizontal" HorizontalAlignment="Center" Spacing="8">
+                          <Button Name="ChooseMediaButton" Classes="secondary" Content="＋ 选择文件"
+                                  Height="32" Padding="18,0" Click="ChooseMedia_Click"/>
+                          <Button Name="PasteMediaButton" Classes="secondary" Content="粘贴剪贴板"
+                                  Height="32" Padding="16,0" Click="PasteMedia_Click"/>
+                        </StackPanel>
+                      </Grid>
+                    </Border>
+
+                    <ScrollViewer Grid.Row="2" VerticalScrollBarVisibility="Auto" MaxHeight="310">
+                      <StackPanel Spacing="8">
+                        <TextBlock Name="EmptyMediaHint" Text="还没有选择媒体。可以只填房源信息直接上传，也可以稍后补媒体。"
+                                   Classes="hint" TextWrapping="Wrap" Margin="2,6,2,6"/>
+                        <ItemsControl Name="MediaList">
+                          <ItemsControl.ItemTemplate>
+                            <DataTemplate>
+                              <Border Background="#F7FAF9" BorderBrush="#E6EFEB" BorderThickness="1"
+                                      CornerRadius="10" Padding="9" Margin="0,0,0,7">
+                                <Grid ColumnDefinitions="42,*,Auto" ColumnSpacing="10">
+                                  <Border Width="42" Height="42" CornerRadius="8" Background="#E6F0EB" ClipToBounds="True">
+                                    <Grid>
+                                      <Image Source="{Binding Thumbnail}" Stretch="UniformToFill"
+                                             IsVisible="{Binding HasThumbnail}"/>
+                                      <TextBlock Text="{Binding KindText}" FontSize="10" FontWeight="SemiBold"
+                                                 Foreground="#2C6B59" HorizontalAlignment="Center" VerticalAlignment="Center"
+                                                 IsVisible="{Binding NoThumbnail}"/>
+                                    </Grid>
+                                  </Border>
+                                  <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="2">
+                                    <TextBlock Text="{Binding FileName}" FontSize="12" FontWeight="SemiBold"
+                                               TextTrimming="CharacterEllipsis" Foreground="#29483E"/>
+                                    <TextBlock Text="{Binding MetaText}" FontSize="10" Foreground="#8AA39A"/>
+                                  </StackPanel>
+                                  <Button Grid.Column="2" Classes="danger" Content="移除" Height="28" Padding="10,0"
+                                          VerticalAlignment="Center" Click="RemoveMedia_Click"/>
+                                </Grid>
+                              </Border>
+                            </DataTemplate>
+                          </ItemsControl.ItemTemplate>
+                        </ItemsControl>
+                      </StackPanel>
+                    </ScrollViewer>
+
+                    <Border Grid.Row="3" Background="#F7FAF9" CornerRadius="10" Padding="11,9">
+                      <Grid ColumnDefinitions="*,Auto">
+                        <TextBlock Name="MediaSummaryText" Text="图片 0 个 · 视频 0 个" FontSize="11" Foreground="#607A71"/>
+                        <TextBlock Grid.Column="1" Text="上限 50 个" FontSize="10" Foreground="#9AAFA7"/>
+                      </Grid>
+                    </Border>
+                  </Grid>
+                </Border>
+              </Grid>
+
+              <!-- 上传操作 -->
+              <Border Classes="card" Padding="20,16">
+                <Grid RowDefinitions="Auto,Auto" RowSpacing="12">
+                  <Grid ColumnDefinitions="*,Auto" ColumnSpacing="16">
+                    <StackPanel Spacing="5">
+                      <StackPanel Orientation="Horizontal" Spacing="8">
+                        <TextBlock Name="ProgressStage" Text="准备就绪" FontSize="12" FontWeight="SemiBold" Foreground="#2F5448"/>
+                        <TextBlock Name="ProgressPercent" Text="" FontSize="11" Foreground="#8AA39A"/>
+                      </StackPanel>
+                      <TextBlock Name="ProgressDetail" Text="填写房源信息后开始上传" FontSize="11" Foreground="#8AA39A"
+                                 TextTrimming="CharacterEllipsis"/>
+                    </StackPanel>
+                    <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                      <Button Name="ExtractDuplicateMediaButton" Classes="secondary" Content="提取照片视频"
+                              IsVisible="False" Click="ExtractDuplicate_Click"/>
+                      <Button Name="CancelButton" Classes="ghost" Content="取消" IsVisible="False" Click="CancelUpload_Click"/>
+                      <Button Name="UploadButton" Classes="primary" Content="开始上传" Width="120" Click="Upload_Click"/>
+                    </StackPanel>
+                  </Grid>
+                  <ProgressBar Name="ProgressBar" Grid.Row="1" Height="7" Minimum="0" Maximum="100" Value="0"
+                               Foreground="#1F8A70" Background="#E8F0EC"/>
+                </Grid>
+              </Border>
+
+              <Border Name="ResultBanner" IsVisible="False" CornerRadius="12" Padding="16,12"
+                      BorderThickness="1" Background="#EDF8F3" BorderBrush="#B9E2D2">
+                <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="10">
+                  <Border Name="ResultIcon" Width="28" Height="28" CornerRadius="14" Background="#1F8A70">
+                    <TextBlock Name="ResultIconText" Text="✓" Foreground="White" FontWeight="Bold"
+                               HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                  </Border>
+                  <StackPanel Grid.Column="1" Spacing="2" VerticalAlignment="Center">
+                    <TextBlock Name="ResultTitle" Text="上传成功" FontSize="12" FontWeight="SemiBold"/>
+                    <TextBlock Name="ResultText" FontSize="11" TextWrapping="Wrap" Foreground="#5C746B"/>
+                  </StackPanel>
+                  <Button Grid.Column="2" Classes="ghost" Content="关闭" Height="28" Padding="10,0" Click="DismissResult_Click"/>
+                </Grid>
+              </Border>
+            </StackPanel>
+          </ScrollViewer>
+
+          <!-- 服务器日志页 -->
+          <Grid Name="LogsPage" IsVisible="False" RowDefinitions="Auto,*" Margin="30,22,30,28" RowSpacing="14">
+            <Border Grid.Row="0" Classes="card" Padding="18,14">
+              <Grid ColumnDefinitions="*,Auto" ColumnSpacing="14">
+                <StackPanel Spacing="3">
+                  <TextBlock Text="服务器操作日志" FontSize="16" FontWeight="SemiBold" Foreground="#123B31"/>
+                  <TextBlock Name="LogsSubtitle" Text="正在读取…" Classes="sub"/>
+                </StackPanel>
+                <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                  <TextBox Name="LogSearch" Width="220" PlaceholderText="搜索房号 / 操作 / 用户" Height="34"
+                           TextChanged="LogSearch_TextChanged"/>
+                  <Button Name="LogRefreshButton" Classes="secondary" Content="刷新" Click="RefreshLogs_Click"/>
+                </StackPanel>
+              </Grid>
+            </Border>
+            <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto">
+              <StackPanel Spacing="10">
+                <TextBlock Name="LogsEmpty" Text="还没有服务器操作日志" Classes="hint" Margin="4,20,0,0"
+                           HorizontalAlignment="Center" IsVisible="False"/>
+                <ItemsControl Name="LogsList">
+                  <ItemsControl.ItemTemplate>
+                    <DataTemplate>
+                      <Border Background="White" BorderBrush="#E4ECE8" BorderThickness="1" CornerRadius="12"
+                              Padding="16,13" Margin="0,0,0,2">
+                        <Grid ColumnDefinitions="6,*,Auto" ColumnSpacing="13">
+                          <Border Background="{Binding BarColor}" CornerRadius="3" Width="6"/>
+                          <StackPanel Grid.Column="1" Spacing="5">
+                            <StackPanel Orientation="Horizontal" Spacing="9">
+                              <TextBlock Text="{Binding Time}" FontSize="11" Foreground="#8AA39A"/>
+                              <Border Background="{Binding BadgeBackground}" CornerRadius="20" Padding="7,2">
+                                <TextBlock Text="{Binding Result}" FontSize="10" FontWeight="SemiBold"
+                                           Foreground="{Binding BadgeForeground}"/>
+                              </Border>
+                              <TextBlock Text="{Binding Category}" FontSize="10" Foreground="#A3B5AE"/>
+                            </StackPanel>
+                            <TextBlock Text="{Binding Title}" FontSize="13" FontWeight="SemiBold" Foreground="#29483E"/>
+                            <TextBlock Text="{Binding Detail}" FontSize="11" Foreground="#607A71" TextWrapping="Wrap"
+                                       IsVisible="{Binding HasDetail}"/>
+                          </StackPanel>
+                          <StackPanel Grid.Column="2" Spacing="3" VerticalAlignment="Top" HorizontalAlignment="Right">
+                            <TextBlock Text="{Binding Room}" FontSize="11" FontWeight="SemiBold" Foreground="#2F5448"/>
+                            <TextBlock Text="{Binding User}" FontSize="10" Foreground="#9AAFA7"/>
+                          </StackPanel>
+                        </Grid>
+                      </Border>
+                    </DataTemplate>
+                  </ItemsControl.ItemTemplate>
+                </ItemsControl>
+              </StackPanel>
+            </ScrollViewer>
+          </Grid>
+        </Grid>
+      </Grid>
+    </Grid>
+
+    <!-- Toast -->
+    <Border Name="Toast" IsVisible="False" Background="#123B31" CornerRadius="10" Padding="16,11"
+            HorizontalAlignment="Right" VerticalAlignment="Bottom" Margin="0,0,26,24" MaxWidth="420">
+      <TextBlock Name="ToastText" Foreground="White" FontSize="12" TextWrapping="Wrap"/>
+    </Border>
+  </Grid>
+</Window>
