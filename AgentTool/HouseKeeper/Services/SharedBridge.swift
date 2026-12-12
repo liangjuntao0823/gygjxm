@@ -60,7 +60,7 @@ enum SharedBridge {
     static var mirroredEndpoint: String {
         var s = (defaults.string(forKey: kEndpoint) ?? "")
             .trimmingCharacters(in: .whitespacesAndNewlines)
-        if s.isEmpty { s = "http://your-server.example.com:8082" }
+        if s.isEmpty { s = "http://114.132.93.85:8082" }
         if !s.hasPrefix("http://"), !s.hasPrefix("https://") { s = "http://" + s }
         while s.hasSuffix("/") { s.removeLast() }
         return s

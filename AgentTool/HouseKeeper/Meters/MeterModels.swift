@@ -267,7 +267,7 @@ struct MeterSettings: Codable {
 
 /// 电表云端值守常量（长期令牌只存 Keychain，不进 Codable settings、不进备份与 git）
 enum MeterCloudConfig {
-    static let defaultEndpoint = "http://your-server.example.com:8082"
+    static let defaultEndpoint = "http://114.132.93.85:8082"
     /// 非 MainActor 可读的服务器地址缓存（MeterStore 加载/保存设置时同步写入），
     /// 供 CloudOps / 分享扩展等后台路径使用，避免跨 actor 读 @Published 设置。
     static let endpointCacheKey = "meter.cloud.endpoint"
