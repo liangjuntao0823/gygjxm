@@ -85,8 +85,8 @@ async function meterRecords(i,uid){
       <h3>${esc(r.room||m.room||m.roomAuto||`电表${m.uid.slice(-4)}`)} · 刷新记录</h3>
       <p class="subtitle" style="margin-bottom:10px">UID ${esc(m.uid)} · 共 ${hist.length} 条（最多保留 200 条，与 App 同一份服务器记录）</p>
       <div class="meter-trend">${chart}</div>
-      <div class="table-wrap" style="max-height:320px"><table><thead><tr><th>刷新时间</th><th>剩余电量</th><th>累计用量</th></tr></thead><tbody>${rows||'<tr><td colspan="3"><div class="empty">暂无刷新记录</div></td></tr>'}</tbody></table></div>
-      <div class="row" style="margin-top:12px"><button class="btn ghost" onclick="meterDetail(${i})">返回账户详情</button><button class="btn ghost" onclick="closeModal()">关闭</button></div>`,null,true);
+      <div class="table-wrap"><table><thead><tr><th>刷新时间</th><th>剩余电量</th><th>累计用量</th></tr></thead><tbody>${rows||'<tr><td colspan="3"><div class="empty">暂无刷新记录</div></td></tr>'}</tbody></table></div>
+      <div class="row" style="margin-top:12px"><button class="btn ghost" onclick="meterDetail(${i})">返回账户详情</button><button class="btn ghost" onclick="closeModal()">关闭</button></div>`,null,true,false,true);
   }catch(e){toast('刷新记录读取失败：'+e.message,true);meterDetail(i)}
 }
 function meterTime(ts){
@@ -562,7 +562,7 @@ async function meterLibHistory(uid,room){
       <h3>${esc(room||r.room||uid)} · 刷新记录</h3>
       <p class="subtitle">户号 <code>${esc(uid)}</code> · 共 ${r.count||0} 条 · 来源：${esc((r.sources||[]).join('、')||'—')}</p>
       <div class="trend-box" style="margin:12px 0">${meterTrendSvg((r.history||[]))}</div>
-      <div class="table-wrap" style="max-height:420px"><table><thead><tr><th>刷新时间</th><th>剩余电量</th><th>累计用量</th></tr></thead><tbody>${rows||'<tr><td colspan="3"><div class="empty">这块表还没有刷新记录</div></td></tr>'}</tbody></table></div>`,null,true);
+      <div class="table-wrap"><table><thead><tr><th>刷新时间</th><th>剩余电量</th><th>累计用量</th></tr></thead><tbody>${rows||'<tr><td colspan="3"><div class="empty">这块表还没有刷新记录</div></td></tr>'}</tbody></table></div>`,null,true,false,true);
   }catch(e){toast('刷新记录读取失败：'+e.message,true)}
 }
 function meterLibRecharge(uid,room){
