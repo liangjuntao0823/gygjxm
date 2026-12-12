@@ -1,4 +1,4 @@
-# gyyjxm · 公寓管家全线源码
+# gygjxm · 公寓管家全线源码
 
 这个仓库把“公寓管家”相关的产品源码集中在一起。每个产品一个分支，进对应分支就能看到完整工程。
 
@@ -29,7 +29,7 @@
 
 ```bash
 git clone https://github.com/liangjuntao0823/gygjxm.git
-cd gyyjxm
+cd gygjxm
 git branch -a
 git checkout app-ios       # 切到 iOS
 git checkout server        # 切到服务端
