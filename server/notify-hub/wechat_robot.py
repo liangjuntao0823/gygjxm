@@ -607,7 +607,7 @@ def route_request(handler: Any, method: str, path: str, queue: RobotQueue) -> bo
                 pass
         return send(200 if res.get("ok") else 400, res)
 
-    # 接入码换令牌：插件只填后台的只读接入码（默认 4 位 0000），不把固定令牌暴露在设置页。
+    # 接入码换令牌：插件只填后台的只读接入码（默认 4 位 9823），不把固定令牌暴露在设置页。
     if sub == "token" and method == "POST":
         if not queue.token and not queue.token_issuer:
             return send(503, {"ok": False, "error": "robot_token_not_configured"})

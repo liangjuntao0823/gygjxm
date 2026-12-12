@@ -11,7 +11,7 @@ class RobotQueueTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.path = Path(self.tmp.name) / "robot_queue.json"
-        self.q = wr.RobotQueue(self.path, token="test-token", codes=["0000"])
+        self.q = wr.RobotQueue(self.path, token="test-token", codes=["9823"])
 
     def tearDown(self):
         self.tmp.cleanup()
@@ -39,20 +39,20 @@ class RobotQueueTest(unittest.TestCase):
 
     def test_persist_and_seq(self):
         eid = self.q.enqueue("meter", "low", "低电量", "2-1418")
-        q2 = wr.RobotQueue(self.path, token="test-token", codes=["0000"])
+        q2 = wr.RobotQueue(self.path, token="test-token", codes=["9823"])
         self.assertEqual(q2.pull(0, 10)[0]["id"], eid)
         self.assertEqual(q2.doc["seq"], eid)
         eid2 = q2.enqueue("meter", "low", "低电量2", "2-1418")
         self.assertEqual(eid2, eid + 1)
 
     def test_dynamic_read_code(self):
-        code = {"v": "0000"}
+        code = {"v": "9823"}
         q = wr.RobotQueue(self.path, token="test-token", codes=[], code_provider=lambda: code["v"])
-        self.assertTrue(q.code_ok("0000"))
+        self.assertTrue(q.code_ok("9823"))
         self.assertFalse(q.code_ok("90684585"))
         code["v"] = "4321"
         self.assertTrue(q.code_ok("4321"))
-        self.assertFalse(q.code_ok("0000"))
+        self.assertFalse(q.code_ok("9823"))
 
     def test_since_filters_old(self):
         a = self.q.enqueue("a", "x", "A", "1")
@@ -79,7 +79,7 @@ class FakeHandler:
 class RobotRouteTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
-        self.q = wr.RobotQueue(Path(self.tmp.name) / "q.json", token="test-token", codes=["0000"])
+        self.q = wr.RobotQueue(Path(self.tmp.name) / "q.json", token="test-token", codes=["9823"])
 
     def tearDown(self):
         self.tmp.cleanup()
@@ -108,7 +108,7 @@ class RobotRouteTest(unittest.TestCase):
         self.assertTrue(h.sent["tokenConfigured"])
 
     def test_token_by_enroll_code(self):
-        h = FakeHandler("/api/robot/token", body={"code": "0000"})
+        h = FakeHandler("/api/robot/token", body={"code": "9823"})
         self.assertTrue(wr.route_request(h, "POST", "/api/robot/token", self.q))
         self.assertEqual(h.code, 200)
         self.assertEqual(h.sent["token"], "test-token")
@@ -165,7 +165,7 @@ class RobotRouteTest(unittest.TestCase):
             if name == "涛" else [])
         h = FakeHandler("/api/robot/bind/request", token="test-token",
                         body={"wxid": "wxid_tao", "wxName": "涛的微信"})
-        h.headers["Host"] = "114.132.93.85:8082"
+        h.headers["Host"] = "114.132.200.210:8082"
         self.assertTrue(wr.route_request(h, "POST", "/api/robot/bind/request", self.q))
         self.assertEqual(h.code, 200)
         self.assertTrue(h.sent["ok"])

@@ -1205,7 +1205,7 @@ class TestRobotRoutingAndBindings(unittest.TestCase):
         self.assertIsNone(err)
         self.token = view["token"]
         self.q = wr.RobotQueue(os.path.join(self.tmp.name, "robot_queue.json"),
-                               token="robot-token", codes=["0000"])
+                               token="robot-token", codes=["9823"])
         self.bindings = wr.RobotBindings(
             os.path.join(self.tmp.name, "robot_bindings.json"),
             user_lookup=lambda name: ([{"token": self.token, "username": "涛"}]
@@ -1273,7 +1273,7 @@ class TestRobotAppChannel(unittest.TestCase):
         self.tmp, self.hub, self.sender = make_hub()
         self.view, _ = self.hub.register(code="123456", username="涛", bark_key=KEY_A)
         self.token = self.view["token"]
-        q = wr.RobotQueue(Path(self.tmp.name) / "robot.json", token="test-token", codes=["0000"])
+        q = wr.RobotQueue(Path(self.tmp.name) / "robot.json", token="test-token", codes=["9823"])
         q.bindings = wr.RobotBindings(Path(self.tmp.name) / "bind.json")
         self.hub.robot_queue = q
         self.hub.set_admin_settings({"robot": {
@@ -1437,7 +1437,7 @@ class TestSubscriptions(unittest.TestCase):
 
     def test_robot_group_event_only_enqueues_once(self):
         q = wr.RobotQueue(os.path.join(self.tmp.name, "queue.json"),
-                          token="robot-token", codes=["0000"])
+                          token="robot-token", codes=["9823"])
         q.pull(0, 10)
         self.hub.robot_queue = q
         self.hub.set_admin_settings({"robot": {"enabled": True,
@@ -1461,7 +1461,7 @@ class TestRobotFallback(unittest.TestCase):
         self.hub.set_admin_settings({"wecom": {"enabled": True,
                                                "relayUrl": "http://relay.local"}})
         self.q = wr.RobotQueue(os.path.join(self.tmp.name, "queue.json"),
-                               token="robot-token", codes=["0000"])
+                               token="robot-token", codes=["9823"])
         self.q.pull(0, 10)
         self.hub.robot_queue = self.q
         self.hub.set_admin_settings({"robot": {"enabled": True,

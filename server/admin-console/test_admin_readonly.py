@@ -30,7 +30,7 @@ class ReadOnlyConsoleTests(unittest.TestCase):
     def test_defaults(self):
         ov = self.console.overview()
         self.assertTrue(ov["ok"])
-        self.assertEqual(ov["code"], "0000")
+        self.assertEqual(ov["code"], "9823")
         self.assertEqual(ov["tokens"], [])
         self.assertEqual(ov["stats"]["active"], 0)
 
@@ -95,7 +95,7 @@ class ReadOnlyRoutesTests(unittest.TestCase):
         self.admin = type("A", (), {"auth": self.auth, "readonly": self.console,
                                     "sys": None, "meter": None, "house": None,
                                     "hub": None})()
-        login = FakeHandler("/admin/api/login", {"username": "admin", "password": "change-this-password"})
+        login = FakeHandler("/admin/api/login", {"username": "admin", "password": "admin"})
         aw.route_request(login, "POST", "/admin/api/login", self.admin)
         self.cookie = f"admin_session={login.cookies['admin_session']}"
 
@@ -106,7 +106,7 @@ class ReadOnlyRoutesTests(unittest.TestCase):
         h = FakeHandler("/admin/api/readonly", cookie=self.cookie)
         self.assertTrue(aw.route_request(h, "GET", "/admin/api/readonly", self.admin))
         self.assertEqual(h.status, 200)
-        self.assertEqual(h.json_body()["code"], "0000")
+        self.assertEqual(h.json_body()["code"], "9823")
 
         h = FakeHandler("/admin/api/readonly/code", {"code": "6789"}, cookie=self.cookie)
         aw.route_request(h, "POST", "/admin/api/readonly/code", self.admin)

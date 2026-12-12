@@ -66,7 +66,7 @@ class RobotCommandConsoleTests(unittest.TestCase):
         auth = aauth.AdminAuth(self.home)
         admin = type("A", (), {"auth": auth, "sys": asym.SystemBoard(self.home / "audit.json"),
                                "robot_commands": self.console})()
-        login = FakeHandler("/admin/api/login", {"username": "admin", "password": "change-this-password"})
+        login = FakeHandler("/admin/api/login", {"username": "admin", "password": "admin"})
         aw.route_request(login, "POST", "/admin/api/login", admin)
         cookie = f"admin_session={login.cookies['admin_session']}"
         h = FakeHandler("/admin/api/robot/commands", cookie=cookie)

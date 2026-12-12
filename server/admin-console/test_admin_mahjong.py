@@ -73,7 +73,7 @@ class MahjongConsoleTests(unittest.TestCase):
         auth = aauth.AdminAuth(tmp.name)
         admin = type("A", (), {"auth": auth,
                                "mahjong": amah.MahjongConsole(FakeWatcher())})()
-        h = FakeHandler("/admin/api/login", {"username": "admin", "password": "change-this-password"})
+        h = FakeHandler("/admin/api/login", {"username": "admin", "password": "admin"})
         aw.route_request(h, "POST", "/admin/api/login", admin)
         cookie = f"admin_session={h.cookies['admin_session']}"
         h2 = FakeHandler("/admin/api/mahjong/overview", cookie=cookie)

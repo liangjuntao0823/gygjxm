@@ -133,9 +133,9 @@ def _share_token(handler: Any, q: dict[str, str] | None = None) -> tuple[str, di
 # ---------------------------------------------------------------------------
 READ_KEY_FILE = "public_read_token.txt"
 # 固定只读接入码：插件填这个数字码，服务端校验后自动下发 48 位只读令牌。
-# 码值可改 public_read_code.txt（一行），不改代码；文件不存在时用默认 0000。
+# 码值可改 public_read_code.txt（一行），不改代码；文件不存在时用默认 9823。
 READ_CODE_FILE = "public_read_code.txt"
-READ_CODE_DEFAULT = "0000"
+READ_CODE_DEFAULT = "9823"
 MAX_READ_KEYS = 100
 _ENROLL_LOCK = threading.Lock()
 _READ_KEY_CACHE: dict[str, tuple[float, list[str]]] = {}
@@ -203,7 +203,7 @@ def _read_only_ok(handler: Any, store: Any, q: dict[str, str] | None = None) -> 
 
 
 def _read_code(store: Any) -> str:
-    """固定只读接入码；登记册模块优先，退回 public_read_code.txt / 默认 0000。"""
+    """固定只读接入码；登记册模块优先，退回 public_read_code.txt / 默认 9823。"""
     if rr is not None:
         try:
             return rr.get_code(store.path.parent)
@@ -712,7 +712,7 @@ def route_request(handler: Any, method: str, path: str, store: Any, hub: Any) ->
         # ---- 只读插件接口（微信插件 / 第三方工具）----
         # 鉴权用独立只读令牌（public_read_token.txt），与 App 租户令牌隔离；
         # 只出展示字段，不出账本/审计，也不能写删。
-        # 先填固定数字码 0000 换令牌：POST/GET /api/public/read/enroll
+        # 先填固定数字码 9823 换令牌：POST/GET /api/public/read/enroll
         if path == f"{PUBLIC_PREFIX}/read/enroll" and method in ("GET", "POST"):
             if not _rate_limit(handler, "read_enroll", 10, 600):
                 return send(429, {"ok": False, "error": "too_many_requests"})

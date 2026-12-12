@@ -745,7 +745,7 @@ def serve(store: mw.Store, engine: mw.Engine) -> int:
             return str(record.get("token") or "")
 
         robot_codes = [] if code_provider is not None else [
-            str(svc.get("robot_enroll_code") or "0000").strip()]
+            str(svc.get("robot_enroll_code") or "9823").strip()]
         # 微信好友 -> 通知用户绑定关系；绑定码 6 位、10 分钟有效。
         def _bind_user_lookup(username: str) -> list[dict[str, str]]:
             want = str(username or "").strip().lower()

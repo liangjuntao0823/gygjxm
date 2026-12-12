@@ -71,9 +71,9 @@ class ReadOnlyApiTests(unittest.TestCase):
         self.assertEqual(code, 401)
         self.assertEqual(body["error"], "invalid_read_key")
 
-    def test_enroll_with_code_0000(self):
+    def test_enroll_with_code_9823(self):
         code, body = self._request("/api/public/read/enroll", "POST",
-                                   body={"code": "0000", "device": "微信插件"})
+                                   body={"code": "9823", "device": "微信插件"})
         self.assertEqual(code, 200)
         token = body["token"]
         self.assertEqual(len(token), 48)
@@ -83,13 +83,13 @@ class ReadOnlyApiTests(unittest.TestCase):
 
     def test_enroll_wrong_code_is_403(self):
         code, body = self._request("/api/public/read/enroll", "POST",
-                                   body={"code": "1111"})
+                                   body={"code": "0000"})
         self.assertEqual(code, 403)
         self.assertEqual(body["error"], "invalid_code")
 
     def test_list_returns_password_and_landlord(self):
         code, body = self._request("/api/public/read/enroll", "POST",
-                                   body={"code": "0000"})
+                                   body={"code": "9823"})
         token = body["token"]
         code, body = self._request("/api/public/houses", key=token)
         self.assertEqual(code, 200)
@@ -100,7 +100,7 @@ class ReadOnlyApiTests(unittest.TestCase):
 
     def test_status_filter(self):
         code, body = self._request("/api/public/read/enroll", "POST",
-                                   body={"code": "0000"})
+                                   body={"code": "9823"})
         token = body["token"]
         code, body = self._request("/api/public/houses?status=available", key=token)
         self.assertEqual(code, 200)
@@ -109,7 +109,7 @@ class ReadOnlyApiTests(unittest.TestCase):
 
     def test_single_house(self):
         code, body = self._request("/api/public/read/enroll", "POST",
-                                   body={"code": "0000"})
+                                   body={"code": "9823"})
         token = body["token"]
         code, body = self._request("/api/public/houses/1-1001", key=token)
         self.assertEqual(code, 200)

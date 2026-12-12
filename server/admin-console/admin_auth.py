@@ -5,7 +5,7 @@
 =========================================
 - 管理员账号存 admin.json（600，与租户/通知文件同目录），密码用 PBKDF2-HMAC-SHA256
   加盐哈希落盘，绝不存明文；会话 token 仅存内存，不落文件。
-- 初始账号 admin / change-this-password，首次登录后强制改密（mustChange=true）。
+- 初始账号 admin / admin，首次登录后强制改密（mustChange=true）。
 - 密码规则不设复杂度限制：新密码只需非空字符串（按需求口径）。
 - 纯 Python 标准库，无第三方依赖。
 
@@ -27,7 +27,7 @@ from typing import Any
 SESSION_TTL_SEC = 12 * 3600
 PBKDF2_ROUNDS = 100_000
 INITIAL_USERNAME = "admin"
-INITIAL_PASSWORD = "change-this-password"
+INITIAL_PASSWORD = "admin"
 
 
 def _atomic_write_json(path: Path, obj: Any) -> None:

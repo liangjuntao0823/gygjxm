@@ -148,7 +148,7 @@ class AuthTests(unittest.TestCase):
         self.tmp.cleanup()
 
     def test_initial_admin_must_change(self) -> None:
-        res = self.auth.login("admin", "change-this-password")
+        res = self.auth.login("admin", "admin")
         self.assertTrue(res["ok"])
         self.assertTrue(res["mustChange"])
         self.assertEqual(res["username"], "admin")
@@ -157,22 +157,22 @@ class AuthTests(unittest.TestCase):
         self.assertFalse(self.auth.login("admin", "nope")["ok"])
 
     def test_change_password_clears_flag_and_old_fails(self) -> None:
-        login = self.auth.login("admin", "change-this-password")
+        login = self.auth.login("admin", "admin")
         token = login["token"]
         res = self.auth.change_password(token, "newpass123")
         self.assertTrue(res["ok"])
         self.assertFalse(self.auth.must_change("admin"))
-        self.assertFalse(self.auth.login("admin", "change-this-password")["ok"])
+        self.assertFalse(self.auth.login("admin", "admin")["ok"])
         self.assertTrue(self.auth.login("admin", "newpass123")["ok"])
 
     def test_empty_password_rejected(self) -> None:
-        token = self.auth.login("admin", "change-this-password")["token"]
+        token = self.auth.login("admin", "admin")["token"]
         res = self.auth.change_password(token, "   ")
         self.assertFalse(res["ok"])
         self.assertEqual(res["error"], "password_required")
 
     def test_session_verify_and_logout(self) -> None:
-        token = self.auth.login("admin", "change-this-password")["token"]
+        token = self.auth.login("admin", "admin")["token"]
         self.assertEqual(self.auth.verify(token), "admin")
         self.auth.logout(token)
         self.assertIsNone(self.auth.verify(token))
@@ -565,7 +565,7 @@ class AdminAuditTests(unittest.TestCase):
         admin = type("A", (), {"auth": auth, "sys": asym.SystemBoard(),
                                "meter": None, "house": ahou.HouseConsole(store),
                                "hub": FakeHub({})})()
-        login = FakeHandler("/admin/api/login", {"username": "admin", "password": "change-this-password"})
+        login = FakeHandler("/admin/api/login", {"username": "admin", "password": "admin"})
         aw.route_request(login, "POST", "/admin/api/login", admin)
         cookie = f"admin_session={login.cookies['admin_session']}"
         h = FakeHandler("/admin/api/house/houses/1-2334",
@@ -615,7 +615,7 @@ class RouteTests(unittest.TestCase):
 
     def test_login_then_meta(self) -> None:
         admin = self._admin()
-        h = FakeHandler("/admin/api/login", {"username": "admin", "password": "change-this-password"})
+        h = FakeHandler("/admin/api/login", {"username": "admin", "password": "admin"})
         aw.route_request(h, "POST", "/admin/api/login", admin)
         self.assertEqual(h.status, 200)
         cookie = f"admin_session={h.cookies['admin_session']}"
@@ -639,7 +639,7 @@ class RouteTests(unittest.TestCase):
         hub = FakeHub({})
         admin = type("A", (), {"auth": auth, "sys": None, "meter": None,
                                "house": ahou.HouseConsole(store), "hub": hub})()
-        login = FakeHandler("/admin/api/login", {"username": "admin", "password": "change-this-password"})
+        login = FakeHandler("/admin/api/login", {"username": "admin", "password": "admin"})
         aw.route_request(login, "POST", "/admin/api/login", admin)
         cookie = f"admin_session={login.cookies['admin_session']}"
         h = FakeHandler("/admin/api/house/houses/1-2059",
@@ -659,7 +659,7 @@ class RouteTests(unittest.TestCase):
         hub = FakeHub({})
         admin = type("A", (), {"auth": auth, "sys": None, "meter": None,
                                "house": ahou.HouseConsole(store), "hub": hub})()
-        login = FakeHandler("/admin/api/login", {"username": "admin", "password": "change-this-password"})
+        login = FakeHandler("/admin/api/login", {"username": "admin", "password": "admin"})
         aw.route_request(login, "POST", "/admin/api/login", admin)
         cookie = f"admin_session={login.cookies['admin_session']}"
         body = {"roomKey": "1-3001", "notifyScope": "none",
@@ -686,7 +686,7 @@ class RouteTests(unittest.TestCase):
         hub = FakeHub({})
         admin = type("A", (), {"auth": auth, "sys": None, "meter": None,
                                "house": ahou.HouseConsole(store), "hub": hub})()
-        login = FakeHandler("/admin/api/login", {"username": "admin", "password": "change-this-password"})
+        login = FakeHandler("/admin/api/login", {"username": "admin", "password": "admin"})
         aw.route_request(login, "POST", "/admin/api/login", admin)
         cookie = f"admin_session={login.cookies['admin_session']}"
         before = len(store.pending_outbox(500))
@@ -712,7 +712,7 @@ class RouteTests(unittest.TestCase):
         self.assertEqual(rel, "houses/1-2059/a.jpg")
         admin = type("A", (), {"auth": auth, "sys": None, "meter": None,
                                "house": ahou.HouseConsole(store), "hub": FakeHub({})})()
-        login = FakeHandler("/admin/api/login", {"username": "admin", "password": "change-this-password"})
+        login = FakeHandler("/admin/api/login", {"username": "admin", "password": "admin"})
         aw.route_request(login, "POST", "/admin/api/login", admin)
         cookie = f"admin_session={login.cookies['admin_session']}"
         h = FakeHandler("/admin/api/house/media/1-2059/a.jpg", cookie=cookie)

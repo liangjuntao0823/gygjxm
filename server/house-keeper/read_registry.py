@@ -3,7 +3,7 @@
 """只读接入码 / 只读令牌登记册（read_registry）。
 
 文件与职责（都放在数据目录 /opt/meter-watch 下）：
-- public_read_code.txt   固定数字接入码，一行；插件拿它换令牌。默认 0000。
+- public_read_code.txt   固定数字接入码，一行；插件拿它换令牌。默认 9823。
 - public_read_tokens.json 令牌登记册：id / token / 设备 / 创建时间 / 最近使用 / 是否启用。
 - public_read_token.txt  旧版纯文本令牌（一行一个），首次读取时自动并进 JSON，之后只作兼容。
 
@@ -23,7 +23,7 @@ from typing import Any
 CODE_FILE = "public_read_code.txt"
 REGISTRY_FILE = "public_read_tokens.json"
 LEGACY_FILE = "public_read_token.txt"
-DEFAULT_CODE = "0000"
+DEFAULT_CODE = "9823"
 MAX_ACTIVE_TOKENS = 100
 MAX_RECORDS = 300
 TOUCH_INTERVAL_SEC = 300
