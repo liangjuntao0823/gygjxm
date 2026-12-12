@@ -427,7 +427,7 @@ async function meterLibStatsDetail(date){
     openModal(`<div class="modal-close"><button class="btn ghost sm" onclick="closeModal()">关闭</button></div>
       <h3>${esc(date)} · 当天充值记录</h3>
       <p class="subtitle">共 ${r.total||0} 笔${Number(r.total||0)>Number((r.rows||[]).length)?`，当前显示最近 ${(r.rows||[]).length} 笔`:''} · 已按到账时间倒序</p>
-      <div class="table-wrap" style="max-height:460px"><table><thead><tr><th>到账时间</th><th>房号</th><th>金额</th><th>订单号</th><th>来源</th><th>推送</th></tr></thead><tbody>${rows||'<tr><td colspan="6"><div class="empty">当天没有充值记录</div></td></tr>'}</tbody></table></div>`,null,true);
+      <div class="table-wrap"><table><thead><tr><th>到账时间</th><th>房号</th><th>金额</th><th>订单号</th><th>来源</th><th>推送</th></tr></thead><tbody>${rows||'<tr><td colspan="6"><div class="empty">当天没有充值记录</div></td></tr>'}</tbody></table></div>`,null,true,false,true);
   }catch(e){toast('当天明细读取失败：'+e.message,true)}
 }
 async function meterLibDeleteMaster(uid,room){

@@ -394,6 +394,10 @@ tbody td .subtitle{font-size:9.5px;color:var(--faint);margin-top:2px}
 .modal.on{display:flex}
 .modal .box{width:min(620px,100%);max-height:88vh;overflow:auto;background:#fff;border-radius:16px;box-shadow:var(--shadow-lg);padding:22px 24px;position:relative;animation:pop .16s ease-out}
 .modal .box.wide{width:min(920px,100%);margin-left:auto;height:calc(100vh - 40px);max-height:none;border-radius:16px;padding:22px 24px}
+/* 宽弹窗内带表格时，让表格区吃掉剩余高度，不要再固定 460px 半屏滚动 */
+.modal .box.wide.fill{display:flex;flex-direction:column;overflow:hidden}
+.modal .box.wide.fill>.modal-close,.modal .box.wide.fill>h3,.modal .box.wide.fill>p{flex:0 0 auto}
+.modal .box.wide.fill>.table-wrap{flex:1 1 auto;min-height:0;max-height:none}
 .modal:has(.box.drawer){justify-content:flex-end;padding:0;background:rgba(15,23,42,.32)}
 .modal .box.drawer{width:min(560px,100%);height:100vh;max-height:none;margin:0;border-radius:16px 0 0 16px;padding:20px 22px;animation:slidein .2s ease-out}
 @keyframes slidein{from{transform:translateX(24px);opacity:.6}to{transform:none;opacity:1}}
@@ -1923,17 +1927,18 @@ async function openBell(){
 }
 
 /* ---------- 弹窗 / toast / 确认 ---------- */
-function openModal(html,onOk,wide,drawer){
+function openModal(html,onOk,wide,drawer,fill){
   const box=$('modal-box');
   box.classList.toggle('wide',!!wide);
   box.classList.toggle('drawer',!!drawer);
+  box.classList.toggle('fill',!!fill);
   box.innerHTML=html;
   $('modal').classList.add('on');
   if(onOk){const ok=box.querySelector('#m-ok');if(ok)ok.onclick=onOk}
 }
 function closeModal(){
   const box=$('modal-box');
-  box.classList.remove('wide');box.classList.remove('drawer');$('modal').classList.remove('on');
+  box.classList.remove('wide');box.classList.remove('drawer');box.classList.remove('fill');$('modal').classList.remove('on');
 }
 $('modal').addEventListener('click',e=>{if(e.target&&e.target.id==='modal')closeModal()});
 document.addEventListener('keydown',e=>{if(e.key==='Escape'){closeModal();closeCommand();closeSendDrawer();closeConfirm(false)}});
@@ -2943,7 +2948,7 @@ async function meterLibStatsDetail(date){
     openModal(`<div class="modal-close"><button class="btn ghost sm" onclick="closeModal()">关闭</button></div>
       <h3>${esc(date)} · 当天充值记录</h3>
       <p class="subtitle">共 ${r.total||0} 笔${Number(r.total||0)>Number((r.rows||[]).length)?`，当前显示最近 ${(r.rows||[]).length} 笔`:''} · 已按到账时间倒序</p>
-      <div class="table-wrap" style="max-height:460px"><table><thead><tr><th>到账时间</th><th>房号</th><th>金额</th><th>订单号</th><th>来源</th><th>推送</th></tr></thead><tbody>${rows||'<tr><td colspan="6"><div class="empty">当天没有充值记录</div></td></tr>'}</tbody></table></div>`,null,true);
+      <div class="table-wrap"><table><thead><tr><th>到账时间</th><th>房号</th><th>金额</th><th>订单号</th><th>来源</th><th>推送</th></tr></thead><tbody>${rows||'<tr><td colspan="6"><div class="empty">当天没有充值记录</div></td></tr>'}</tbody></table></div>`,null,true,false,true);
   }catch(e){toast('当天明细读取失败：'+e.message,true)}
 }
 async function meterLibDeleteMaster(uid,room){

@@ -451,17 +451,18 @@ async function openBell(){
 }
 
 /* ---------- 弹窗 / toast / 确认 ---------- */
-function openModal(html,onOk,wide,drawer){
+function openModal(html,onOk,wide,drawer,fill){
   const box=$('modal-box');
   box.classList.toggle('wide',!!wide);
   box.classList.toggle('drawer',!!drawer);
+  box.classList.toggle('fill',!!fill);
   box.innerHTML=html;
   $('modal').classList.add('on');
   if(onOk){const ok=box.querySelector('#m-ok');if(ok)ok.onclick=onOk}
 }
 function closeModal(){
   const box=$('modal-box');
-  box.classList.remove('wide');box.classList.remove('drawer');$('modal').classList.remove('on');
+  box.classList.remove('wide');box.classList.remove('drawer');box.classList.remove('fill');$('modal').classList.remove('on');
 }
 $('modal').addEventListener('click',e=>{if(e.target&&e.target.id==='modal')closeModal()});
 document.addEventListener('keydown',e=>{if(e.key==='Escape'){closeModal();closeCommand();closeSendDrawer();closeConfirm(false)}});
