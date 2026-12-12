@@ -13,7 +13,6 @@
 | `server` | 服务器后台、房源/电表/通知服务、企微中继、迁移脚本 | 2026-12-12 |
 | `legacy-ios-2.72` | 旧版 iOS App（生产仍在用；含旧云函数部署工具） | 2.72 / b206 |
 | `mac-app` | 公寓管家 Mac 版 | 1.2.15 / b18 |
-| `mahjong-game` | 监利红中麻将游戏（机器人附加业务，独立于公寓管家） | 1.5.19 |
 
 版本标签：
 
@@ -23,7 +22,6 @@
 - `server-2026-12-12`
 - `legacy-ios-v2.72-b206`
 - `mac-v1.2.15-b18`
-- `mahjong-v1.5.19`
 
 ## 怎么用
 
@@ -44,7 +42,6 @@ git checkout server        # 切到服务端
 - 机器人插件：Theos 编译环境，`make package`。
 - 服务端：Python 3.11+；后台前端先 `python3 admin-console/build_admin.py`，再启动服务。
 - Mac 版：macOS + Xcode 15+。
-- 麻将游戏：Node.js 18+，`node server.js`。
 
 ## 安全约定
 
