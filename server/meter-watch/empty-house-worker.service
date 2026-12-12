@@ -1,0 +1,17 @@
+[Unit]
+Description=Apartment empty-house detection worker
+After=network.target meter-watch.service
+Wants=meter-watch.service
+
+[Service]
+Type=simple
+User=ubuntu
+WorkingDirectory=/opt/meter-watch
+Environment=METER_WATCH_HOME=/opt/meter-watch
+ExecStart=/usr/bin/python3 /opt/meter-watch/empty_house_worker.py
+Restart=always
+RestartSec=5
+Nice=10
+
+[Install]
+WantedBy=multi-user.target

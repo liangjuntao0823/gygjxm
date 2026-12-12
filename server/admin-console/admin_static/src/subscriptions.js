@@ -1,0 +1,311 @@
+/* ============================================================
+   订阅管理：板块主/备通道、接收人、系统子事件、逐人可达性、投递
+   ============================================================ */
+const SUBS_MODULES=[
+  {key:'system',name:'系统通知',desc:'机器人掉线/恢复、磁盘、备份、管理员通知'},
+  {key:'meter',name:'电表值守',desc:'低电量、拉闸、恢复、轮询异常'},
+  {key:'house',name:'房源动态',desc:'新增、编辑、删除、改房号；机器人主、企微备'},
+  {key:'todo',name:'待办提醒',desc:'待办到点提醒'},
+  {key:'business',name:'经营提醒',desc:'收租、租期到期、包租付租'},
+];
+const SUBS_CHANNELS=[['robot','微信机器人'],['wecom','企业微信'],['bark','BARK'],['wechat','微信公众号']];
+const SUBS_SYSTEM_EVENTS=[
+  ['robot_offline','机器人掉线','插件超过阈值没拉队列；默认排除机器人通道'],
+  ['robot_online','机器人恢复','掉线后重新拉队列；默认排除机器人通道'],
+  ['disk_low','磁盘余量不足','服务器磁盘低于阈值'],
+  ['backup_failed','数据库备份失败','每日备份或手动备份失败'],
+  ['backup','备份完成','每日/手动备份成功，默认沿用旧备份接收人'],
+  ['admin_custom','管理员自定义通知','后台手动发给管理员的系统级通知'],
+];
+function subsUserRows(){return (STATE.push&&STATE.push.users)||[]}
+function subsName(k){if(k==='mahjong')return '麻将通知';const m=SUBS_MODULES.find(x=>x.key===k);return m?m.name:k}
+function subsChannelName(k){const c=SUBS_CHANNELS.find(x=>x[0]===k);return c?c[1]:'未设置'}
+function subsSettings(){
+  const s=(STATE.pushSettings&&STATE.pushSettings.settings)||{};
+  return s.subscriptions||{enabled:true,modules:{}};
+}
+function subsRow(k){
+  const subs=subsSettings();
+  return (subs.modules&&subs.modules[k])||{primary:'',backup:'',recipients:{mode:'all',tokens:[]},events:{}};
+}
+function subsRecipientCount(row){
+  const users=subsUserRows(),mode=(row.recipients||{}).mode||'all',tokens=(row.recipients||{}).tokens||[];
+  if(mode==='admins')return users.filter(u=>u.role==='admin').length;
+  if(mode==='custom')return tokens.filter(t=>users.some(u=>u.userToken===t)).length;
+  return users.filter(u=>u.pushEnabled!==false).length;
+}
+function subsChannelState(ch){
+  const d=STATE.push||{},c=d.channels||{};
+  if(ch==='robot'){
+    const r=c.robot||{};
+    if(!r.enabled)return{txt:'通道关闭',tone:'gray'};
+    if(!r.tokenConfigured)return{txt:'未配置令牌',tone:'red'};
+    return r.online?{txt:'在线',tone:'green'}:{txt:'掉线',tone:'red'};
+  }
+  const h=c[ch]||{};
+  if(Number(h.unhealthy||0)>0)return{txt:`${h.unhealthy} 人异常`,tone:'red'};
+  if(Number(h.healthy||0)>0)return{txt:`${h.healthy} 人通畅`,tone:'green'};
+  return{txt:'未配置',tone:'gray'};
+}
+const SUBS_SKIPPED_STATUSES=['not_in_recipients','user_disabled','module_subscription_disabled',
+  'event_subscription_disabled','channel_disabled','module_disabled','push_disabled',
+  'no_device','module_access_denied','route_unavailable'];
+function subsDeliveryStatusText(s){
+  const k=String(s||'');
+  if(k==='sent'||k==='partial'||k==='ok'||k==='wecom'||k==='wechat')return '已送达';
+  if(k==='fallback')return '已走备选';
+  if(k==='failed')return '未送达';
+  if(k==='pending'||k==='claimed'||k==='queued')return '待领取';
+  return k||'—';
+}
+function subsReasonText(k){
+  const m={
+    '':'可达',
+    push_disabled:'用户推送总权限关闭',
+    excluded_by_event:'事件设置排除此通道',
+    channel_cap_legacy:'旧通道开关拦截',
+    bark_disabled:'BARK 总开关关闭',
+    bark_module_off:'BARK 板块开关关闭',
+    no_device:'没有可用设备',
+    wechat_module_off:'公众号板块开关关闭',
+    wechat_not_configured:'公众号未配置',
+    wecom_not_ready:'企微未绑定/未开启',
+    robot_disabled:'机器人通道关闭',
+    robot_no_target:'机器人没有群或绑定目标',
+    robot_token_not_configured:'机器人未配置令牌',
+    robot_never_pulled:'机器人从未拉取',
+    robot_offline:'机器人离线',
+    bad_channel:'通道无效',
+    subscription_missing:'订阅行不存在',
+    no_available_channel:'主备都不可用',
+  };
+  if(String(k||'').startsWith('robot_offline_'))return '机器人离线';
+  return m[k]||k||'未知';
+}
+function subsLastDelivery(k){
+  const users=subsUserRows(),rows=[];
+  users.forEach(u=>{
+    const x=(u.lastDelivery||{})[k];
+    if(x&&x.at&&!SUBS_SKIPPED_STATUSES.includes(String(x.status||'')))
+      rows.push({...x,username:u.username||u.tokenMasked||'用户'});
+  });
+  rows.sort((a,b)=>String(b.at).localeCompare(String(a.at)));
+  return rows[0]||null;
+}
+function subsReadinessFor(k){return (STATE.subsReadiness||{})[k]||[]}
+function subsEventLabel(k){
+  const x=SUBS_SYSTEM_EVENTS.find(e=>e[0]===k);
+  return x?x[1]:k;
+}
+function subsEventDesc(k){
+  const x=SUBS_SYSTEM_EVENTS.find(e=>e[0]===k);
+  return x?x[2]:'事件级接收人与排除通道';
+}
+function subsEventsFor(k,row){
+  const evs=row.events&&typeof row.events==='object'?row.events:{};
+  if(k==='system'){
+    const keys=[...SUBS_SYSTEM_EVENTS.map(e=>e[0])];
+    Object.keys(evs).forEach(x=>{if(!keys.includes(x))keys.push(x)});
+    return keys.map(key=>[key,evs[key]||{}]);
+  }
+  return Object.entries(evs).map(([key,val])=>[key,val||{}]);
+}
+function subsEventBlock(m,key,ev){
+  const rec=ev.recipients||{},mode=rec.mode||'admins';
+  const users=subsUserRows();
+  const ex=ev.excludeChannels||[];
+  return `<div class="subs-event" data-sub-mod="${esc(m)}" data-sub-event="${esc(key)}">
+    <div class="subs-event-head">
+      <label class="chk"><input type="checkbox" class="sub-ev-enabled" ${ev.enabled!==false?'checked':''}> <b>${esc(subsEventLabel(key))}</b></label>
+      <span class="subtitle">${esc(subsEventDesc(key))}</span>
+    </div>
+    <div class="subs-event-grid">
+      <div class="field"><label>接收人</label>
+        <select class="sub-ev-mode" onchange="subsEventModeChange('${esc(m)}','${esc(key)}')">
+          <option value="admins" ${mode==='admins'?'selected':''}>仅管理员</option>
+          <option value="all" ${mode==='all'?'selected':''}>全部有权限用户</option>
+          <option value="custom" ${mode==='custom'?'selected':''}>指定用户</option>
+        </select>
+      </div>
+      <div class="field"><label>排除通道</label>
+        <div>${SUBS_CHANNELS.map(([k,n])=>`<label class="chk"><input type="checkbox" class="sub-ev-exclude" value="${k}" ${ex.includes(k)?'checked':''}>${n}</label>`).join('')}</div>
+      </div>
+    </div>
+    <div class="subs-ev-custom ${mode==='custom'?'':'hidden'}" data-ev-custom="${esc(m)}|${esc(key)}">
+      ${users.map(u=>`<label class="chk"><input type="checkbox" class="sub-ev-user" value="${esc(u.userToken)}" ${((rec.tokens||[]).includes(u.userToken))?'checked':''}>${esc(u.username||u.tokenMasked||'未命名')}${u.role==='admin'?' · 管理员':''}</label>`).join('')}
+    </div>
+  </div>`;
+}
+function subsReadinessBlock(k){
+  const rows=subsReadinessFor(k);
+  if(!rows.length)return `<div class="subs-readiness"><p class="subtitle">暂无可达性数据，点“刷新”重新读取。</p></div>`;
+  return `<div class="subs-readiness"><div class="subs-readiness-title"><b>逐人可达性</b><span>主通道不可用时是否真的能走备选</span></div>
+    <div class="table-wrap"><table class="subs-readiness-table"><thead><tr><th>用户</th><th>主通道</th><th>备选通道</th><th>本次实际</th></tr></thead><tbody>
+    ${rows.map(r=>{
+      const p=r.primaryOk?`<span class="chip green">${esc(subsChannelName(r.primary))} 可达</span>`:`<span class="chip red">${esc(subsChannelName(r.primary))} · ${esc(subsReasonText(r.primaryReason))}</span>`;
+      const b=r.backupOk?`<span class="chip green">${esc(subsChannelName(r.backup))} 可达</span>`:`<span class="chip gray">${esc(subsChannelName(r.backup))} · ${esc(subsReasonText(r.backupReason))}</span>`;
+      const sel=r.recipientOk?(r.selected?`<span class="chip green">${esc(subsChannelName(r.selected))}</span>`:`<span class="chip red">${esc(subsReasonText(r.selectedReason))}</span>`):`<span class="chip red">${esc(subsReasonText(r.recipientReason))}</span>`;
+      return `<tr><td>${esc(r.username||'未命名')}</td><td>${p}</td><td>${b}</td><td>${sel}</td></tr>`;
+    }).join('')}
+    </tbody></table></div></div>`;
+}
+function renderSubscriptions(){
+  const host=$('subs-list');if(!host)return;
+  const subs=subsSettings();
+  const master=$('subs-enabled');if(master)master.checked=subs.enabled!==false;
+  host.innerHTML=SUBS_MODULES.map(m=>{
+    const row=subsRow(m.key),rec=row.recipients||{},mode=rec.mode||'all';
+    const users=subsUserRows();
+    const last=subsLastDelivery(m.key);
+    const ps=subsChannelState(row.primary),bs=subsChannelState(row.backup);
+    const recCount=subsRecipientCount(row);
+    const evs=subsEventsFor(m.key,row);
+    return `<div class="card subs-card" data-sub-mod="${m.key}">
+      <div class="card-head"><div class="card-title"><b>${esc(m.name)}</b><span>${esc(m.desc)}</span></div>
+      <span class="chip ${ps.tone}"><span class="dot"></span>主 ${esc(subsChannelName(row.primary))} · ${esc(ps.txt)}</span></div>
+      <div class="form-grid" style="margin-top:12px">
+        <div class="field"><label>主通道</label><select id="sub-primary-${m.key}">${SUBS_CHANNELS.map(([k,n])=>`<option value="${k}" ${row.primary===k?'selected':''}>${n}</option>`).join('')}</select><div class="subtitle">主通道不可用时自动走备选</div></div>
+        <div class="field"><label>备选通道</label><select id="sub-backup-${m.key}"><option value="">不设备选</option>${SUBS_CHANNELS.map(([k,n])=>`<option value="${k}" ${row.backup===k?'selected':''}>${n}</option>`).join('')}</select><div class="subtitle">备选状态：${esc(bs.txt)}</div></div>
+        <div class="field"><label>接收人</label><select id="sub-mode-${m.key}" onchange="subsModeChange('${m.key}')"><option value="all" ${mode==='all'?'selected':''}>全部有权限用户</option><option value="admins" ${mode==='admins'?'selected':''}>仅管理员</option><option value="custom" ${mode==='custom'?'selected':''}>指定用户</option></select><div class="subtitle">当前约 ${recCount} 人</div></div>
+      </div>
+      <div class="subs-custom ${mode==='custom'?'':'hidden'}" id="sub-custom-${m.key}">
+        ${users.map(u=>`<label class="chk"><input type="checkbox" class="sub-user-${m.key}" value="${esc(u.userToken)}" ${((rec.tokens||[]).includes(u.userToken))?'checked':''}>${esc(u.username||u.tokenMasked||'未命名')}${u.role==='admin'?' · 管理员':''}</label>`).join('')}
+      </div>
+      ${evs.length?`<details class="subs-events" ${m.key==='system'?'open':''}><summary>子事件（${evs.length}）：${evs.map(([k])=>esc(subsEventLabel(k))).join('、')}</summary>${evs.map(([k,e])=>subsEventBlock(m.key,k,e)).join('')}</details>`:''}
+      ${subsReadinessBlock(m.key)}
+      <div class="subs-foot">
+        <div class="subtitle">${last?`最近投递：${esc(last.username)} · ${esc(last.at)} · ${esc(subsDeliveryStatusText(last.status))}${last.route&&last.route.used?' · 走'+esc(subsChannelName(last.route.used)):''}`:'最近投递：暂无实际投递记录'}</div>
+        <div class="row"><button class="btn ghost sm" onclick="subsTest('${m.key}')">测试此板块</button><div class="subtitle subs-test-result" id="sub-test-${m.key}"></div></div>
+      </div>
+    </div>`;
+  }).join('');
+}
+function subsModeChange(k){
+  const mode=$('sub-mode-'+k).value,box=$('sub-custom-'+k);
+  if(box)box.classList.toggle('hidden',mode!=='custom');
+}
+function subsEventModeChange(m,key){
+  const root=document.querySelector(`.subs-event[data-sub-mod="${m}"][data-sub-event="${key}"]`);
+  if(!root)return;
+  const box=root.querySelector('[data-ev-custom]');
+  if(box)box.classList.toggle('hidden',root.querySelector('.sub-ev-mode').value!=='custom');
+}
+function collectSubscriptions(){
+  const modules={};
+  SUBS_MODULES.forEach(m=>{
+    const row=subsRow(m.key);
+    const mode=$('sub-mode-'+m.key)?.value||'all';
+    const tokens=mode==='custom'?Array.from(document.querySelectorAll('.sub-user-'+m.key+':checked')).map(x=>x.value):[];
+    const events={};
+    document.querySelectorAll(`.subs-event[data-sub-mod="${m.key}"]`).forEach(el=>{
+      const key=el.dataset.subEvent;
+      if(!key)return;
+      const enabled=el.querySelector('.sub-ev-enabled')?.checked!==false;
+      const evMode=el.querySelector('.sub-ev-mode')?.value||'admins';
+      const evTokens=evMode==='custom'?Array.from(el.querySelectorAll('.sub-ev-user:checked')).map(x=>x.value):[];
+      const exclude=Array.from(el.querySelectorAll('.sub-ev-exclude:checked')).map(x=>x.value);
+      events[key]={enabled,recipients:{mode:evMode,tokens:evTokens},excludeChannels:exclude};
+    });
+    modules[m.key]={enabled:row.enabled!==false,primary:$('sub-primary-'+m.key)?.value||row.primary,
+      backup:$('sub-backup-'+m.key)?.value||'',recipients:{mode,tokens},events};
+  });
+  return{enabled:$('subs-enabled')?.checked!==false,modules};
+}
+async function saveSubscriptions(){
+  const body={subscriptions:collectSubscriptions()};
+  const r=await api('/admin/api/push/settings',{method:'POST',body:JSON.stringify(body)});
+  if(r.ok){toast('订阅管理已保存');await loadSubscriptions()}
+  else toast('保存失败：'+(r.message||r.error||'未知错误'),true);
+}
+function subsTestResultHtml(r){
+  const rows=r.readiness||[];
+  const head=`<b>${r.ok?'测试已发送':'测试未通'}</b> ${r.sent||0}/${r.total||0} 位管理员`;
+  const admin=(r.results||[]).map(x=>`${esc(x.username)}：${x.ok?'已送达':'失败'}${x.route&&x.route.used?' · '+esc(subsChannelName(x.route.used)):''}${x.error?' · '+esc(x.error):''}`).join('<br>');
+  if(!rows.length)return `<div>${head}${admin?'<br>'+admin:''}</div>`;
+  return `<div>${head}${admin?'<br>'+admin:''}<div class="subs-test-matrix">${rows.map(x=>`${esc(x.username||'未命名')}：主 ${esc(subsChannelName(x.primary))} ${x.primaryOk?'可达':'不可达'} / 备 ${esc(subsChannelName(x.backup))} ${x.backupOk?'可达':'不可达'} / 实际 ${x.selected?esc(subsChannelName(x.selected)):'不可达'}`).join('<br>')}</div></div>`;
+}
+async function subsTest(k){
+  const el=$('sub-test-'+k);if(el)el.textContent='发送中…';
+  const r=await api('/admin/api/push/subscriptions/test',{method:'POST',body:JSON.stringify({module:k})});
+  if(el)el.innerHTML=subsTestResultHtml(r);
+  toast(r.ok?'板块测试已发送':('测试失败：'+(r.message||r.error||'未知错误')),!r.ok);
+}
+async function loadSubscriptions(){
+  let d;
+  try{d=await api('/admin/api/push/overview')}catch(e){toast('订阅读取失败：'+e.message,true);return}
+  if(!d.ok)return;
+  STATE.push=d;
+  try{const s=await api('/admin/api/push/settings');if(s.ok)STATE.pushSettings=s}catch(e){}
+  try{
+    const rd=await api('/admin/api/push/subscriptions/readiness');
+    if(rd.ok){STATE.subsReadiness={};(rd.rows||[]).forEach(x=>{(STATE.subsReadiness[x.module]=STATE.subsReadiness[x.module]||[]).push(x)})}
+  }catch(e){}
+  renderSubscriptions();
+  if(typeof renderDeliveryPanel==='function')renderDeliveryPanel();
+}
+
+/* ---------- 独立投递记录 ---------- */
+let SUBS_DELIVERY_FILTER='all',SUBS_DELIVERY_MODULE='';
+function subsDeliveryTime(s){return String(s||'').replace('T',' ').slice(0,16)}
+function subsStatusChip(s){
+  if(s==='sent'||s==='partial'||s==='ok'||s==='wecom'||s==='wechat')return '<span class="chip green"><span class="dot"></span>已送达</span>';
+  if(s==='fallback')return '<span class="chip amber"><span class="dot"></span>已走备选</span>';
+  if(s==='failed')return '<span class="chip red"><span class="dot"></span>未送达</span>';
+  if(s==='pending'||s==='claimed')return '<span class="chip blue"><span class="dot"></span>待领取</span>';
+  if(s==='skipped')return '<span class="chip gray"><span class="dot"></span>已跳过</span>';
+  return `<span class="chip">${esc(s||'—')}</span>`;
+}
+async function loadDeliveries(){
+  let d;
+  const q=new URLSearchParams({limit:'200'});
+  if(SUBS_DELIVERY_FILTER==='bad')q.set('undelivered','1');
+  if(SUBS_DELIVERY_FILTER==='delivered')q.set('result','delivered');
+  if(SUBS_DELIVERY_FILTER==='skipped')q.set('result','skipped');
+  try{d=await api('/admin/api/push/deliveries?'+q.toString())}catch(e){return}
+  if(!d.ok)return;
+  STATE.deliveries=d;
+  const badge=$('nav-delivery-bad');
+  if(badge){const bad=Number(d.bad||0);badge.textContent=bad>99?'99+':String(bad);badge.classList.toggle('hidden',bad===0)}
+  renderDeliveryPanel();
+}
+function renderDeliveryPanel(){
+  const d=STATE.deliveries||{rows:[],total:0,bad:0};
+  const tb=$('subs-deliveries');if(!tb)return;
+  let rows=d.rows||[];
+  if(SUBS_DELIVERY_MODULE)rows=rows.filter(r=>r.module===SUBS_DELIVERY_MODULE);
+  tb.innerHTML=rows.length?rows.map(r=>{
+    const canFix=(r.result==='failed'||r.result==='skipped')&&r.ref;
+    const ops=canFix?`<button class="btn ghost sm" onclick="resendDelivery('${esc(r.ref)}')">补发</button> <button class="btn ghost sm danger" onclick="deleteDelivery('${esc(r.ref)}')">删除</button>`:'—';
+    return `<tr><td>${esc(subsDeliveryTime(r.at))}</td><td>${esc(r.username||r.tokenMasked||'—')}</td><td>${esc(subsName(r.module))}</td><td>${esc(r.title||r.type||'—')}</td><td class="muted">${esc(r.reason||r.error||'—')}</td><td>${subsStatusChip(r.result||r.status)}${r.robotFinal==='fallback'?' <span class="chip amber">机器人超时</span>':''}</td><td>${esc(subsChannelName(r.used))}${r.backupUsed?' → '+esc(subsChannelName(r.backupUsed)):''}</td><td>${ops}</td></tr>`
+  }).join(''):'<tr><td colspan="8" class="empty">没有记录</td></tr>';
+  const sum=$('subs-delivery-summary');if(sum)sum.textContent=`当前筛选 ${d.total||0} 条，全部 ${d.allTotal||0} 条，异常 ${d.bad||0} 条；本页显示 ${rows.length} 条。`;
+  const mod=$('subs-delivery-module');if(mod&&mod.value!==SUBS_DELIVERY_MODULE)mod.value=SUBS_DELIVERY_MODULE;
+  const bar=$('subs-delivery-filter');
+  if(bar)bar.querySelectorAll('button').forEach(b=>b.classList.toggle('on',b.dataset.df===SUBS_DELIVERY_FILTER));
+}
+async function deleteDelivery(ref){
+  if(!ref||!confirm('只删除这条投递记录，不影响订阅配置。确定删除？'))return;
+  try{
+    const d=await api('/admin/api/push/deliveries/delete',{method:'POST',body:JSON.stringify({ref})});
+    toast(d.ok?'已删除这条投递记录':(d.message||d.error||'删除失败'),!d.ok);
+    if(d.ok)loadDeliveries();
+  }catch(e){toast('删除失败：'+(e.message||'网络错误'),true)}
+}
+async function resendDelivery(ref){
+  if(!ref||!confirm('按原内容补发一次，可能再次产生一条投递记录。继续？'))return;
+  try{
+    const d=await api('/admin/api/push/deliveries/resend',{method:'POST',body:JSON.stringify({ref})});
+    toast(d.ok?'已提交补发':(d.message||d.error||'补发失败'),!d.ok);
+    if(d.ok)loadDeliveries();
+  }catch(e){toast('补发失败：'+(e.message||'网络错误'),true)}
+}
+function subsDeliveryFilter(mode){
+  SUBS_DELIVERY_FILTER=['all','bad','delivered','skipped'].includes(mode)?mode:'all';
+  const bar=$('subs-delivery-filter');
+  if(bar)bar.querySelectorAll('button').forEach(b=>b.classList.toggle('on',b.dataset.df===SUBS_DELIVERY_FILTER));
+  loadDeliveries();
+}
+function subsDeliveryModule(v){
+  SUBS_DELIVERY_MODULE=v||'';
+  renderDeliveryPanel();
+}
