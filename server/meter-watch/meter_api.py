@@ -390,6 +390,10 @@ class CloudHandler(BaseHTTPRequestHandler):
             nh.route_request(self, "POST", path, self.ctx.hub)
             return
         robot = getattr(self.ctx, "robot", None)
+        # 1.8.5 看门狗拉起/唤醒事件：在机器人转发前单独处理（需要 hub 推送）。
+        if path == "/api/robot/watchdog/event":
+            self._handle_watchdog_event(robot)
+            return
         if wrobot is not None and robot is not None and wrobot.route_request(self, "POST", path, robot):
             return
         if (path == ha.PREFIX or path.startswith(ha.PREFIX + "/")
@@ -576,6 +580,160 @@ class CloudHandler(BaseHTTPRequestHandler):
 
         threading.Thread(target=run, name="meter-new-refresh", daemon=True).start()
 
+    # ---- 越狱看门狗：拉起/唤醒事件上报（1.8.5）----
+    WD_FAIL_PUSH_GAP = 600.0   # 同一目标持续失败：10 分钟合并一条推送，本地/落库仍全量
+    WD_OK_PUSH_GAP = 120.0     # 同一恢复动作：2 分钟去重，避免多命名空间/多分支重复刷
+
+    def _handle_watchdog_event(self, robot) -> None:
+        if robot is None:
+            self._send({"ok": False, "error": "robot_unavailable"}, 503)
+            return
+        auth = self.headers.get("Authorization") or ""
+        token = (auth[7:].strip() if auth.startswith("Bearer ")
+                 else str(self.headers.get("X-Robot-Token") or "").strip())
+        try:
+            authed = bool(token) and bool(robot.authorized(token))
+        except Exception:
+            authed = False
+        if not authed:
+            self._send({"ok": False, "error": "unauthorized"}, 401,
+                       {"WWW-Authenticate": "Bearer"})
+            return
+
+        body = self._read_json()
+        if body is None:
+            self._send({"ok": False, "error": "bad_json"}, 400)
+            return
+
+        def clean(key: str, limit: int = 200) -> str:
+            return str(body.get(key) or "").strip()[:limit]
+
+        action = clean("action", 40) or "unknown"
+        result = clean("result", 20).lower() or "unknown"
+        if result not in ("ok", "fail", "info"):
+            result = "info"
+        bundle = clean("bundle", 120) or "unknown"
+        reason = clean("reason", 300)
+        build = clean("build", 40)
+        device = clean("device", 120)
+        try:
+            age = int(float(body.get("age")))
+        except Exception:
+            age = -1
+        try:
+            pid = int(float(body.get("pid")))
+        except Exception:
+            pid = 0
+        dry = bool(body.get("dry_run"))
+
+        now = time.time()
+        try:
+            client_ip = self._client_ip()
+        except Exception:
+            client_ip = ""
+        evt = {
+            "ts": time.strftime("%Y-%m-%d %H:%M:%S"),
+            "epoch": int(now),
+            "bundle": bundle,
+            "action": action,
+            "result": result,
+            "reason": reason,
+            "age": age,
+            "pid": pid,
+            "build": build,
+            "device": device,
+            "ip": client_ip,
+        }
+
+        # 每次动作都全量落库（jsonl），与是否推送/是否被节流无关。
+        try:
+            events_path = Path(self.ctx.store.home) / "watchdog_events.jsonl"
+            with open(events_path, "a", encoding="utf-8") as f:
+                f.write(json.dumps(evt, ensure_ascii=False) + "\n")
+            try:
+                os.chmod(events_path, 0o600)
+            except Exception:
+                pass
+        except Exception:
+            log.exception("看门狗事件落库失败")
+
+        # 推送节流状态（进程内即可；重启后最多重新发一条，可接受）。
+        lock = getattr(CloudHandler, "_wd_push_lock", None)
+        if lock is None:
+            lock = threading.Lock()
+            CloudHandler._wd_push_lock = lock
+            CloudHandler._wd_last_push = {}
+        push = False
+        if not dry:
+            gap = self.WD_FAIL_PUSH_GAP if result == "fail" else self.WD_OK_PUSH_GAP
+            key = f"{bundle}|{action}|{result}"
+            with lock:
+                last = float(CloudHandler._wd_last_push.get(key, 0.0))
+                if now - last >= gap:
+                    CloudHandler._wd_last_push[key] = now
+                    push = True
+
+        pushed = False
+        route = ""
+        if push:
+            hub = getattr(self.ctx, "hub", None)
+            if hub is None:
+                self._send({"ok": True, "stored": True, "pushed": False,
+                            "reason": "hub_unavailable"})
+                return
+            action_cn = {
+                "sigcont": "唤醒挂起的微信",
+                "launch": "拉起微信",
+                "launch_multi": "拉起微信（多实例）",
+                "restart": "重启微信",
+            }.get(action, action)
+            reason_cn = {
+                "launcher_failed": "系统打开接口和内置拉起器都没能拉起微信（可能未安装或签名异常）",
+                "sigcont_no_recover": "唤醒后心跳仍未恢复",
+                "kill_launch_failed": "结束无响应进程后重新拉起失败",
+                "multi_launch_ok": "多开且进程不精确，仅拉起、未强杀",
+            }.get(reason, reason)
+            if result == "fail":
+                title = "⚠️ 看门狗拉起微信失败"
+                lines = [f"目标：{bundle}", f"动作：{action_cn}",
+                         f"原因：{reason_cn or '未知'}"]
+                if age >= 0:
+                    lines.append(f"心跳中断：约 {age} 秒")
+                if pid:
+                    lines.append(f"原 PID：{pid}")
+                event_type = "watchdog_fail"
+            else:
+                title = "✅ 看门狗已恢复微信运行"
+                lines = [f"目标：{bundle}", f"动作：{action_cn}"]
+                # 成功时 reason 多为内部代码，不直接堆给管理员；仅多开等特殊语义补充。
+                if action == "launch_multi" and reason_cn:
+                    lines.append(str(reason_cn))
+                if age >= 0:
+                    lines.append(f"心跳中断：约 {age} 秒")
+                if pid:
+                    lines.append(f"PID：{pid}")
+                event_type = "watchdog_recover"
+            if build:
+                lines.append(f"看门狗版本：{build}")
+            lines.append(f"时间：{evt['ts']}")
+            try:
+                res = hub.system_notice(
+                    title, "\n".join(lines), event=event_type,
+                    data={"kind": "watchdog", **evt})
+                pushed = bool(res.get("ok"))
+                route = str(res.get("route") or res.get("target") or "")
+                if pushed:
+                    log.warning("看门狗事件通知已发 action=%s result=%s route=%s",
+                                action, result, route)
+                else:
+                    log.warning("看门狗事件通知发送失败：%s",
+                                res.get("error") or res)
+            except Exception:
+                log.exception("看门狗事件通知异常")
+
+        self._send({"ok": True, "stored": True, "pushed": pushed,
+                    "pushSkipped": bool(not push and not dry), "route": route})
+
     # ---- 非常用方法：统一 JSON，避免 BaseHTTPRequestHandler 对未实现方法回裸 HTML 501（客户端解不出错误码，只会显示“服务器错误 HTTP 501”）----
     def do_DELETE(self) -> None:  # noqa: N802
         self._route_nonstandard("DELETE")
@@ -617,16 +775,60 @@ class CloudHandler(BaseHTTPRequestHandler):
 # 常驻入口：HTTP 线程 + 值守主线程
 # ---------------------------------------------------------------------------
 
+def _robot_fmt_age(sec: Any) -> str:
+    """把秒数转成“x 分钟 / x 小时 x 分”的人话；0 或异常返回空串。"""
+    try:
+        sec = int(float(sec or 0))
+    except (TypeError, ValueError):
+        return ""
+    if sec <= 0:
+        return ""
+    if sec < 3600:
+        return f"{max(1, sec // 60)} 分钟"
+    return f"{sec // 3600} 小时 {(sec % 3600) // 60} 分"
+
+
+def _robot_backlog_lines(q: dict) -> list[str]:
+    """掉线/恢复通知里的队列积压明细；没有积压时返回空列表，避免刷屏。"""
+    if not isinstance(q, dict):
+        return []
+    lines: list[str] = []
+    pending_only = int(q.get("pendingOnly") if q.get("pendingOnly") is not None
+                       else q.get("pending") or 0)
+    claimed = int(q.get("claimed") or 0)
+    if pending_only or claimed:
+        lines.append(f"待发消息：{pending_only + claimed} 条"
+                     f"（等待手机领取 {pending_only}、已领取待确认 {claimed}）")
+    wait_old = _robot_fmt_age(q.get("oldestPendingAgeSec"))
+    if wait_old:
+        lines.append(f"最老一条等待领取：{wait_old}")
+    claim_old = _robot_fmt_age(q.get("oldestClaimedAgeSec"))
+    if claim_old:
+        lines.append(f"领取后最久未确认：{claim_old}")
+    dead = int(q.get("deadLettered") or 0)
+    overflow = int(q.get("overflowDropped") or 0)
+    if dead or overflow:
+        lines.append(f"死信/溢出留底：{dead} 条"
+                     + (f"、硬顶溢出 {overflow} 条" if overflow else ""))
+    return lines
+
+
 def _robot_offline_watch(hub: Any, robot: Any, interval: int = 20,
                          max_cycles: int = 0) -> None:
     """机器人掉线看门狗：走系统通知订阅主/备，不再依赖旧 alertTouser 开关。
 
-    判定：插件每 3 秒拉一次队列；超过 offlineAfterSec（默认 180 秒）没拉取算掉线。
+    判定：插件每 3 秒拉一次队列；超过 offlineAfterSec（默认 900 秒，硬下限 480 秒）没拉取算掉线。
     掉线和恢复都按“系统通知 → 机器人掉线/恢复”的接收人发送；持续掉线最多
     每 30 分钟提醒一次，旧 wecom.offlineAlert/alertTouser 只作为兼容兜底。
     """
     state = {"offline": False, "last_alert": 0.0, "boot": time.time(),
-             "last_no_target_log": 0.0, "offline_since": 0.0}
+             "last_no_target_log": 0.0, "offline_since": 0.0,
+             # 连续未在线的采样次数：锁屏挂起造成的短间隙不告警。
+             "miss": 0,
+             # 告警发送失败时只按短间隔重试，不再和成功一样死等 30 分钟。
+             "last_alert_failed": False,
+             "last_recovery_alert": 0.0, "recovery_failed": False,
+             "recovered_at": 0.0}
     cycles = 0
     while True:
         cycles += 1
@@ -634,9 +836,27 @@ def _robot_offline_watch(hub: Any, robot: Any, interval: int = 20,
         if max_cycles and cycles > max_cycles:
             break
         try:
-            # 队列兜底：超过 180 秒没被插件领取的机器人消息，撤销并走板块备选。
+            # 两个时间都从后台云端配置读（改完 20 秒内生效，不用重启）：
+            #   unclaimedFallbackSec：入队多久没人领就撤销并转备选；
+            #   offlineAfterSec：多久没拉算掉线（发通知用）。
+            cfg: dict[str, Any] = {}
             try:
-                hub.fallback_unclaimed_robot_events(ttl=180)
+                if robot is not None and getattr(robot, "config_store", None) is not None:
+                    cfg = robot.config_store.data() or {}
+            except Exception:
+                cfg = {}
+            try:
+                ttl = int(cfg.get("unclaimedFallbackSec") or 600)
+            except Exception:
+                ttl = 600
+            ttl = max(60, min(ttl, 3600))
+            try:
+                offline_sec = int(cfg.get("offlineAfterSec") or 900)
+            except Exception:
+                offline_sec = 900
+            offline_sec = max(120, min(offline_sec, 3600))
+            try:
+                hub.fallback_unclaimed_robot_events(ttl=ttl)
             except Exception:
                 log.exception("机器人队列超时兜底异常")
             if robot is None:
@@ -650,64 +870,94 @@ def _robot_offline_watch(hub: Any, robot: Any, interval: int = 20,
                 state["offline"] = False
                 continue
             age = int(q.get("pullAgeSec", -1))
-            threshold = int(q.get("offlineAfterSec", 180) or 180)
+            # 阈值直接用后台云端配置（上面每轮已读），和后台展示的“在线”口径保持一致。
+            threshold = offline_sec
             online = bool(info.get("online"))
             # 服务刚启动、队列里还没有任何拉取记录时给 3 分钟宽限，
             # 避免升级重启后马上误报“从未拉取”。
             if age < 0 and time.time() - state["boot"] < 180:
                 continue
             if online:
+                state["miss"] = 0
                 # 掉线恢复也要通知一次；只在真的发过掉线告警后触发，避免启动时误报。
                 if state["offline"]:
                     now = time.time()
-                    downtime = max(0, int(now - float(state.get("offline_since") or now)))
+                    # 恢复通知发送失败时按 2 分钟重试，成功后才清掉线状态。
+                    if state.get("recovery_failed") and \
+                            now - float(state.get("last_recovery_alert") or 0) < 120:
+                        continue
+                    if not state.get("recovered_at"):
+                        state["recovered_at"] = now
+                    recovered_at = float(state.get("recovered_at") or now)
+                    downtime = max(0, int(recovered_at - float(state.get("offline_since") or recovered_at)))
                     if downtime < 60:
                         down_text = "不到 1 分钟"
                     else:
                         down_text = f"约 {max(1, downtime // 60)} 分钟"
                     last_at = str(q.get("lastPullAt") or "")
                     stamp = time.strftime("%Y-%m-%d %H:%M:%S")
+                    backlog = _robot_backlog_lines(q)
+                    body_lines = [
+                        "机器人已恢复在线，队列已重新开始拉取。",
+                        f"掉线持续：{down_text}",
+                        f"最近拉取：{last_at or '刚刚'}",
+                    ]
+                    body_lines.extend(backlog)
+                    body_lines.append(f"时间：{stamp}")
                     res = hub.wecom_admin_alert(
                         "公寓管家 · 微信机器人已恢复",
-                        f"机器人已恢复在线，队列已重新开始拉取。\n"
-                        f"掉线告警持续：{down_text}\n"
-                        f"最近拉取：{last_at or '刚刚'}\n"
-                        f"待拉消息：{int(q.get('pending') or 0)} 条\n"
-                        f"时间：{stamp}",
+                        "\n".join(body_lines),
                         event="robot_online")
+                    state["last_recovery_alert"] = now
                     if res.get("ok"):
                         log.warning("机器人恢复通知已发：route=%s downtime=%ss",
                                     res.get("route") or res.get("target") or "", downtime)
+                        state["offline"] = False
+                        state["offline_since"] = 0.0
+                        state["recovery_failed"] = False
+                        state["recovered_at"] = 0.0
                     else:
-                        log.warning("机器人恢复通知发送失败：%s", res.get("error") or res)
-                    state["offline"] = False
-                    state["offline_since"] = 0.0
+                        # 保留 offline，下轮在线时按短间隔重试恢复通知。
+                        state["recovery_failed"] = True
+                        log.warning("机器人恢复通知发送失败，120 秒后重试：%s",
+                                    res.get("error") or res)
                 continue
             now = time.time()
-            if state["offline"] and now - state["last_alert"] < 1800:
+            # 连续 2 次采样（约 40 秒）都判定未在线才告警，单次抖动不报案。
+            state["miss"] = int(state.get("miss") or 0) + 1
+            if state["miss"] < 2:
                 continue
+            if state["offline"]:
+                # 上一条掉线告警发送失败：2 分钟短重试；已成功则维持 30 分钟提醒。
+                gap = 120 if state.get("last_alert_failed") else 1800
+                if now - state["last_alert"] < gap:
+                    continue
             last_at = str(q.get("lastPullAt") or "")
             if age < 0:
                 age_text = "从未拉取"
             else:
                 age_text = f"已 {max(0, age // 60)} 分钟没有拉取（阈值 {max(1, threshold // 60)} 分钟）"
             stamp = time.strftime("%Y-%m-%d %H:%M:%S")
+            body_lines = [f"机器人{age_text}。",
+                          f"最近拉取：{last_at or '从未拉取'}"]
+            body_lines.extend(_robot_backlog_lines(q))
+            body_lines.append(f"时间：{stamp}")
             res = hub.wecom_admin_alert(
                 "公寓管家 · 微信机器人掉线",
-                f"机器人{age_text}。\n"
-                f"最近拉取：{last_at or '从未拉取'}\n"
-                f"待拉消息：{int(q.get('pending') or 0)} 条\n"
-                f"时间：{stamp}")
+                "\n".join(body_lines))
             # 即使这次没有可达接收人，也要记住已掉线，恢复后才能补发恢复通知。
             if not state["offline"]:
                 state["offline"] = True
                 state["offline_since"] = now
+                state["recovered_at"] = 0.0
             state["last_alert"] = now
+            state["last_alert_failed"] = not bool(res.get("ok"))
             if res.get("ok"):
                 log.warning("机器人掉线通知已发：route=%s age=%s",
                             res.get("route") or res.get("target") or "", age)
             else:
-                log.warning("机器人掉线通知发送失败：%s", res.get("error") or res)
+                log.warning("机器人掉线通知发送失败，120 秒后重试：%s",
+                            res.get("error") or res)
         except Exception:
             log.exception("机器人掉线看门狗异常")
 
@@ -780,6 +1030,12 @@ def serve(store: mw.Store, engine: mw.Engine) -> int:
                                   token_verifier=_robot_verify, token_issuer=_robot_issue)
         robot.bindings = bindings
         hub.robot_queue = robot
+        try:
+            hub.robot_cloud_cfg = getattr(robot, "config_store", None)
+        except Exception:
+            pass
+        # 测试消息必须带明确群目标，群 id 直接取推送中心配置的房源播报群。
+        robot.group_provider = (lambda: hub._robot_house_group())
         threading.Thread(target=_robot_offline_watch, args=(hub, robot),
                          daemon=True, name="robot-offline-watch").start()
 
@@ -859,6 +1115,20 @@ def serve(store: mw.Store, engine: mw.Engine) -> int:
     if robot is not None:
         robot.recharge_reporter = meter_library.report
         robot.recharge_heartbeat = lambda body: meter_library.heartbeat(body)
+        # 机器人云端配置 + 插件/看门狗日志归集（纯落盘，不参与消息收发裁决）。
+        try:
+            import robot_telemetry as rtel
+            robot.config_store = rtel.RobotConfigStore(
+                store.home / "robot_cloud_config.json")
+            try:
+                _retain_days = int(
+                    robot.config_store.data().get("log", {}).get("retainDays") or 14)
+            except Exception:
+                _retain_days = 14
+            robot.log_store = rtel.RobotLogStore(
+                store.home / "robot_logs", retain_days=_retain_days)
+        except Exception:
+            mw.log.exception("机器人配置/日志存储初始化失败（不影响收发）")
     admin_house = ahou.HouseConsole(house_store, hub)
     admin_push = apush.PushConsole(hub, admin_meter)
 
@@ -888,7 +1158,7 @@ def serve(store: mw.Store, engine: mw.Engine) -> int:
         robot.house_group_detail_getter = lambda: hub._robot_house_group_detail()
 
         def _set_house_group(group: str, source: str = "plugin", name: str = "") -> dict:
-            # 群名随插件抓群一起落库；统一入口负责校验、换群清旧名和更新时间。
+            # 群名随插件抓群一起落库；统一入口负责 ID 校验、换群清旧名和更新时间。
             return hub.set_robot_house_group(group, name=name, source=source)
 
         robot.house_group_setter = _set_house_group
@@ -905,7 +1175,7 @@ def serve(store: mw.Store, engine: mw.Engine) -> int:
                                        files=admin_files,
                                        readonly=admin_readonly, mahjong=admin_mahjong,
                                        robot_commands=admin_robot_commands, hub=hub,
-                                       empty=empty_scanner)
+                                       empty=empty_scanner, robot=robot)
     if robot is not None and radmin is not None:
         robot.command_handler = radmin.RobotAdmin(
             hub, house_admin=admin_house, meter_admin=admin_meter,

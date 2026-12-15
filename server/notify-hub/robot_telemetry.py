@@ -21,6 +21,10 @@ from typing import Any
 # 设备端默认配置。旧插件不识别的字段会忽略；0.5.10+ 才真正消费。
 DEFAULT_DEVICE_CONFIG: dict[str, Any] = {
     "pollIntervalSec": 3,
+    # 多少秒没来拉队列算机器人掉线（后台可改，120–3600）
+    "offlineAfterSec": 900,
+    # 消息入队后多少秒没人领就撤销并转备选通道（后台可改，60–3600）
+    "unclaimedFallbackSec": 600,
     # 发送失败渐进退避（秒）：15s -> 60s -> 300s。
     "backoffSec": [15, 60, 300],
     "log": {
@@ -207,6 +211,8 @@ class RobotConfigStore:
 
         schema = {
             "pollIntervalSec": ("int", 2, 60),
+            "offlineAfterSec": ("int", 120, 3600),
+            "unclaimedFallbackSec": ("int", 60, 3600),
             "backoffSec": "backoff",
             "log": {
                 "level": "level",

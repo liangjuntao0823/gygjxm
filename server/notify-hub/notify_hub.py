@@ -770,15 +770,42 @@ class HubRuntime:
                 break
             self.store.save(doc)
 
+    def _robot_offline_threshold(self, cfg: dict[str, Any] | None = None) -> int:
+        """掉线阈值：优先读后台云端配置，其次推送中心旧配置，最后 900 秒。
+
+        后台可改 2–60 分钟；这里只做 120–3600 秒的安全夹取。
+        """
+        try:
+            if not isinstance(cfg, dict):
+                cfg = (self._admin_push().get("robot") or {})
+        except Exception:
+            cfg = {}
+        cands = []
+        try:
+            cstore = getattr(self, "robot_cloud_cfg", None)
+            if cstore is not None:
+                cands.append(cstore.data().get("offlineAfterSec"))
+        except Exception:
+            pass
+        try:
+            cands.append((cfg or {}).get("offlineAfterSec"))
+        except Exception:
+            pass
+        for v in cands:
+            try:
+                n = int(v)
+            except Exception:
+                continue
+            if n > 0:
+                return max(120, min(n, 3600))
+        return 900
+
     def robot_info(self) -> dict[str, Any]:
         q = getattr(self, "robot_queue", None)
         st = q.stats() if q is not None else {"ok": False, "error": "robot_unavailable"}
         cfg = self._admin_push().get("robot") or {}
         enabled = cfg.get("enabled", True) is not False
-        try:
-            threshold = max(480, min(int(cfg.get("offlineAfterSec") or 900), 3600))
-        except Exception:
-            threshold = 900
+        threshold = self._robot_offline_threshold(cfg)
         age = int(st.get("pullAgeSec", -1)) if isinstance(st, dict) else -1
         online = bool(enabled and age >= 0 and age <= threshold)
         if isinstance(st, dict):
@@ -952,10 +979,7 @@ class HubRuntime:
         push_allowed = prefs.get("pushEnabled", True) is not False
         cfg = self._admin_push(doc).get("robot") or {}
         enabled = cfg.get("enabled", True) is not False
-        try:
-            threshold = max(480, min(int(cfg.get("offlineAfterSec") or 900), 3600))
-        except Exception:
-            threshold = 900
+        threshold = self._robot_offline_threshold(cfg)
         q = getattr(self, "robot_queue", None)
         st = q.stats() if q is not None else {"ok": False, "error": "robot_unavailable"}
         age = int(st.get("pullAgeSec", -1)) if isinstance(st, dict) else -1

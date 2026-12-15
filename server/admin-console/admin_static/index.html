@@ -1327,6 +1327,8 @@ tbody td .subtitle{font-size:9.5px;color:var(--faint);margin-top:2px}
                 <div class="subtitle" style="margin:8px 0 10px">配置保存在服务器并下发给新版插件；服务器地址、接入码、机器人令牌、绑定微信不在此下发。设备日志默认脱敏，服务器保留天数可配。</div>
                 <div class="form-grid">
                   <div class="field"><label>插件轮询间隔（秒，2-60）</label><input id="rc-poll" type="number" min="2" max="60"></div>
+                  <div class="field"><label>多久没拉算掉线（分钟，2-60）</label><input id="rc-offline-min" type="number" min="2" max="60"><div class="subtitle" style="margin-top:6px">超时没来拉就按“机器人掉线”发通知；改完 20 秒内生效。</div></div>
+                  <div class="field"><label>消息没人领转备选（分钟，1-60）</label><input id="rc-fallback-min" type="number" min="1" max="60"><div class="subtitle" style="margin-top:6px">入队这么久还没被领走，就撤销这条并改走企微/Bark 备选。</div></div>
                   <div class="field"><label>日志级别</label><select id="rc-level"><option value="debug">debug（最详细）</option><option value="info">info</option><option value="warn">warn</option><option value="error">error</option></select></div>
                   <div class="field"><label>日志保留天数（1-90）</label><input id="rc-retain" type="number" min="1" max="90"></div>
                   <div class="field"><label>单批上报条数（1-200）</label><input id="rc-batch" type="number" min="1" max="200"></div>
@@ -3993,6 +3995,8 @@ async function loadCloudConfig(){
     const d=await api('/admin/api/robot/cloud-config');
     if(!d||!d.ok)throw new Error((d&&d.error)||'读取失败');
     rcSet('rc-poll',d.pollIntervalSec);
+    rcSet('rc-offline-min',Math.round(Number(d.offlineAfterSec||900)/60));
+    rcSet('rc-fallback-min',Math.round(Number(d.unclaimedFallbackSec||600)/60));
     rcSet('rc-level',(d.log||{}).level);
     rcSet('rc-retain',(d.log||{}).retainDays);
     rcSet('rc-batch',(d.log||{}).batchMax);
@@ -4016,6 +4020,8 @@ async function saveCloudConfig(){
   const msg=$('rc-msg');if(msg)msg.textContent='保存中…';
   const body={config:{
     pollIntervalSec:Number($('rc-poll').value),
+    offlineAfterSec:Math.round(Number($('rc-offline-min').value||15)*60),
+    unclaimedFallbackSec:Math.round(Number($('rc-fallback-min').value||10)*60),
     log:{level:$('rc-level').value,upload:$('rc-log-upload').checked,
          batchMax:Number($('rc-batch').value),flushSec:Number($('rc-flush').value),
          retainDays:Number($('rc-retain').value)},
