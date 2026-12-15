@@ -42,7 +42,7 @@ static NSString *const kRechargePending = @"rechargePending";
 static NSString *const kLastRecharge = @"lastRecharge";
 // 已发送成功但 ack 上报失败的消息 id，落盘后下次联网补报，避免服务端误判未送达。
 static NSString *const kPendingAcks = @"pendingAcks";
-static NSString *const kVersion    = @"0.5.12";
+static NSString *const kVersion    = @"0.5.13";
 // 同一条消息连续发送失败多少次后，本地游标先跳过，避免永久堵住后面的消息；
 // 不 ack，服务端超时后会转企微备选通道。
 static const NSInteger kMaxSendFailsBeforeSkip = 20;
@@ -98,6 +98,9 @@ static NSString *HBLogPath(void) {
 // 0.5.10 用 dispatch_source + 自建 NSURLSession + 加载期启动，真机注入即闪退。
 // 本版全部复用插件既有机制：主线程 NSTimer（与 pollTimer 同款）、[NSURLSession sharedSession]、
 // 每次现建 NSDateFormatter（与 HBLog 同款），启动时机放在机器人核心 start，不在加载期跑。
+
+static NSString *HBSelfNickCached(void);
+static NSString *HBSelfUsrCached(void);
 
 static NSString *const kHBDeviceID = @"deviceID";
 static NSString *const kHBCloudCfg = @"cloudConfigV1";
@@ -326,7 +329,7 @@ static NSString *HBCloudStamp(void) {
             @"model": [self hwMachine],
             @"appVersion": kVersion,
             @"osVersion": [self osVersionText],
-            @"wxName": @"",
+            @"wxName": HBSelfNickCached() ?: @"",
             @"events": batchEvents
         };
         NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:
@@ -673,6 +676,28 @@ static NSString *HBSelfNick(void) {
     return nil;
 }
 
+// 0.5.13：机器人自身昵称/微信号只读一次并缓存，供日志与拉取队列上报后台使用。
+// 必须在主线程调用（微信联系人服务非线程安全）；取不到就返回空，不影响收发。
+static NSString *HBSelfNickCached(void) {
+    static NSString *cache = nil;
+    if (cache.length) return cache;
+    @try {
+        NSString *n = HBSelfNick();
+        if (n.length) cache = n;
+    } @catch (__unused NSException *e) { }
+    return cache ?: @"";
+}
+
+static NSString *HBSelfUsrCached(void) {
+    static NSString *cache = nil;
+    if (cache.length) return cache;
+    @try {
+        NSString *u = HBSelfUsr();
+        if (u.length) cache = u;
+    } @catch (__unused NSException *e) { }
+    return cache ?: @"";
+}
+
 static NSArray<NSString *> *HBSelfNames(void) {
     NSMutableArray *names = [NSMutableArray array];
     for (NSString *v in @[HBSelfUsr() ?: @"", HBSelfNick() ?: @"",
@@ -736,9 +761,24 @@ static NSString *HBGroupTail(NSString *groupID) {
 // 下行发送连续失败的退避秒数：第 1 次 15 秒，第 2 次 1 分钟，之后 5 分钟。
 // 微信在锁屏/后台被系统挂起时短重试只会空转刷日志，拉长间隔等它恢复更稳。
 static NSTimeInterval HBSendBackoff(NSInteger fails) {
-    if (fails <= 1) return 15;
-    if (fails == 2) return 60;
-    return 300;
+    // 0.5.13：秒数由服务端配置中心下发（backoffSec），后台一处就能改，不用重新出包。
+    NSInteger idx = (fails <= 1) ? 0 : (fails == 2 ? 1 : 2);
+    double preset[3] = {15, 60, 300};
+    double v = preset[idx];
+    @try {
+        id cfg = nil;
+#if HB_CLOUD_ON
+        cfg = [HBDef() dictionaryForKey:kHBCloudCfg];
+#endif
+        if ([cfg isKindOfClass:[NSDictionary class]]) {
+            id arr = [cfg valueForKey:@"backoffSec"];
+            if ([arr isKindOfClass:[NSArray class]] && [(NSArray *)arr count] > (NSUInteger)idx) {
+                double c = [[(NSArray *)arr objectAtIndex:idx] doubleValue];
+                if (c >= 5 && c <= 3600) v = c;
+            }
+        }
+    } @catch (__unused NSException *e) { }
+    return v;
 }
 
 // 发送调用成功 ≠ 消息真的进了微信。
@@ -1057,6 +1097,9 @@ static void HBBindHTTP(NSString *method, NSString *path, NSDictionary *body,
                 [self watchdogTick];
             }];
         }
+        // 0.5.13：先在主线程把自身昵称/微信号读进缓存，之后任何线程只读缓存，不碰微信服务。
+        (void)HBSelfNickCached();
+        (void)HBSelfUsrCached();
         // 云端配置/日志上报在微信启动完成后才起（主线程 NSTimer），加载期不跑。
         [[HBCloud shared] start];
         [self refreshRuntime];
@@ -1216,7 +1259,14 @@ static void HBBindHTTP(NSString *method, NSString *path, NSDictionary *body,
     [HBDef() synchronize];
     NSString *urlStr = [base stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
     if ([urlStr hasSuffix:@"/"]) urlStr = [urlStr substringToIndex:urlStr.length - 1];
-    urlStr = [NSString stringWithFormat:@"%@/api/robot/pull?since=%ld&limit=20", urlStr, (long)self.lastId];
+    NSString *selfUsr = HBSelfUsrCached() ?: @"";
+    NSString *selfNick = HBSelfNickCached() ?: @"";
+    urlStr = [NSString stringWithFormat:@"%@/api/robot/pull?since=%ld&limit=20&self=%@&wxName=%@",
+              urlStr, (long)self.lastId,
+              [selfUsr stringByAddingPercentEncodingWithAllowedCharacters:
+               [NSCharacterSet URLQueryAllowedCharacterSet]] ?: @"",
+              [selfNick stringByAddingPercentEncodingWithAllowedCharacters:
+               [NSCharacterSet URLQueryAllowedCharacterSet]] ?: @""];
 
     NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:[NSURL URLWithString:urlStr]];
     req.timeoutInterval = 10;
@@ -1316,7 +1366,11 @@ static void HBBindHTTP(NSString *method, NSString *path, NSDictionary *body,
         BOOL ok = HBSendLongText(target, text);
         if (!ok) {
             // 微信在后台/锁屏时可能只收下消息但不落库；不 ack，并把原因回传服务器。
-            NSInteger fails = [self.sendFails[@(ident)] integerValue] + 1;
+            NSInteger localFails = [self.sendFails[@(ident)] integerValue] + 1;
+            NSInteger serverFails = 0;
+            id sf = it[@"fail_count"];
+            if ([sf isKindOfClass:[NSNumber class]]) serverFails = [sf integerValue];
+            NSInteger fails = MAX(localFails, serverFails + 1);
             self.sendFails[@(ident)] = @(fails);
             NSTimeInterval backoff = HBSendBackoff(fails);
             self.retryNotBefore = [[NSDate date] timeIntervalSince1970] + backoff;
