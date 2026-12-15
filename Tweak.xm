@@ -42,7 +42,7 @@ static NSString *const kRechargePending = @"rechargePending";
 static NSString *const kLastRecharge = @"lastRecharge";
 // 已发送成功但 ack 上报失败的消息 id，落盘后下次联网补报，避免服务端误判未送达。
 static NSString *const kPendingAcks = @"pendingAcks";
-static NSString *const kVersion    = @"0.5.10c-safe";
+static NSString *const kVersion    = @"0.5.11";
 // 同一条消息连续发送失败多少次后，本地游标先跳过，避免永久堵住后面的消息；
 // 不 ack，服务端超时后会转企微备选通道。
 static const NSInteger kMaxSendFailsBeforeSkip = 20;
@@ -89,43 +89,41 @@ static NSString *HBLogPath(void) {
 
 // 云模块总开关：0=完全不启动（不建会话、不起定时器、不取配置），等价 0.5.9 行为。
 // 闪退未拿到真机崩溃栈之前，先按 0 发包，保证收发不受影响。
-#define HB_CLOUD_ON 0
+#define HB_CLOUD_ON 1
 
 // 只读已有的 base/token；配置拉取、日志批量上报全部异步且失败静默。
 // 不改动 pull/ack/fail/游标，任何异常都不得影响消息收发；缓冲有上限，超限丢最旧。
 
-#if HB_CLOUD_ON
+#pragma mark - 云端配置 / 日志上报（0.5.11：主线程 NSTimer + sharedSession，不新建线程/会话）
+// 0.5.10 用 dispatch_source + 自建 NSURLSession + 加载期启动，真机注入即闪退。
+// 本版全部复用插件既有机制：主线程 NSTimer（与 pollTimer 同款）、[NSURLSession sharedSession]、
+// 每次现建 NSDateFormatter（与 HBLog 同款），启动时机放在机器人核心 start，不在加载期跑。
+
 static NSString *const kHBDeviceID = @"deviceID";
 static NSString *const kHBCloudCfg = @"cloudConfigV1";
-static dispatch_source_t HBCloudTimer = nil;
 
-static NSString *HBCloudNow(void) {
-    static NSDateFormatter *f = nil;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{
-        f = [[NSDateFormatter alloc] init];
-        f.dateFormat = @"yyyy-MM-dd HH:mm:ss";
-        f.locale = [NSLocale localeWithLocaleIdentifier:@"en_US_POSIX"];
-    });
-    return [f stringFromDate:[NSDate date]];
+static NSString *HBCloudStamp(void) {
+    NSDateFormatter *f = [[NSDateFormatter alloc] init];
+    f.dateFormat = @"yyyy-MM-dd HH:mm:ss";
+    f.locale = [NSLocale localeWithLocaleIdentifier:@"en_US_POSIX"];
+    NSString *s = [f stringFromDate:[NSDate date]];
+    return s.length ? s : @"";
 }
 
 @interface HBCloud : NSObject
 @property (nonatomic, strong) NSMutableArray<NSDictionary *> *events;
 @property (nonatomic, strong) NSLock *lock;
-@property (nonatomic, strong) NSURLSession *session;
-@property (strong) NSDictionary *cfgCache;
+@property (nonatomic, strong) NSDictionary *cfgCache;
+@property (nonatomic, strong) NSTimer *timer;
 @property (nonatomic, assign) BOOL started;
 @property (nonatomic, assign) BOOL inFlight;
 @property (nonatomic, assign) BOOL disabled;
 @property (nonatomic, assign) NSInteger failures;
 @property (nonatomic, assign) NSTimeInterval lastConfigAt;
 + (instancetype)shared;
-- (void)startOnce;
-- (void)ingestLine:(NSString *)line;
+- (void)start;
+- (void)logLine:(NSString *)line;
 - (void)tick;
-- (void)fetchConfig;
-- (void)flushLogs;
 @end
 
 @implementation HBCloud
@@ -141,33 +139,100 @@ static NSString *HBCloudNow(void) {
     if ((self = [super init])) {
         _events = [NSMutableArray array];
         _lock = [[NSLock alloc] init];
-        NSDictionary *cached = [HBDef() dictionaryForKey:kHBCloudCfg];
-        _cfgCache = [cached isKindOfClass:[NSDictionary class]] ? cached : @{};
-        _lastConfigAt = 0;
+        _cfgCache = @{};
     }
     return self;
 }
 
-// 会话懒创建：本模块全部跑在后台队列，创建失败只影响日志上报，不影响收发。
-- (NSURLSession *)session {
-    @synchronized (self) {
-        if (!_session) {
-            @try {
-                NSURLSessionConfiguration *sc = [NSURLSessionConfiguration ephemeralSessionConfiguration];
-                sc.timeoutIntervalForRequest = 12;
-                sc.HTTPMaximumConnectionsPerHost = 1;
-                sc.HTTPShouldSetCookies = NO;
-                _session = [NSURLSession sessionWithConfiguration:sc];
-            } @catch (__unused NSException *e) {
-                _session = nil;
-            }
-        }
-        return _session;
+// 只由机器人核心 start 在主线程调用（此时微信已完成启动），加载期一律不跑。
+- (void)start {
+    if (self.started || self.disabled) return;
+    @try {
+        self.started = YES;
+        id c = [HBDef() dictionaryForKey:kHBCloudCfg];
+        if ([c isKindOfClass:[NSDictionary class]]) self.cfgCache = c;
+        __weak HBCloud *weak = self;
+        self.timer = [NSTimer scheduledTimerWithTimeInterval:20.0 repeats:YES block:^(NSTimer *t) {
+            [weak tick];
+        }];
+        [self tick];
+    } @catch (__unused NSException *e) {
+        self.disabled = YES;
     }
 }
 
-// 设备标识与机型全部避开 UIKit：UIDevice/identifierForVendor 只能在主线程调用，
-// 后台调用属于官方明确不安全的用法（0.5.10 闪退根因）。这里改用线程安全的 sysctl 与进程信息。
+// 未 start 之前只丢弃，不做任何初始化：确保日志挂钩不会在加载期拉起重逻辑。
+- (void)logLine:(NSString *)line {
+    if (!self.started || self.disabled || !line.length) return;
+    @try {
+        if (![self boolPath:@"log.upload" def:YES]) return;
+        NSString *msg = line;
+        if (msg.length > 1800) msg = [[msg substringToIndex:1800] stringByAppendingString:@"…"];
+        NSDictionary *e = @{@"ts": HBCloudStamp(), @"level": @"info",
+                            @"event": @"plugin_log", @"msg": msg};
+        [self.lock lock];
+        if (self.events.count >= 300) [self.events removeObjectAtIndex:0];
+        [self.events addObject:e];
+        NSUInteger n = self.events.count;
+        [self.lock unlock];
+        NSInteger batch = MAX(1, MIN(200, [self intPath:@"log.batchMax" def:50]));
+        if (n >= (NSUInteger)batch) [self flushLogs];
+    } @catch (__unused NSException *e) {
+        [self noteFailure];
+    }
+}
+
+- (void)tick {
+    if (!self.started || self.disabled) return;
+    @try {
+        NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
+        if (now - self.lastConfigAt > 300) [self fetchConfig];
+        [self flushLogs];
+    } @catch (__unused NSException *e) {
+        [self noteFailure];
+    }
+}
+
+// 连续异常自动停用云模块：宁可没有日志，也不能拖累插件。
+- (void)noteFailure {
+    @synchronized (self) {
+        self.failures += 1;
+        if (self.failures >= 5) {
+            self.disabled = YES;
+            if (self.timer) { [self.timer invalidate]; self.timer = nil; }
+        }
+    }
+}
+
+- (id)cfgPath:(NSString *)path {
+    id cur = self.cfgCache;
+    for (NSString *p in [path componentsSeparatedByString:@"."]) {
+        if ([cur isKindOfClass:[NSDictionary class]] && cur[p] && cur[p] != [NSNull null]) cur = cur[p];
+        else return nil;
+    }
+    return (cur == [NSNull null]) ? nil : cur;
+}
+
+- (BOOL)boolPath:(NSString *)path def:(BOOL)def {
+    id v = [self cfgPath:path];
+    if ([v isKindOfClass:[NSNumber class]]) return [v boolValue];
+    if ([v isKindOfClass:[NSString class]]) return [(NSString *)v boolValue];
+    return def;
+}
+
+- (NSInteger)intPath:(NSString *)path def:(NSInteger)def {
+    id v = [self cfgPath:path];
+    if ([v isKindOfClass:[NSNumber class]]) return [v integerValue];
+    if ([v isKindOfClass:[NSString class]]) return [(NSString *)v integerValue];
+    return def;
+}
+
+- (NSString *)apiBase {
+    NSString *b = HBStr(kBaseURL);
+    return b.length ? b : kDefaultBase;
+}
+
+// 设备标识与机型全部避开 UIKit：UIDevice/identifierForVendor 只能在主线程调用。
 - (NSString *)deviceID {
     NSString *d = HBStr(kHBDeviceID);
     if (d.length) return d;
@@ -188,9 +253,8 @@ static NSString *HBCloudNow(void) {
         size_t sz = 0;
         if (sysctlbyname("hw.machine", NULL, &sz, NULL, 0) == 0 && sz > 0 && sz < 128) {
             char buf[128] = {0};
-            if (sysctlbyname("hw.machine", buf, &sz, NULL, 0) == 0 && buf[0]) {
+            if (sysctlbyname("hw.machine", buf, &sz, NULL, 0) == 0 && buf[0])
                 return [NSString stringWithUTF8String:buf];
-            }
         }
     } @catch (__unused NSException *e) {}
     return @"iPhone";
@@ -204,94 +268,8 @@ static NSString *HBCloudNow(void) {
     return @"";
 }
 
-- (id)cfgPath:(NSString *)path {
-    id cur = self.cfgCache;
-    for (NSString *p in [path componentsSeparatedByString:@"."]) {
-        if ([cur isKindOfClass:[NSDictionary class]] && cur[p] && cur[p] != [NSNull null]) {
-            cur = cur[p];
-        } else {
-            return nil;
-        }
-    }
-    return (cur == [NSNull null]) ? nil : cur;
-}
-
-- (BOOL)boolPath:(NSString *)path def:(BOOL)def {
-    id v = [self cfgPath:path];
-    if ([v isKindOfClass:[NSNumber class]]) return [v boolValue];
-    if ([v isKindOfClass:[NSString class]]) return [(NSString *)v boolValue];
-    return def;
-}
-
-- (NSInteger)intPath:(NSString *)path def:(NSInteger)def {
-    id v = [self cfgPath:path];
-    if ([v isKindOfClass:[NSNumber class]]) return [v integerValue];
-    if ([v isKindOfClass:[NSString class]]) return [(NSString *)v integerValue];
-    return def;
-}
-
-- (void)startOnce {
-    static dispatch_once_t startToken;
-    dispatch_once(&startToken, ^{
-        if (self.disabled) return;
-        self.started = YES;
-        dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
-            [self fetchConfig];
-        });
-        HBCloudTimer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0,
-                                             dispatch_get_global_queue(QOS_CLASS_UTILITY, 0));
-        dispatch_source_set_timer(HBCloudTimer,
-                                  dispatch_time(DISPATCH_TIME_NOW, 20 * NSEC_PER_SEC),
-                                  20 * NSEC_PER_SEC, 5 * NSEC_PER_SEC);
-        dispatch_source_set_event_handler(HBCloudTimer, ^{
-            @try { [[HBCloud shared] tick]; } @catch (__unused NSException *e) {}
-        });
-        dispatch_resume(HBCloudTimer);
-    });
-}
-
-- (void)tick {
-    NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
-    if (now - self.lastConfigAt > 300) [self fetchConfig];
-    [self flushLogs];
-}
-
-- (void)ingestLine:(NSString *)line {
-    @try {
-        if (self.disabled || !line.length) return;
-        if (![self boolPath:@"log.upload" def:YES]) return;
-        NSString *msg = line;
-        if (msg.length > 1800)
-            msg = [[msg substringToIndex:1800] stringByAppendingString:@"…"];
-        NSDictionary *e = @{@"ts": HBCloudNow(), @"level": @"info",
-                            @"event": @"plugin_log", @"msg": msg};
-        [self.lock lock];
-        if (self.events.count >= 300) [self.events removeObjectAtIndex:0];
-        [self.events addObject:e];
-        NSUInteger n = self.events.count;
-        [self.lock unlock];
-        NSInteger batch = MAX(1, MIN(200, [self intPath:@"log.batchMax" def:50]));
-        if (n >= (NSUInteger)batch) [self flushLogs];
-    } @catch (__unused NSException *e) {
-        [self noteFailure];
-    }
-}
-
-// 连续异常自动停用云模块：宁可没有日志，也不能让插件跟着崩。
-- (void)noteFailure {
-    @synchronized (self) {
-        self.failures += 1;
-        if (self.failures >= 5) self.disabled = YES;
-    }
-}
-
-- (NSString *)apiBase {
-    NSString *b = HBStr(kBaseURL);
-    return b.length ? b : kDefaultBase;
-}
-
 - (void)fetchConfig {
-    if (self.disabled) return;
+    if (!self.started || self.disabled) return;
     NSString *base = [self apiBase];
     NSString *token = HBStr(kToken);
     if (!base.length || !token.length) return;
@@ -301,15 +279,13 @@ static NSString *HBCloudNow(void) {
             [NSURL URLWithString:[base stringByAppendingString:@"/api/robot/config"]]];
         req.HTTPMethod = @"GET";
         req.timeoutInterval = 12;
-        [req setValue:[NSString stringWithFormat:@"Bearer %@", token]
-  forHTTPHeaderField:@"Authorization"];
-        NSURLSessionDataTask *t = [self.session dataTaskWithRequest:req
+        [req setValue:[NSString stringWithFormat:@"Bearer %@", token] forHTTPHeaderField:@"Authorization"];
+        NSURLSessionDataTask *t = [[NSURLSession sharedSession] dataTaskWithRequest:req
             completionHandler:^(NSData *data, NSURLResponse *resp, NSError *err) {
                 @try {
                     NSInteger code = [(NSHTTPURLResponse *)resp statusCode];
                     if (err || code != 200 || !data.length) return;
-                    NSDictionary *j = [NSJSONSerialization JSONObjectWithData:data
-                                                                        options:0 error:nil];
+                    NSDictionary *j = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
                     if ([j isKindOfClass:[NSDictionary class]] && [j[@"ok"] boolValue]) {
                         HBCloud *c = [HBCloud shared];
                         c.cfgCache = j;
@@ -324,7 +300,7 @@ static NSString *HBCloudNow(void) {
 }
 
 - (void)flushLogs {
-    if (self.disabled) return;
+    if (!self.started || self.disabled) return;
     NSString *base = [self apiBase];
     NSString *token = HBStr(kToken);
     if (!base.length || !token.length) return;
@@ -344,8 +320,6 @@ static NSString *HBCloudNow(void) {
     [self.lock unlock];
 
     @try {
-        NSURLSession *sess = [self session];
-        if (!sess) { self.inFlight = NO; return; }
         NSDictionary *body = @{
             @"source": @"plugin",
             @"deviceId": [self deviceID],
@@ -360,10 +334,9 @@ static NSString *HBCloudNow(void) {
         req.HTTPMethod = @"POST";
         req.timeoutInterval = 12;
         [req setValue:@"application/json" forHTTPHeaderField:@"Content-Type"];
-        [req setValue:[NSString stringWithFormat:@"Bearer %@", token]
-  forHTTPHeaderField:@"Authorization"];
+        [req setValue:[NSString stringWithFormat:@"Bearer %@", token] forHTTPHeaderField:@"Authorization"];
         req.HTTPBody = [NSJSONSerialization dataWithJSONObject:body options:0 error:nil];
-        NSURLSessionDataTask *t = [sess dataTaskWithRequest:req
+        NSURLSessionDataTask *t = [[NSURLSession sharedSession] dataTaskWithRequest:req
             completionHandler:^(NSData *data, NSURLResponse *resp, NSError *err) {
                 // 日志仅用于排查：失败不回灌、不重试，避免堆积或与主轮询抢连接。
                 HBCloud *c = [HBCloud shared];
@@ -382,12 +355,10 @@ static NSString *HBCloudNow(void) {
 
 static __attribute__((unused)) void HBCloudIngest(NSString *line) {
     @try {
-        HBCloud *c = [HBCloud shared];
-        [c startOnce];
-        [c ingestLine:line];
+        [[HBCloud shared] logLine:line];
     } @catch (__unused NSException *e) {}
 }
-#endif // HB_CLOUD_ON
+
 
 static void HBLog(NSString *fmt, ...) {
     va_list args;
@@ -1085,6 +1056,8 @@ static void HBBindHTTP(NSString *method, NSString *path, NSDictionary *body,
                 [self watchdogTick];
             }];
         }
+        // 云端配置/日志上报在微信启动完成后才起（主线程 NSTimer），加载期不跑。
+        [[HBCloud shared] start];
         [self refreshRuntime];
         HBLog(@"机器人核心启动，enabled=%d lastId=%ld", (int)[self enabled], (long)self.lastId);
     });
