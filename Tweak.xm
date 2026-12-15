@@ -42,7 +42,7 @@ static NSString *const kRechargePending = @"rechargePending";
 static NSString *const kLastRecharge = @"lastRecharge";
 // 已发送成功但 ack 上报失败的消息 id，落盘后下次联网补报，避免服务端误判未送达。
 static NSString *const kPendingAcks = @"pendingAcks";
-static NSString *const kVersion    = @"0.5.11";
+static NSString *const kVersion    = @"0.5.12";
 // 同一条消息连续发送失败多少次后，本地游标先跳过，避免永久堵住后面的消息；
 // 不 ack，服务端超时后会转企微备选通道。
 static const NSInteger kMaxSendFailsBeforeSkip = 20;
@@ -988,6 +988,7 @@ static void HBBindHTTP(NSString *method, NSString *path, NSDictionary *body,
 @property (nonatomic, strong) NSTimer *pollTimer;
 @property (nonatomic, strong) NSTimer *watchdog;
 @property (nonatomic, assign) BOOL polling;
+@property (nonatomic, assign) BOOL consuming;
 @property (nonatomic, assign) BOOL enrolling;
 @property (nonatomic, assign) NSTimeInterval lastEnrollAt;
 @property (nonatomic, assign) BOOL started;
@@ -1188,7 +1189,9 @@ static void HBBindHTTP(NSString *method, NSString *path, NSDictionary *body,
 }
 
 - (void)poll {
-    if (self.polling) return;
+    // polling=YES 表示请求在飞；consuming=YES 表示上一批还在逐条发送。
+    // 两者任一为真都不再拉取，否则同一批会因游标未推进而被重复消费（双发根因）。
+    if (self.polling || self.consuming) return;
     if (![self enabled]) return;
     if (self.retryNotBefore > 0 &&
         [[NSDate date] timeIntervalSince1970] < self.retryNotBefore) return;
@@ -1253,6 +1256,18 @@ static void HBBindHTTP(NSString *method, NSString *path, NSDictionary *body,
 }
 
 - (void)consume:(NSArray *)items group:(NSString *)group {
+    @synchronized (self) {
+        if (self.consuming) return;
+        self.consuming = YES;
+    }
+    @try {
+        [self consumeItems:items group:group];
+    } @finally {
+        @synchronized (self) { self.consuming = NO; }
+    }
+}
+
+- (void)consumeItems:(NSArray *)items group:(NSString *)group {
     NSMutableArray *acks = [NSMutableArray array];
     __block NSInteger maxId = self.lastId;
     for (NSDictionary *it in items) {

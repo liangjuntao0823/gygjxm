@@ -1,7 +1,7 @@
 Package: com.hb.wxrobot
 Name: 微信推送机器人
 Depends: mobilesubstrate, firmware (>= 14.0)
-Version: 0.5.11
+Version: 0.5.12
 Architecture: iphoneos-arm64
 Description: 接收公寓管家服务器推送：房源发播报群，电表/经营/待办/系统私聊给绑定微信；支持普通用户菜单、实时连接状态、逐局查询与公众号充值历史补抓。
 Maintainer: 房东本人
