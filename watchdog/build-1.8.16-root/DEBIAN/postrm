@@ -1,0 +1,31 @@
+#!/bin/sh
+PATH=/usr/bin:/bin:/usr/sbin:/sbin:/rootfs/usr/bin:/rootfs/bin:/rootfs/usr/sbin:/rootfs/sbin:/var/jb/usr/bin:/var/jb/bin
+export PATH
+
+PLIST=""
+for p in \
+    /Library/LaunchDaemons/com.hb.wxrobot.watchdog.plist \
+    /var/jb/Library/LaunchDaemons/com.hb.wxrobot.watchdog.plist \
+    /var/containers/Bundle/Application/.jbroot-*/Library/LaunchDaemons/com.hb.wxrobot.watchdog.plist
+do
+    if [ -f "$p" ]; then
+        PLIST="$p"
+        break
+    fi
+done
+
+LAUNCHCTL=$(command -v launchctl 2>/dev/null || true)
+if [ -z "$LAUNCHCTL" ] || [ ! -x "$LAUNCHCTL" ]; then
+    for c in /usr/bin/launchctl /bin/launchctl /rootfs/bin/launchctl /rootfs/usr/bin/launchctl /var/jb/usr/bin/launchctl; do
+        if [ -x "$c" ]; then
+            LAUNCHCTL="$c"
+            break
+        fi
+    done
+fi
+
+if [ -n "$LAUNCHCTL" ] && [ -x "$LAUNCHCTL" ] && [ -n "$PLIST" ] && [ -f "$PLIST" ]; then
+    "$LAUNCHCTL" bootout system "$PLIST" >/dev/null 2>&1 || \
+        "$LAUNCHCTL" unload -w "$PLIST" >/dev/null 2>&1 || true
+fi
+exit 0
