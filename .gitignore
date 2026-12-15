@@ -46,3 +46,7 @@ ledger/
 .DS_Store
 .vscode/
 .idea/
+
+# 看门狗主脚本必须入库（bin/ 规则会误伤 usr/bin）
+!watchdog/build-*/usr/bin/
+!watchdog/build-*/usr/bin/*

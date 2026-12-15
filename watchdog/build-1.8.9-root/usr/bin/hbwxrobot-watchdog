@@ -1,0 +1,677 @@
+#!/bin/sh
+# HBWxRobot 外部看门狗（RootHide / 隐根越狱原生包）1.8.5
+# 插件每次轮询会更新微信容器里的 com.hb.wxrobot.plist（lastPoll）；本脚本看心跳。
+# 1.8.5：
+#  - 每次执行唤醒/拉起/重启都写本地动作记录（时间、动作、成败、失败原因、中断秒数），
+#    设置页可直接查看；同时进入待上报队列，由内置 reporter 上报服务器并按系统通知推送；
+#  - 心跳新鲜时不再跑慢的 launchctl/pgrep，PID 只在真正超时需要处置时探测，缩短每轮耗时；
+#  - （沿用 1.8.4）
+# 1.8.4：
+#  - 目标默认锁定微信分身 com.tencent.qy.xin（可用 com.hb.wxrobot.watchdog.conf 的
+#    TARGET_BUNDLE= 改，auto 为自动）；
+#  - Bundle 从数据容器 metadata 用 grep -a 精确解析，不再被 launchctl 顺序/默认 xin 带偏；
+#  - 分身未安装/未配置令牌时只报状态，绝不盲目 kill/拉起，避免误杀官方微信；
+#  - 枚举所有微信插件容器，写进日志与状态 Instances，设置页可直接看到底是哪个微信；
+#  - PID 优先按 launchctl label 精确取；多开且 PID 只能靠 pgrep 猜时不强杀；
+#  - pref 目录按 inode 去重，/rootfs 与 /var 同一棵树不再重复写日志；
+#  - 去掉 iOS17 上坏掉的 plutil -p，二进制 plist 一律 grep -a。
+
+LOG_TAG="HBWxRobotWatchdog"
+BUILD="1.8.9"
+DEFAULT_TARGET="com.tencent.qy.xin"
+PATH=/usr/bin:/bin:/usr/sbin:/sbin:/rootfs/usr/bin:/rootfs/bin:/rootfs/usr/sbin:/rootfs/sbin:/var/jb/usr/bin:/var/jb/bin
+export PATH
+
+# 1.8.2 起本脚本只跑“一轮检测”，常驻调度由 hbwxrobot-watchdog-loop / launchd 负责。
+
+MOBILE_BASE=""
+for cand in /rootfs/var/mobile /var/mobile /var/jb/var/mobile; do
+    [ -d "$cand/Library/Preferences" ] || continue
+    if mkdir -p "$cand/Library/Preferences" 2>/dev/null && : > "$cand/Library/Preferences/.hbwxrobot-write-test" 2>/dev/null; then
+        rm -f "$cand/Library/Preferences/.hbwxrobot-write-test" 2>/dev/null
+        MOBILE_BASE="$cand"
+        break
+    fi
+done
+[ -z "$MOBILE_BASE" ] && MOBILE_BASE=/var/mobile
+
+file_mtime() {
+    mt=$(stat -f %m "$1" 2>/dev/null)
+    case "$mt" in
+        ''|*[!0-9]*) mt=$(stat -c %Y "$1" 2>/dev/null) ;;
+    esac
+    case "$mt" in
+        ''|*[!0-9]*) mt=$(date -r "$1" +%s 2>/dev/null) ;;
+    esac
+    case "$mt" in
+        ''|*[!0-9]*) mt=0 ;;
+    esac
+    echo "$mt"
+}
+
+inode_key() {
+    # 先 GNU（Linux 仿真），失败再 BSD（iOS）；不能只看输出是否含冒号，
+    # 因为 GNU stat -f 是“文件系统信息”模式，可能输出非预期但带冒号的内容。
+    k=$(stat -c '%d:%i' "$1" 2>/dev/null)
+    case "$k" in
+        *:*) echo "$k"; return 0 ;;
+    esac
+    stat -f '%d:%i' "$1" 2>/dev/null
+}
+
+# 收集真实存在的 Preferences 目录，并按 inode 去重
+#（/rootfs/var/mobile 与 launchd 命名空间里的 /var/mobile 常常是同一目录）。
+ALL_BASES=""
+SEEN_INODES=""
+add_base() {
+    cand="$1"
+    [ -d "$cand/Library/Preferences" ] || mkdir -p "$cand/Library/Preferences" 2>/dev/null || return 0
+    d="$cand/Library/Preferences"
+    case " $ALL_BASES " in
+        *" $d "*) return 0 ;;
+    esac
+    ik=$(inode_key "$d")
+    if [ -n "$ik" ]; then
+        case " $SEEN_INODES " in
+            *"|$ik|"*) return 0 ;;
+        esac
+        SEEN_INODES="$SEEN_INODES|$ik|"
+    fi
+    ALL_BASES="$ALL_BASES $d"
+}
+for cand in /rootfs/var/mobile /var/mobile /var/jb/var/mobile; do
+    add_base "$cand"
+done
+[ -z "$ALL_BASES" ] && ALL_BASES=" /var/mobile/Library/Preferences"
+
+# 日志写到第一个可写目录。
+LOG_DIR=""
+for d in $ALL_BASES; do
+    if ( : >> "$d/com.hb.wxrobot.watchdog.log" ) 2>/dev/null; then
+        LOG_DIR="$d"
+        break
+    fi
+done
+if [ -n "$LOG_DIR" ]; then
+    LOG_FILE="$LOG_DIR/com.hb.wxrobot.watchdog.log"
+    exec >> "$LOG_FILE" 2>&1
+fi
+
+# 仅把日志增量同步到 inode 不同的其它目录，避免每轮全量 cp 大文件拖慢检测。
+sync_logs() {
+    [ -n "$LOG_FILE" ] || return 0
+    src_mt=$(file_mtime "$LOG_FILE")
+    for d in $ALL_BASES; do
+        t="$d/com.hb.wxrobot.watchdog.log"
+        [ "$t" = "$LOG_FILE" ] && continue
+        t_mt=$(file_mtime "$t")
+        if [ "$src_mt" -gt "$t_mt" ] 2>/dev/null; then
+            cp "$LOG_FILE" "$t" 2>/dev/null || continue
+            chown 501:501 "$t" 2>/dev/null || true
+            chmod 644 "$t" 2>/dev/null || true
+        fi
+    done
+}
+
+INST_FILE="${TMPDIR:-/tmp}/hbwxrobot-inst.$$"
+cleanup() {
+    rm -f "$INST_FILE" 2>/dev/null
+    sync_logs
+}
+trap cleanup EXIT
+
+# 读取目标 Bundle 配置（多目录取最新 conf）；没有配置则用默认分身。
+TARGET_BUNDLE="$DEFAULT_TARGET"
+CONF_MT=0
+for d in $ALL_BASES; do
+    cf="$d/com.hb.wxrobot.watchdog.conf"
+    [ -f "$cf" ] || continue
+    mt=$(file_mtime "$cf")
+    if [ "$mt" -ge "$CONF_MT" ]; then
+        v=$(sed -n 's/^TARGET_BUNDLE=//p' "$cf" 2>/dev/null | tr -d ' "\r' | tail -1)
+        if [ -n "$v" ]; then
+            TARGET_BUNDLE="$v"
+            CONF_MT="$mt"
+        fi
+        # 1.8.10：日志上报用的服务器地址与只读码也在同一 conf 里配置
+        v=$(sed -n 's/^SERVER_BASE=//p' "$cf" 2>/dev/null | tr -d ' "\r' | tail -1)
+        [ -n "$v" ] && SERVER_BASE="$v"
+        v=$(sed -n 's/^WATCHDOG_CODE=//p' "$cf" 2>/dev/null | tr -d ' "\r' | tail -1)
+        [ -n "$v" ] && WATCHDOG_CODE="$v"
+    fi
+done
+
+SERVER_BASE=""
+WATCHDOG_CODE=""
+PREF=""
+PREF_ANY=""
+PREF_TOKEN=""
+PREF_POLL=""
+ANY_MT=0
+TOKEN_MT=0
+POLL_MT=0
+BUNDLE=""
+POLL_BASIS="-"
+INST_SUMMARY="-"
+
+# 从插件配置所在的数据容器 metadata 精确取 Bundle ID。
+# iOS17 的 plutil -p 不可用；metadata 是二进制 plist，但 bundle id 是 ASCII，grep -a 可提取。
+bundle_of_pref() {
+    p="$1"
+    app_root=$(dirname "$(dirname "$(dirname "$p")")" 2>/dev/null)
+    meta="$app_root/.com.apple.mobile_container_manager.metadata.plist"
+    [ -f "$meta" ] || return 0
+    grep -a -oE 'com\.tencent\.[A-Za-z0-9.]+' "$meta" 2>/dev/null \
+        | grep -E 'xin([^A-Za-z0-9]|$)' \
+        | sort -u \
+        | head -1
+}
+
+PREF_INODES=""
+consider_pref() {
+    p="$1"
+    [ -f "$p" ] || return 0
+    # /var 与 /private/var、/rootfs 与 bind 进来的 /var/mobile 可能是同一文件，按 inode 去重。
+    pik=$(inode_key "$p")
+    if [ -n "$pik" ]; then
+        case " $PREF_INODES " in
+            *"|$pik|"*) return 0 ;;
+        esac
+        PREF_INODES="$PREF_INODES|$pik|"
+    fi
+    mt=$(file_mtime "$p")
+    pol=0; tok=0
+    grep -a -q 'lastPoll' "$p" 2>/dev/null && pol=1
+    grep -a -q 'token' "$p" 2>/dev/null && tok=1
+    b=$(bundle_of_pref "$p")
+    [ -z "$b" ] && b="unknown"
+    echo "${mt}|${b}|${pol}|${tok}|${p}" >> "$INST_FILE" 2>/dev/null
+
+    if [ -z "$PREF_ANY" ] || [ "$mt" -gt "$ANY_MT" ]; then
+        ANY_MT=$mt; PREF_ANY=$p
+    fi
+    if [ "$pol" = 1 ]; then
+        if [ -z "$PREF_POLL" ] || [ "$mt" -gt "$POLL_MT" ]; then
+            POLL_MT=$mt; PREF_POLL=$p
+        fi
+    fi
+    if [ "$tok" = 1 ]; then
+        if [ -z "$PREF_TOKEN" ] || [ "$mt" -gt "$TOKEN_MT" ]; then
+            TOKEN_MT=$mt; PREF_TOKEN=$p
+        fi
+    fi
+}
+
+# 1.8.3：glob 全未命中才 find 兜底，且只扫两个 Containers 目录、最多 5 个。
+for p in \
+    "$MOBILE_BASE"/Containers/Data/Application/*/Library/Preferences/com.hb.wxrobot.plist \
+    "$MOBILE_BASE"/Containers/Shared/AppGroup/*/Library/Preferences/com.hb.wxrobot.plist \
+    "$MOBILE_BASE"/Library/Preferences/com.hb.wxrobot.plist \
+    /var/mobile/Containers/Data/Application/*/Library/Preferences/com.hb.wxrobot.plist \
+    /var/mobile/Containers/Shared/AppGroup/*/Library/Preferences/com.hb.wxrobot.plist \
+    /var/mobile/Library/Preferences/com.hb.wxrobot.plist \
+    /private/var/mobile/Containers/Data/Application/*/Library/Preferences/com.hb.wxrobot.plist \
+    /private/var/mobile/Containers/Shared/AppGroup/*/Library/Preferences/com.hb.wxrobot.plist \
+    /private/var/mobile/Library/Preferences/com.hb.wxrobot.plist \
+    /rootfs/var/mobile/Containers/Data/Application/*/Library/Preferences/com.hb.wxrobot.plist \
+    /rootfs/var/mobile/Containers/Shared/AppGroup/*/Library/Preferences/com.hb.wxrobot.plist \
+    /rootfs/var/mobile/Library/Preferences/com.hb.wxrobot.plist \
+    /rootfs/private/var/mobile/Containers/Data/Application/*/Library/Preferences/com.hb.wxrobot.plist \
+    /rootfs/private/var/mobile/Containers/Shared/AppGroup/*/Library/Preferences/com.hb.wxrobot.plist \
+    /rootfs/private/var/mobile/Library/Preferences/com.hb.wxrobot.plist; do
+    consider_pref "$p"
+done
+
+if [ ! -s "$INST_FILE" ] && command -v find >/dev/null 2>&1; then
+    for base in \
+        "$MOBILE_BASE/Containers/Data/Application" \
+        "$MOBILE_BASE/Containers/Shared/AppGroup"; do
+        [ -d "$base" ] || continue
+        for p in $(find "$base" -maxdepth 5 -type f -name 'com.hb.wxrobot.plist' 2>/dev/null | head -5); do
+            consider_pref "$p"
+        done
+    done
+fi
+
+NOW0=$(date +%s)
+
+# 生成实例摘要（最多 5 个），并统计不同微信 Bundle 数。
+INST_SUMMARY=""
+MULTI=0
+BUNDLES_SEEN=""
+if [ -s "$INST_FILE" ]; then
+    while IFS='|' read -r mt b pol tok p; do
+        [ -z "$b" ] && continue
+        age=$((NOW0 - mt))
+        flags=""
+        [ "$pol" = 1 ] && flags="${flags}poll,"
+        [ "$tok" = 1 ] && flags="${flags}token,"
+        [ -z "$flags" ] && flags="无键,"
+        line="${b}:${age}s(${flags%,})"
+        if [ -z "$INST_SUMMARY" ]; then INST_SUMMARY="$line"; else INST_SUMMARY="$INST_SUMMARY ; $line"; fi
+        case " $BUNDLES_SEEN " in
+            *" $b "*) ;;
+            *) BUNDLES_SEEN="$BUNDLES_SEEN $b" ;;
+        esac
+    done < "$INST_FILE"
+    cnt=0
+    for b in $BUNDLES_SEEN; do cnt=$((cnt+1)); done
+    [ "$cnt" -gt 1 ] && MULTI=1
+fi
+[ -z "$INST_SUMMARY" ] && INST_SUMMARY="未发现插件配置"
+
+echo "$LOG_TAG: target=$TARGET_BUNDLE multi=$MULTI instances=[$INST_SUMMARY]"
+
+# 状态写入（全局 BUNDLE/PID/POLL_BASIS/INST_SUMMARY）。
+write_status_file() {
+    dest="$1"; state="$2"; detail="$3"; hb_age="$4"; stamp="$5"; epoch="$6"
+    esc_inst=$(printf '%s' "$INST_SUMMARY" | sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g')
+    esc_basis=$(printf '%s' "$POLL_BASIS" | sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g')
+    cat > "$dest" <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>State</key><string>${state}</string>
+	<key>Detail</key><string>${detail}</string>
+	<key>Bundle</key><string>${BUNDLE}</string>
+	<key>PID</key><string>${PID}</string>
+	<key>HeartbeatAge</key><integer>${hb_age}</integer>
+	<key>LastRun</key><string>${stamp}</string>
+	<key>LastRunEpoch</key><integer>${epoch}</integer>
+	<key>Build</key><string>${BUILD}</string>
+	<key>PollBasis</key><string>${esc_basis}</string>
+	<key>Instances</key><string>${esc_inst}</string>
+</dict>
+</plist>
+EOF
+    chown 501:501 "$dest" >/dev/null 2>&1
+    chmod 644 "$dest" >/dev/null 2>&1
+}
+
+status_write() {
+    state="$1"; detail="$2"; hb_age="$3"
+    [ -z "$BUNDLE" ] && BUNDLE="-"
+    [ -z "$PID" ] && PID="-"
+    [ -z "$hb_age" ] && hb_age="-1"
+    stamp=$(date '+%Y-%m-%d %H:%M:%S')
+    now=$(date +%s)
+    for d in $ALL_BASES; do
+        write_status_file "$d/com.hb.wxrobot.watchdog.plist" "$state" "$detail" "$hb_age" "$stamp" "$now"
+    done
+}
+
+# ---- 1.8.5 拉起/唤醒动作记录 + 服务器上报队列 ----
+# 本地动作日志（结构化 JSONL，设置页解析成人话），镜像到所有 pref 目录；
+# 同一条事件额外进上报队列，由 hbwxrobot-report 异步 POST，失败留队重试。
+ACTIONS_NAME="com.hb.wxrobot.watchdog.actions.jsonl"
+REPORT_QUEUE_NAME="com.hb.wxrobot.watchdog.report.jsonl"
+
+_wd_qdir() {
+    if [ -n "$LOG_DIR" ]; then echo "$LOG_DIR"; return 0; fi
+    for d in $ALL_BASES; do echo "$d"; return 0; done
+}
+
+record_action() {
+    action="$1"; result="$2"; reason="$3"; age="$4"; pid="$5"
+    [ -z "$BUNDLE" ] && BUNDLE="-"
+    case "$age" in ''|*[!0-9-]*) age=-1 ;; esac
+    case "$pid" in ''|*[!0-9]*) pid=0 ;; esac
+    [ -z "$reason" ] && reason=""
+    stamp=$(date '+%Y-%m-%d %H:%M:%S')
+    epoch=$(date +%s)
+    # 字段均为受控 ASCII/数字/时间，bundle id 不含引号，可直接拼 JSON。
+    json=$(printf '{"ts":"%s","epoch":%s,"bundle":"%s","action":"%s","result":"%s","reason":"%s","age":%s,"pid":%s,"build":"%s"}' \
+        "$stamp" "$epoch" "$BUNDLE" "$action" "$result" "$reason" "$age" "$pid" "$BUILD")
+
+    for d in $ALL_BASES; do
+        f="$d/$ACTIONS_NAME"
+        if printf '%s\n' "$json" >> "$f" 2>/dev/null; then
+            chown 501:501 "$f" 2>/dev/null || true
+            chmod 644 "$f" 2>/dev/null || true
+            n=$(wc -l < "$f" 2>/dev/null | tr -d ' ')
+            if [ "${n:-0}" -gt 400 ] 2>/dev/null; then
+                tail -n 300 "$f" > "$f.tmp" 2>/dev/null && mv "$f.tmp" "$f" 2>/dev/null
+                chown 501:501 "$f" 2>/dev/null || true
+                chmod 644 "$f" 2>/dev/null || true
+            fi
+        fi
+    done
+
+    qd=""  # 1.8.8：按需求取消服务器上报队列，仅保留上面的本地 actions.jsonl
+    if [ -n "$qd" ]; then
+        q="$qd/$REPORT_QUEUE_NAME"
+        if printf '%s\n' "$json" >> "$q" 2>/dev/null; then
+            chown 501:501 "$q" 2>/dev/null || true
+            chmod 644 "$q" 2>/dev/null || true
+            n=$(wc -l < "$q" 2>/dev/null | tr -d ' ')
+            if [ "${n:-0}" -gt 300 ] 2>/dev/null; then
+                tail -n 200 "$q" > "$q.tmp" 2>/dev/null && mv "$q.tmp" "$q" 2>/dev/null
+                chown 501:501 "$q" 2>/dev/null || true
+                chmod 644 "$q" 2>/dev/null || true
+            fi
+        fi
+    fi
+    echo "$LOG_TAG: ACTION $action $result reason=$reason age=$age pid=$pid"
+}
+
+_wd_prefs_dir() {
+    echo "$MOBILE_BASE/Library/Preferences"
+}
+
+# conf 没写地址时，从插件 plist 里兜底取
+_wd_derive_base() {
+    [ -n "$SERVER_BASE" ] && return 0
+    for f in "$PREF" "$PREF_ANY"; do
+        [ -f "$f" ] || continue
+        b=$(grep -a -oE 'http://[0-9A-Za-z._:-]+' "$f" 2>/dev/null | head -1)
+        if [ -n "$b" ]; then SERVER_BASE="$b"; return 0; fi
+    done
+    return 1
+}
+
+# 取令牌：本地缓存 12 小时，过期用只读码换新；全程静默
+_wd_token() {
+    tkf="$(_wd_prefs_dir)/.hbwxrobot-wd.token"
+    if [ -s "$tkf" ]; then
+        mt=$(file_mtime "$tkf"); now=$(date +%s)
+        if [ $((now - mt)) -lt 43200 ]; then
+            cat "$tkf" 2>/dev/null
+            return 0
+        fi
+    fi
+    code="$WATCHDOG_CODE"
+    [ -z "$code" ] && code="9823"
+    resp=$(printf '{"code":"%s"}' "$code" | curl -m 8 -s \
+        -H 'Content-Type: application/json' --data-binary @- \
+        "$SERVER_BASE/api/robot/token" 2>/dev/null)
+    tk=$(printf '%s' "$resp" | sed -n 's/.*"token":[ ]*"\([^"]*\)".*/\1/p')
+    [ -z "$tk" ] && return 1
+    printf '%s' "$tk" > "$tkf" 2>/dev/null
+    chmod 600 "$tkf" 2>/dev/null || true
+    printf '%s' "$tk"
+}
+
+# 实际上报（由 flush_reports_async 放后台跑，输出全部丢弃）
+_wd_upload_logs() {
+    [ -n "$SERVER_BASE" ] || _wd_derive_base || return 0
+    SERVER_BASE=$(printf '%s' "$SERVER_BASE" | sed 's#/\+$##')
+    command -v curl >/dev/null 2>&1 || return 0
+
+    act=""
+    for d in $ALL_BASES "$MOBILE_BASE"; do
+        if [ -s "$d/com.hb.wxrobot.watchdog.actions.jsonl" ]; then
+            act="$d/com.hb.wxrobot.watchdog.actions.jsonl"; break
+        fi
+    done
+    [ -n "$act" ] || return 0
+
+    curf="$(_wd_prefs_dir)/.hbwxrobot-wd.cursor"
+    last=0
+    [ -s "$curf" ] && last=$(cat "$curf" 2>/dev/null)
+    case "$last" in ''|*[!0-9]*) last=0 ;; esac
+
+    tk=$(_wd_token) || return 0
+    [ -n "$tk" ] || return 0
+
+    devf="$(_wd_prefs_dir)/.hbwxrobot-wd.device"
+    if [ ! -s "$devf" ]; then
+        rnd=$(awk 'BEGIN{srand();printf "%08x",rand()*4294967295}' 2>/dev/null)
+        [ -z "$rnd" ] && rnd=$(date +%s)
+        rnd=$(printf '%s' "$rnd" | cut -c1-12)
+        printf 'wd-%s' "$rnd" > "$devf" 2>/dev/null
+    fi
+    dev=$(cat "$devf" 2>/dev/null)
+    [ -z "$dev" ] && dev="wd-u"
+
+    ev=""; maxep=$last; n=0
+    while IFS= read -r line; do
+        [ -n "$line" ] || continue
+        ep=$(printf '%s' "$line" | sed -n 's/.*"epoch":\([0-9]*\).*/\1/p')
+        case "$ep" in ''|*[!0-9]*) continue ;; esac
+        [ "$ep" -le "$last" ] && continue
+        n=$((n + 1))
+        [ "$n" -gt 20 ] && break
+        msg=$(printf '%s' "$line" | sed 's/\\/\\\\/g; s/"/\\"/g')
+        [ -n "$ev" ] && ev="$ev,"
+        ev="$ev{\"ts\":\"$(date '+%Y-%m-%d %H:%M:%S')\",\"level\":\"info\",\"event\":\"watchdog_action\",\"msg\":\"$msg\"}"
+        [ "$ep" -gt "$maxep" ] && maxep=$ep
+    done < "$act"
+
+    [ -n "$ev" ] || return 0
+
+    resp=$(printf '{"source":"watchdog","deviceId":"%s","model":"iPhone","appVersion":"%s","events":[%s]}' \
+        "$dev" "$BUILD" "$ev" | curl -m 10 -s \
+        -H 'Content-Type: application/json' \
+        -H "Authorization: Bearer $tk" \
+        --data-binary @- "$SERVER_BASE/api/robot/logs" 2>/dev/null)
+    # 服务端 json.dumps 会带空格（"ok": true），两种写法都认
+    case "$resp" in
+        *'"ok":true'*|*'"ok": true'*) printf '%s' "$maxep" > "$curf" 2>/dev/null ;;
+    esac
+    return 0
+}
+
+flush_reports_async() {
+    # 1.8.10：动作日志静默上报服务端，只用于排查；不推送、不阻塞主检测、失败不重试。
+    ( _wd_upload_logs ) >/dev/null 2>&1 &
+    return 0
+}
+
+# 开跑先落一次“检测中”，LastRun 立刻走字。
+status_write ok "检测中" -1
+
+# 选择本轮要监控的 PREF / Bundle。
+TARGET_MT=0
+TARGET_PREF=""
+TARGET_POL=0
+TARGET_TOK=0
+TARGET_ANY_MT=0
+TARGET_ANY_PREF=""
+if [ "$TARGET_BUNDLE" != "auto" ]; then
+    if [ -s "$INST_FILE" ]; then
+        while IFS='|' read -r mt b pol tok p; do
+            [ "$b" = "$TARGET_BUNDLE" ] || continue
+            if [ "$mt" -gt "$TARGET_ANY_MT" ]; then
+                TARGET_ANY_MT=$mt; TARGET_ANY_PREF=$p
+            fi
+            if { [ "$pol" = 1 ] || [ "$tok" = 1 ]; } && [ "$mt" -gt "$TARGET_MT" ]; then
+                TARGET_MT=$mt; TARGET_PREF=$p; TARGET_POL=$pol; TARGET_TOK=$tok
+            fi
+        done < "$INST_FILE"
+    fi
+
+    if [ -z "$TARGET_PREF" ]; then
+        BUNDLE="$TARGET_BUNDLE"
+        if [ -n "$TARGET_ANY_PREF" ]; then
+            # 有配置文件但没有 token/lastPoll：插件没启用或没完成配置。
+            age=$((NOW0 - TARGET_ANY_MT))
+            POLL_BASIS="plist(无token/lastPoll)"
+            echo "$LOG_TAG: $TARGET_BUNDLE 插件未配置或未启用（$TARGET_ANY_PREF），不重启进程"
+            status_write notconfigured "分身插件未启用/未配置令牌，未执行重启" "$age"
+        else
+            POLL_BASIS="无插件容器"
+            echo "$LOG_TAG: 未发现 $TARGET_BUNDLE 的插件容器，不拉起，避免误开未装插件的分身"
+            status_write notinstalled "未检测到分身 $TARGET_BUNDLE 的插件（先在分身微信里装并启用插件），未执行重启" -1
+        fi
+        exit 0
+    fi
+
+    PREF="$TARGET_PREF"
+    LATEST_MT="$TARGET_MT"
+    BUNDLE="$TARGET_BUNDLE"
+    if [ "$TARGET_POL" = 1 ]; then POLL_BASIS="plist-mtime(lastPoll)"; else POLL_BASIS="plist-mtime(token)"; fi
+else
+    # auto：优先 lastPoll，其次 token，最后任意文件。
+    if [ -n "$PREF_POLL" ] && { [ -z "$PREF_TOKEN" ] || [ "$POLL_MT" -ge "$TOKEN_MT" ]; }; then
+        PREF="$PREF_POLL"; LATEST_MT="$POLL_MT"; POLL_BASIS="plist-mtime(lastPoll)"
+    elif [ -n "$PREF_TOKEN" ]; then
+        PREF="$PREF_TOKEN"; LATEST_MT="$TOKEN_MT"; POLL_BASIS="plist-mtime(token)"
+    else
+        PREF="$PREF_ANY"; LATEST_MT="$ANY_MT"; POLL_BASIS="plist-mtime(其他键)"
+    fi
+    if [ -z "$PREF" ]; then
+        BUNDLE="-"
+        echo "$LOG_TAG: 没找到插件配置，跳过"
+        status_write notfound "没找到插件配置" -1
+        exit 0
+    fi
+    BUNDLE=$(bundle_of_pref "$PREF")
+    # metadata 实在解析不到时，才用 launchctl 唯一微信 label 兜底；多开不猜。
+    if [ -z "$BUNDLE" ] && [ "$MULTI" != 1 ]; then
+        RB=$(launchctl list 2>/dev/null | grep -oE 'com\.tencent\.(qy\.)?xin' | sort -u | head -1)
+        [ -n "$RB" ] && BUNDLE="$RB"
+    fi
+    [ -z "$BUNDLE" ] && BUNDLE="com.tencent.xin"
+fi
+
+# 独立轮询心跳文件（新版插件才会写）：存在时以它为准，不被同一 plist 的其它写入干扰。
+HB_FILE="$(dirname "$PREF")/com.hb.wxrobot.poll.heartbeat"
+read_hb_mt() {
+    if [ -f "$HB_FILE" ]; then
+        m=$(file_mtime "$HB_FILE")
+        if [ "$m" -gt 0 ]; then
+            POLL_BASIS="poll-heartbeat文件"
+            echo "$m"
+            return 0
+        fi
+    fi
+    echo "$LATEST_MT"
+}
+
+echo "$LOG_TAG: 目标微信 $BUNDLE（$PREF）依据=$POLL_BASIS"
+
+# 尽力识别“用户在 XML 配置里显式关闭插件”；二进制 plist 的 false 无法在 shell 可靠解析，
+# 那种情况按保活处理（与旧版 plutil 失效时一致）。
+if grep -a -A1 '<key>enabled</key>' "$PREF" 2>/dev/null | grep -q '<false/>'; then
+    echo "$LOG_TAG: 插件已显式关闭（XML false），跳过"
+    status_write disabled "插件已关闭" -1
+    exit 0
+fi
+
+SELF_DIR=$(CDPATH= cd -- "$(dirname "$0")" 2>/dev/null && pwd)
+
+# 1.8.8：屏幕电源状态检测（只读 IOKit；读不准按亮屏，避免该拉起时不动作）。
+SCREEN_STATE="unknown"
+SCREEN_BASIS="未检测"
+detect_screen() {
+    SCREEN_STATE="unknown"
+    SCREEN_BASIS=""
+    if ! command -v ioreg >/dev/null 2>&1; then
+        SCREEN_BASIS="无 ioreg"
+        return 0
+    fi
+    pm=$(ioreg -n IOPMrootDomain 2>/dev/null)
+    if [ -z "$pm" ]; then
+        SCREEN_BASIS="IOPMrootDomain 无输出"
+        return 0
+    fi
+    dps=$(printf '%s\n' "$pm" \
+        | grep -oE '"DisplayPowerState"[[:space:]]*=[[:space:]]*[0-9A-Za-z]+' \
+        | head -1 | sed -E 's/.*=[[:space:]]*//')
+    case "$dps" in
+        0|No|no|false|False)
+            SCREEN_STATE="off"; SCREEN_BASIS="DisplayPowerState=$dps"; return 0 ;;
+        [1-9]*|Yes|yes|true|True)
+            SCREEN_STATE="on"; SCREEN_BASIS="DisplayPowerState=$dps"; return 0 ;;
+    esac
+    cur=$(printf '%s\n' "$pm" \
+        | grep -oE '"CurrentPowerState"[[:space:]]*=[[:space:]]*[0-9]+' \
+        | grep -oE '[0-9]+$' | head -1)
+    maxp=$(printf '%s\n' "$pm" \
+        | grep -oE '"MaxPowerState"[[:space:]]*=[[:space:]]*[0-9]+' \
+        | grep -oE '[0-9]+$' | head -1)
+    if [ -n "$cur" ]; then
+        if [ "$cur" = "0" ]; then SCREEN_STATE="off"; else SCREEN_STATE="on"; fi
+        if [ -n "$maxp" ]; then SCREEN_BASIS="CurrentPowerState=$cur/$maxp"
+        else SCREEN_BASIS="CurrentPowerState=$cur"; fi
+        return 0
+    fi
+    SCREEN_BASIS="未识别电源字段"
+    return 0
+}
+
+launch_wechat() {
+    UIBIN=$(command -v uiopen 2>/dev/null || true)
+    for bin in "$UIBIN" /usr/bin/uiopen /rootfs/usr/bin/uiopen /var/jb/usr/bin/uiopen; do
+        [ -n "$bin" ] && [ -x "$bin" ] || continue
+        "$bin" -b "$BUNDLE" >/dev/null 2>&1 && return 0
+        "$bin" "$BUNDLE" >/dev/null 2>&1 && return 0
+    done
+    OPENBIN=$(command -v open 2>/dev/null || true)
+    for bin in "$OPENBIN" /usr/bin/open /rootfs/usr/bin/open /var/jb/usr/bin/open; do
+        [ -n "$bin" ] && [ -x "$bin" ] || continue
+        "$bin" "$BUNDLE" >/dev/null 2>&1 && return 0
+    done
+    for bin in "$SELF_DIR/hbwxrobot-open" \
+               /var/containers/Bundle/Application/.jbroot-*/usr/bin/hbwxrobot-open \
+               /var/jb/usr/bin/hbwxrobot-open /usr/bin/hbwxrobot-open /rootfs/usr/bin/hbwxrobot-open; do
+        [ -x "$bin" ] || continue
+        "$bin" "$BUNDLE" >/dev/null 2>&1 && return 0
+    done
+    echo "$LOG_TAG: uiopen/open/内置 launcher 均无法拉起 $BUNDLE"
+    return 1
+}
+
+pid_by_label() {
+    # launchctl list: PID Status Label；精确匹配 label 或其 group 前缀。
+    launchctl list 2>/dev/null | awk -v b="$1" \
+        '$1 ~ /^[0-9]+$/ && ($3==b || index($3,b".")==1) {print $1; exit}'
+}
+
+# 1.8.5：先看心跳。新鲜就直接结束，不再跑 iOS17 上可能耗时数十秒的
+# launchctl/pgrep；PID 只在心跳超时、真正需要处置时才探测。
+HB_MT=$(read_hb_mt)
+age=$(( $(date +%s) - HB_MT ))
+
+if [ "$age" -le 120 ]; then
+    PID=""
+    PID_SRC="skip"
+    status_write ok "心跳正常（${POLL_BASIS}）" "$age"
+    exit 0
+fi
+
+# 1.8.8：锁屏/灭屏期间不 kill、不 SIGCONT、不拉起；解锁亮屏后下一轮自动恢复。
+detect_screen
+if [ "$SCREEN_STATE" = "off" ]; then
+    echo "$LOG_TAG: 心跳 ${age}s 未更新，但屏幕熄灭/锁屏（$SCREEN_BASIS），本轮不处置"
+    status_write warn "锁屏/灭屏中，暂不自动拉起；解锁亮屏后下一轮自动恢复（心跳中断约 ${age}s，依据 ${SCREEN_BASIS}）" "$age"
+    exit 0
+fi
+
+PID=$(pid_by_label "$BUNDLE")
+PID_SRC="label"
+case "$PID" in ''|*[!0-9]*) PID="" ;; esac
+if [ -z "$PID" ] && [ "$MULTI" != 1 ]; then
+    PID=$(pgrep -x WeChat 2>/dev/null | head -1)
+    [ -n "$PID" ] && PID_SRC="pgrep"
+fi
+if [ -z "$PID" ] && [ "$MULTI" != 1 ]; then
+    PID=$(pgrep -f 'WeChat.app/WeChat' 2>/dev/null | head -1)
+    [ -n "$PID" ] && PID_SRC="pgrepf"
+fi
+case "$PID" in ''|*[!0-9]*) PID="" ;; esac
+
+# 1.8.9（涛定的极简口径）：心跳旧 ≠ 微信死了。
+# - 亮屏且取不到进程 PID：微信是真的被系统杀掉/闪退了，才拉到前台。
+# - 还能取到 PID：进程仍在，只是后台冻结/网络等待让心跳暂时不更新；
+#   不 SIGCONT、不 kill -9、不强行拉前台，避免涛用别的 App 时被反复抢屏，
+#   也避免强杀后已领取消息没 ack、重启又重复拉取。只写本地记录，等它自行恢复
+#   或涛切回微信时由插件前台恢复逻辑补拉。
+if [ -z "$PID" ]; then
+    echo "$LOG_TAG: 亮屏且微信进程不存在（心跳 ${age}s），判定已被关闭，拉起 $BUNDLE"
+    if launch_wechat; then
+        record_action relaunch ok killed_relaunch_ok "$age" 0
+        status_write restarted "微信被系统关闭，亮屏已自动拉起" "$age"
+    else
+        record_action relaunch fail launcher_failed "$age" 0
+        status_write error "微信进程不存在且拉起失败 $BUNDLE" "$age"
+    fi
+    flush_reports_async
+    exit 0
+fi
+
+echo "$LOG_TAG: 心跳 ${age}s 未更新，但微信进程仍在(pid=$PID src=$PID_SRC)，不杀不抢前台，仅记录"
+record_action alive_skip ok process_alive_skip "$age" "$PID"
+status_write warn "微信在运行，心跳暂停约 ${age}s（多为后台/网络等待）；不自动重启，切回微信即恢复" "$age"
+exit 0

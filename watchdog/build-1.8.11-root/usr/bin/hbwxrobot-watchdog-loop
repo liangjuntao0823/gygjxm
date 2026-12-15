@@ -1,0 +1,136 @@
+#!/bin/sh
+# HBWxRobot 看门狗常驻循环 1.8.8（RootHide / 隐根）
+# launchd 直接前台跑本脚本（while 常驻，不 double-fork）：
+#   - 每 10 秒写一次心跳（设置页靠心跳文件 mtime / PID 判活）；
+#   - 每 60 秒把主检测丢到【后台】跑，检测再慢也不阻塞心跳（1.8.2 的缺陷）。
+# 所有产物同时写 /rootfs（=真实系统 /var/mobile）与 jbroot 私有 /var/mobile，
+# 避免隐根双命名空间导致“进程在跑、页面却读不到日志/状态”。
+# chown 一律用数字 501:501（mobile），避免按名查用户卡顿。
+
+BUILD="1.8.8"
+TAG="HBWxRobotLoop"
+HB_NAME="com.hb.wxrobot.watchdogd.heartbeat"
+DLOG_NAME="com.hb.wxrobot.watchdogd.log"
+LOCK_NAME="com.hb.wxrobot.watchdog.run.lock"
+
+PATH=/usr/bin:/bin:/usr/sbin:/sbin:/rootfs/usr/bin:/rootfs/bin:/var/jb/usr/bin:/var/jb/bin
+export PATH
+
+# 返回所有“存在且可写”的 Preferences 目录（按 inode 去重）。
+# /rootfs/var/mobile 与 launchd 命名空间里的 /var/mobile 可能是同一目录，
+# 只按路径字符串去重会把同一行日志写两遍（1.8.3 截图里每行重复的原因）。
+pref_dirs() {
+    seen_path=""
+    seen_ino=""
+    for d in \
+        /rootfs/var/mobile/Library/Preferences \
+        /var/mobile/Library/Preferences \
+        /var/jb/var/mobile/Library/Preferences; do
+        mkdir -p "$d" 2>/dev/null || continue
+        [ -w "$d" ] || continue
+        case " $seen_path " in
+            *" $d "*) continue ;;
+        esac
+        ik=$(stat -c '%d:%i' "$d" 2>/dev/null || stat -f '%d:%i' "$d" 2>/dev/null)
+        if [ -n "$ik" ]; then
+            case " $seen_ino " in
+                *"|$ik|"*) continue ;;
+            esac
+            seen_ino="$seen_ino|$ik|"
+        fi
+        seen_path="$seen_path $d"
+        echo "$d"
+    done
+}
+
+dlog() {
+    line="$(date '+%Y-%m-%d %H:%M:%S') [$TAG pid=$$] $*"
+    for d in $(pref_dirs); do
+        echo "$line" >> "$d/$DLOG_NAME" 2>/dev/null || continue
+        chown 501:501 "$d/$DLOG_NAME" 2>/dev/null || true
+        chmod 644 "$d/$DLOG_NAME" 2>/dev/null || true
+    done
+}
+
+write_heartbeat() {
+    epoch=$(date +%s)
+    for d in $(pref_dirs); do
+        tmp="$d/$HB_NAME.tmp.$$"
+        {
+            echo "pid=$$"
+            echo "build=$BUILD"
+            echo "epoch=$epoch"
+        } > "$tmp" 2>/dev/null || continue
+        mv "$tmp" "$d/$HB_NAME" 2>/dev/null || { rm -f "$tmp" 2>/dev/null; continue; }
+        chown 501:501 "$d/$HB_NAME" 2>/dev/null || true
+        chmod 644 "$d/$HB_NAME" 2>/dev/null || true
+    done
+}
+
+find_main_script() {
+    self_dir=$(CDPATH= cd -- "$(dirname -- "$0")" 2>/dev/null && pwd)
+    for p in \
+        "$self_dir/hbwxrobot-watchdog" \
+        /usr/bin/hbwxrobot-watchdog \
+        /var/jb/usr/bin/hbwxrobot-watchdog \
+        /rootfs/usr/bin/hbwxrobot-watchdog \
+        /var/containers/Bundle/Application/.jbroot-*/usr/bin/hbwxrobot-watchdog; do
+        [ -x "$p" ] && { echo "$p"; return 0; }
+    done
+    return 1
+}
+
+# 主检测在后台跑，用 mkdir 原子锁保证同一时间只跑一份；
+# 锁超过 300 秒视为残留（上一次被杀），自动清掉。
+RUNLOCK=""
+for d in $(pref_dirs); do
+    RUNLOCK="$d/$LOCK_NAME"
+    break
+done
+
+acquire_runlock() {
+    [ -n "$RUNLOCK" ] && mkdir "$RUNLOCK" 2>/dev/null && { date +%s > "$RUNLOCK/ts" 2>/dev/null; return 0; }
+    if [ -n "$RUNLOCK" ] && [ -d "$RUNLOCK" ]; then
+        ts=$(cat "$RUNLOCK/ts" 2>/dev/null)
+        case "$ts" in ''|*[!0-9]*) ts=0 ;; esac
+        now=$(date +%s)
+        if [ $((now - ts)) -gt 300 ]; then
+            rm -rf "$RUNLOCK" 2>/dev/null
+            mkdir "$RUNLOCK" 2>/dev/null && { date +%s > "$RUNLOCK/ts" 2>/dev/null; return 0; }
+        fi
+    fi
+    return 1
+}
+
+run_main() {
+    HB_WATCHDOG_CHILD=1 /bin/sh "$1"
+    rc=$?
+    rm -rf "$RUNLOCK" 2>/dev/null
+    dlog "watchdog exit rc=$rc"
+}
+
+trap '' HUP
+dlog "loop start build=$BUILD"
+
+last_main=0
+while true; do
+    write_heartbeat
+
+    now=$(date +%s)
+    if [ "$last_main" -eq 0 ] || [ $((now - last_main)) -ge 60 ]; then
+        MAIN=$(find_main_script)
+        if [ -n "$MAIN" ]; then
+            if acquire_runlock; then
+                dlog "run watchdog: $MAIN"
+                run_main "$MAIN" &
+            else
+                dlog "上一轮检测还在跑，跳过本轮"
+            fi
+        else
+            dlog "找不到可执行的 hbwxrobot-watchdog 主脚本"
+        fi
+        last_main=$(date +%s)
+    fi
+
+    sleep 10
+done
