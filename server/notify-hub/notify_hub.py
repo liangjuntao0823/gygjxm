@@ -449,13 +449,35 @@ class HubRuntime:
         cfg = self._admin_push(doc).get("robot") or {}
         raw = str(cfg.get("houseGroupId") or cfg.get("defaultGroupId") or "").strip()[:256]
         valid = bool(raw) and raw.endswith("@chatroom")
+        gid = raw if valid else ""
+        # 房源群最近一次发送失败：后台据此标红，涛不用自己想“怎么又不推”。
+        fail_at, fail_reason, fail_n = "", "", 0
+        q = getattr(self, "robot_queue", None)
+        qdoc = getattr(q, "doc", None)
+        if gid and isinstance(qdoc, dict):
+            try:
+                for it in qdoc.get("items") or []:
+                    if str(it.get("targetGroup") or "") != gid:
+                        continue
+                    if int(it.get("fail_count") or 0) <= 0:
+                        continue
+                    at = str(it.get("last_fail_at") or "")
+                    if at >= fail_at:
+                        fail_at = at
+                        fail_reason = str(it.get("last_error") or "")[:40]
+                        fail_n = int(it.get("fail_count") or 0)
+            except Exception:
+                fail_at, fail_reason, fail_n = "", "", 0
         return {
-            "groupId": raw if valid else "",
+            "groupId": gid,
             "rawGroupId": raw,
             "groupName": str(cfg.get("houseGroupName") or "").strip()[:80],
             "updatedAt": str(cfg.get("houseGroupUpdatedAt") or ""),
             "source": str(cfg.get("houseGroupSource") or ""),
             "valid": valid,
+            "lastFailAt": fail_at,
+            "lastFailReason": fail_reason,
+            "lastFailCount": fail_n,
         }
 
     def set_robot_house_group(self, group: str, name: str = "",
@@ -586,7 +608,7 @@ class HubRuntime:
             log.exception("微信机器人队列写入失败")
             return None
 
-    def fallback_unclaimed_robot_events(self, ttl: int = 180) -> dict[str, Any]:
+    def fallback_unclaimed_robot_events(self, ttl: int = 600) -> dict[str, Any]:
         """机器人队列超时未领取时撤销并走备选。
 
         已领取（claimed）的不切备选，等插件 ack；未领取超过 ttl 的，
@@ -678,8 +700,24 @@ class HubRuntime:
                     else:
                         stats["race"] += 1
                     continue
-            elif st in ("cancelled", "expired", "dead"):
-                ready_for_backup = True
+            elif st in ("cancelled", "expired"):
+                # 永久失败/TTL/耗尽取消：先 CAS 抢占到 fallback 再走备选，
+                # 避免与插件迟到 ack 竞争（ack 现在也不会覆盖终态）。
+                if q.cas_finish(rid, ("cancelled", "expired"), "fallback",
+                                reason="backup_dispatch"):
+                    ready_for_backup = True
+                else:
+                    latest = q.item(rid) or {}
+                    if latest.get("status") == "delivered":
+                        self._mark_robot_final(c, "delivered")
+                        stats["delivered"] += 1
+                    else:
+                        stats["race"] += 1
+                    continue
+            elif st == "dead":
+                # 死信不自动走备选，避免坏消息反复打扰备选通道。
+                stats["skipped"] += 1
+                continue
             else:
                 stats["skipped"] += 1
                 continue
@@ -738,9 +776,9 @@ class HubRuntime:
         cfg = self._admin_push().get("robot") or {}
         enabled = cfg.get("enabled", True) is not False
         try:
-            threshold = max(30, min(int(cfg.get("offlineAfterSec") or 180), 3600))
+            threshold = max(480, min(int(cfg.get("offlineAfterSec") or 900), 3600))
         except Exception:
-            threshold = 180
+            threshold = 900
         age = int(st.get("pullAgeSec", -1)) if isinstance(st, dict) else -1
         online = bool(enabled and age >= 0 and age <= threshold)
         if isinstance(st, dict):
@@ -792,6 +830,9 @@ class HubRuntime:
                 "houseGroupUpdatedAt": house["updatedAt"],
                 "houseGroupSource": house["source"],
                 "houseGroupValid": house["valid"],
+                "houseGroupLastFailAt": house.get("lastFailAt", ""),
+                "houseGroupLastFailReason": house.get("lastFailReason", ""),
+                "houseGroupLastFailCount": house.get("lastFailCount", 0),
                 "defaultGroupId": str(cfg.get("defaultGroupId") or ""),
                 "users": robot_users,
                 "bindings": binding_rows,
@@ -880,7 +921,8 @@ class HubRuntime:
         qdoc = getattr(q, "doc", {}) if q is not None else {}
         raw = str(cfg.get("robotWxId") or cfg.get("robotAccount") or
                   (qdoc.get("lastSelfUsr") if isinstance(qdoc, dict) else "") or "").strip()
-        name = str(cfg.get("robotName") or "").strip()
+        name = (str(cfg.get("robotName") or "").strip() or
+                (str(qdoc.get("lastWxName") or "") if isinstance(qdoc, dict) else ""))
         return {"wxid": raw[:80], "wxidMasked": self._robot_mask_wxid(raw),
                 "name": name[:80]}
 
@@ -900,9 +942,9 @@ class HubRuntime:
         cfg = self._admin_push(doc).get("robot") or {}
         enabled = cfg.get("enabled", True) is not False
         try:
-            threshold = max(30, min(int(cfg.get("offlineAfterSec") or 180), 3600))
+            threshold = max(480, min(int(cfg.get("offlineAfterSec") or 900), 3600))
         except Exception:
-            threshold = 180
+            threshold = 900
         q = getattr(self, "robot_queue", None)
         st = q.stats() if q is not None else {"ok": False, "error": "robot_unavailable"}
         age = int(st.get("pullAgeSec", -1)) if isinstance(st, dict) else -1
@@ -1927,9 +1969,9 @@ class HubRuntime:
         except Exception as exc:
             return False, str(exc)[:120]
         try:
-            threshold = max(30, min(int(cfg.get("offlineAfterSec") or 180), 3600))
+            threshold = max(480, min(int(cfg.get("offlineAfterSec") or 900), 3600))
         except Exception:
-            threshold = 180
+            threshold = 900
         if not bool(st.get("tokenConfigured")):
             return False, "robot_token_not_configured"
         age = int(st.get("pullAgeSec", -1))

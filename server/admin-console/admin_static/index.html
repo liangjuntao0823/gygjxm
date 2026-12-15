@@ -3858,6 +3858,17 @@ async function loadRobot(){
         +`群号尾 ${tail}`
         +(d.houseGroupUpdatedAt?` · 更新于 ${d.houseGroupUpdatedAt}`:'')
         +(d.houseGroupSource==='plugin'?'（插件抓取）':d.houseGroupSource==='admin'?'（后台修改）':'');
+      // 群 ID 合法但最近发不出去：同样标红，并给出失败原因与时间。
+      const failAt=d.houseGroupLastFailAt||'';
+      const failTs=failAt?Date.parse(failAt.replace(' ','T')):NaN;
+      const recentFail=!isNaN(failTs)&&(Date.now()-failTs)<86400000;
+      if(recentFail){
+        $('robot-house-group').classList.add('invalid');
+        const why=d.houseGroupLastFailReason?`（${esc(d.houseGroupLastFailReason)}）`:'';
+        houseMeta.innerHTML=`<span style="color:var(--red)">群 ID 没问题是群名对不上：最近一次发送失败`
+          +`${d.houseGroupLastFailCount?`，连败 ${esc(String(d.houseGroupLastFailCount))} 次`:''}${why}`
+          +` · ${esc(failAt)}。先确认机器人还在群里、群没解散或被踢，再点「测试房源群」。</span>`;
+      }
     }else{
       houseMeta.textContent='所有房源动态都发到这个群；插件抓群后自动同步，也可在这里手工填。';
     }

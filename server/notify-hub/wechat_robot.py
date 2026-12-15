@@ -38,7 +38,7 @@ CONFIRM_WINDOW_SEC = 600
 CONFIRM_TOKEN_MAX_FAILS = 10
 CONFIRM_IP_MAX_FAILS = 40
 
-TERMINAL_STATUSES = ("delivered", "cancelled", "expired", "dead", "fallback")
+TERMINAL_STATUSES = ("delivered", "cancelled", "expired", "dead", "fallback", "failed")
 log = logging.getLogger(__name__)
 
 
@@ -96,7 +96,20 @@ class RobotQueue:
         # 电表充值捕获：由 meter_api 在启动时注入总库处理函数。
         self.recharge_reporter: Any = None
         self.recharge_heartbeat: Any = None
+        # 房源播报群解析器：下发测试消息时用服务端配置的房源群补上明确目标，
+        # 避免“空目标群”消息在插件端把整轮队列堵死。
+        self.group_provider: Any = None
         self.doc = self._load()
+
+    def default_group(self) -> str:
+        """取服务端配置的房源播报群；没有则返回空串。"""
+        try:
+            group = self.group_provider() if callable(self.group_provider) else ""
+        except Exception:
+            group = ""
+        group = str(group or "").strip()
+        return group if group.endswith("@chatroom") else ""
+
 
     def _load(self) -> dict[str, Any]:
         try:
@@ -183,6 +196,12 @@ class RobotQueue:
             return None
         if target_type == "user" and target.endswith("@chatroom"):
             return None
+        # 端到端测试必须带明确群目标。空目标的消息会让插件中断整轮发送，
+        # 把后面所有房源/指令消息一起堵住，所以这里直接补配置群或拒绝入队。
+        if target_type == "group" and not target and str(event_type) == "test":
+            target = self.default_group()
+            if not target:
+                return None
         if not title and not body:
             return None
         key = str(idem_key or "").strip()[:120]
@@ -266,6 +285,27 @@ class RobotQueue:
         kept.sort(key=lambda x: int(x.get("id") or 0))
         self.doc["items"] = kept
 
+    def note_presence(self, self_usr: str = "", wx_name: str = "") -> None:
+        """插件每轮拉队列顺带报自身微信号/昵称，后台据此显示“机器人是谁”。"""
+        usr = str(self_usr or "").strip()[:80]
+        name = str(wx_name or "").strip()[:60]
+        if not usr and not name:
+            return
+        try:
+            with self.lock:
+                changed = False
+                if usr and self.doc.get("lastSelfUsr") != usr:
+                    self.doc["lastSelfUsr"] = usr
+                    changed = True
+                if name and self.doc.get("lastWxName") != name:
+                    self.doc["lastWxName"] = name
+                    changed = True
+                if changed:
+                    self.doc["lastPresenceAt"] = _iso()
+                    self._save()
+        except Exception:
+            log.exception("记录插件自身信息失败")
+
     def pull(self, since: int = 0, limit: int = 20, client_ip: str = "") -> list[dict[str, Any]]:
         limit = max(0, min(int(limit or 20), 50))
         with self.lock:
@@ -283,6 +323,20 @@ class RobotQueue:
                     continue
                 if it.get("status") in TERMINAL_STATUSES:
                     continue
+                # 群消息缺目标群：能补就补服务端配置的房源群；补不上直接终结，
+                # 不能让它被反复领取后在插件端堵死整轮发送。
+                if str(it.get("targetType") or "") == "group" \
+                        and not str(it.get("targetGroup") or "").strip():
+                    group = "" if str(it.get("type") or "") in ("test", "admin_robot_test") \
+                        else self.default_group()
+                    if group:
+                        it["targetGroup"] = group
+                        it["target"] = group
+                    else:
+                        it["status"] = "cancelled"
+                        it["finished_at"] = _iso(now)
+                        it["finish_reason"] = "no_target_group"
+                        continue
                 # 标记“已领取”：服务端据此区分“插件没来拉”和“插件已拉但还没 ack”。
                 # claimed 但未 ack 的消息在插件下一轮仍会返回（插件发送失败、游标未推进时可重试），
                 # 因此这里只刷新最近领取时间；first_claimed_at 记录第一次领取，用于耗尽裁决。
@@ -381,13 +435,65 @@ class RobotQueue:
         n = 0
         with self.lock:
             for it in self.doc["items"]:
-                if int(it.get("id") or 0) in want and it.get("status") != "delivered":
+                # 只有仍在途（待拉取/已领取）的消息才能被迟到 ack 转成送达；
+                # 已被超时裁决/备选抢占的终态（cancelled/fallback/expired 等）
+                # 不允许 ack 覆盖，否则会和企微备选补发形成状态与渠道双发混乱。
+                if int(it.get("id") or 0) in want and \
+                        it.get("status") in ("pending", "claimed"):
                     it["status"] = "delivered"
                     it["delivered_at"] = _now()
                     n += 1
             if n:
                 self._save()
         return n
+
+    def fail(self, results: list[dict[str, Any]]) -> dict[str, int]:
+        """插件回传发送失败明细：记录原因与次数。
+
+        只有“目标为空/目标非法”这类永久错误才立即终结并交备选；锁屏挂起、
+        发送超时、微信短暂无响应等暂时失败不按固定次数砍单，保持在途，由领取
+        租约（CLAIM_DEADLINE_SEC / MAX_CLAIM_COUNT）到期后统一 CAS 裁决，避免
+        手机恢复发送与服务器企微备选补发形成双发。
+        """
+        out = {"failed": 0, "finished": 0, "retried": 0}
+        if not isinstance(results, list):
+            return out
+        with self.lock:
+            for rec in results:
+                if not isinstance(rec, dict):
+                    continue
+                try:
+                    ident = int(rec.get("id") or 0)
+                except (TypeError, ValueError):
+                    continue
+                if not ident:
+                    continue
+                reason = str(rec.get("reason") or "send_failed")[:80]
+                permanent = reason.startswith("no_target") or \
+                    reason.startswith("invalid_target")
+                for it in self.doc["items"]:
+                    if int(it.get("id") or 0) != ident:
+                        continue
+                    if it.get("status") in TERMINAL_STATUSES:
+                        break
+                    fails = int(it.get("fail_count") or 0) + 1
+                    it["fail_count"] = fails
+                    it["last_error"] = reason
+                    it["last_fail_at"] = _iso()
+                    out["failed"] += 1
+                    if permanent:
+                        it["status"] = "cancelled"
+                        it["finished_at"] = _iso()
+                        it["finish_reason"] = reason[:60] or "invalid_target"
+                        out["finished"] += 1
+                    else:
+                        # 暂时失败：维持已领取在途状态，等待插件下轮重试或租约裁决。
+                        it["status"] = "claimed"
+                        out["retried"] += 1
+                    break
+            if out["failed"]:
+                self._save()
+        return out
 
     def code_ok(self, code: str) -> bool:
         code = str(code or "").strip()
@@ -896,6 +1002,35 @@ def route_request(handler: Any, method: str, path: str, queue: RobotQueue) -> bo
     if not queue.authorized(got):
         return send(401, {"ok": False, "error": "invalid_robot_token"})
 
+    # 云端下发配置（插件/看门狗拉取）：只含非敏感开关与节奏参数。
+    if sub == "config" and method == "GET":
+        cs = getattr(queue, "config_store", None)
+        if cs is not None:
+            try:
+                return send(200, cs.device_config())
+            except Exception:
+                log.exception("读取机器人云端配置失败，回落内置默认")
+        try:
+            from robot_telemetry import DEFAULT_DEVICE_CONFIG
+            return send(200, {"ok": True, "configVersion": 1, **DEFAULT_DEVICE_CONFIG})
+        except Exception:
+            return send(200, {"ok": True, "configVersion": 1})
+
+    # 插件/看门狗批量日志上报：只落盘排查，不触发任何推送。
+    if sub == "logs" and method == "POST":
+        ls = getattr(queue, "log_store", None)
+        if ls is None:
+            return send(503, {"ok": False, "error": "log_store_unavailable"})
+        body = handler._read_json()
+        if not isinstance(body, dict):
+            return send(400, {"ok": False, "error": "bad_json"})
+        try:
+            res = ls.ingest(body)
+        except Exception:
+            log.exception("机器人日志入库失败")
+            return send(500, {"ok": False, "error": "log_ingest_failed"})
+        return send(200 if res.get("ok") else 400, res)
+
     # 管理员私聊指令：插件把好友发来的文本原样转给服务端，服务端判定角色后回文案。
     if sub == "command" and method == "POST":
         if queue.command_handler is None:
@@ -1113,9 +1248,14 @@ def route_request(handler: Any, method: str, path: str, queue: RobotQueue) -> bo
         except Exception:
             limit = 20
         ip = str(getattr(handler, "client_address", ("",))[0] or "")
+        # 插件顺带上报自身微信号与昵称（0.5.13+），只用于后台展示，不参与推送。
+        self_usr = (q.get("self") or [""])[0]
+        wx_name = (q.get("wxName") or [""])[0]
+        if self_usr or wx_name:
+            queue.note_presence(self_usr, wx_name)
         return send(200, {"ok": True, "items": queue.pull(since, limit, ip), "now": _iso()})
 
-    if sub == "ack" and method == "POST":
+    if sub in ("ack", "fail") and method == "POST":
         body = handler._read_json()
         if not isinstance(body, dict):
             return send(400, {"ok": False, "error": "bad_json"})
@@ -1123,15 +1263,29 @@ def route_request(handler: Any, method: str, path: str, queue: RobotQueue) -> bo
         if not isinstance(ids, list):
             ids = []
         n = queue.ack(ids)
-        return send(200, {"ok": True, "acked": n})
+        fails = body.get("fails")
+        if not isinstance(fails, list):
+            fails = body.get("results")
+        f = queue.fail(fails if isinstance(fails, list) else [])
+        return send(200, {"ok": True, "acked": n,
+                          "failed": f.get("failed", 0),
+                          "finished": f.get("finished", 0)})
 
     # 手动投一条测试事件到队列；插件拉到后会转发到群，用于端到端验收。
     if sub == "test" and method == "POST":
         stamp = _iso()
+        group = queue.default_group()
+        if not group:
+            # 没有明确群目标就不要入队：这条消息会让插件中断整轮发送，
+            # 把后面的房源/指令消息一起堵死，后台看起来就是“在线但不推送”。
+            return send(409, {"ok": False, "error": "robot_house_group_not_configured",
+                              "message": "还没有设置房源播报群，先在插件里抓群或后台配置群 ID"})
         eid = queue.enqueue("robot", "test", "机器人通道测试",
                             f"这是一条来自公寓管家服务器的测试消息。\n时间：{stamp}",
                             data={"source": "robot-test", "at": stamp},
-                            idem_key=f"robot-test-{time.time():.3f}")
-        return send(200, {"ok": True, "id": eid, "queued": eid is not None})
+                            idem_key=f"robot-test-{time.time():.3f}",
+                            target_group=group)
+        return send(200, {"ok": True, "id": eid, "queued": eid is not None,
+                          "targetGroup": group})
 
     return send(404, {"ok": False, "error": "not_found"})
