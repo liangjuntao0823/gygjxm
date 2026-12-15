@@ -400,6 +400,10 @@ tbody td .subtitle{font-size:9.5px;color:var(--faint);margin-top:2px}
 .modal .box.wide.fill{display:flex;flex-direction:column;overflow:hidden}
 .modal .box.wide.fill>*{flex:0 0 auto}
 .modal .box.wide.fill>.table-wrap{flex:1 1 auto;min-height:0;max-height:none}
+/* 空房报告：按内容自适应高度，表格最多半屏滚动，不留大片空白 */
+.modal .box.wide.eh-fit{height:auto;max-height:88vh;display:flex;flex-direction:column;overflow:hidden}
+.modal .box.wide.eh-fit>*{flex:0 0 auto}
+.modal .box.wide.eh-fit>.table-wrap{flex:0 1 auto;max-height:52vh;min-height:0}
 /* 空房检测：报告基础信息、筛选条、详细进度 */
 .eh-info-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px 14px;margin:12px 0 4px}
 .eh-info{display:flex;flex-direction:column;gap:2px;background:#F8FAFC;border:1px solid #EEF2F7;border-radius:9px;padding:7px 10px;min-width:0}
@@ -2023,7 +2027,7 @@ function openModal(html,onOk,wide,drawer,fill){
 }
 function closeModal(){
   const box=$('modal-box');
-  box.classList.remove('wide');box.classList.remove('drawer');box.classList.remove('fill');$('modal').classList.remove('on');
+  box.classList.remove('wide');box.classList.remove('drawer');box.classList.remove('fill');box.classList.remove('eh-fit');$('modal').classList.remove('on');
 }
 $('modal').addEventListener('click',e=>{if(e.target&&e.target.id==='modal')closeModal()});
 document.addEventListener('keydown',e=>{if(e.key==='Escape'){closeModal();closeCommand();closeSendDrawer();closeConfirm(false)}});
@@ -3506,7 +3510,11 @@ function ehReportInfo(rep){
     if(stg[k]!==undefined&&stg[k]!==null&&stg[k]!=='')return stg[k];
     return '-';
   };
-  const scope=(rep.scope&&rep.scope.text)||(rep.mode==='all'?'全库所有电表':'-');
+  const total=(rep.summary&&(rep.summary.total||rep.summary.Total))||0;
+  const scope=(rep.scope&&rep.scope.text)
+    ||(rep.mode==='all'
+      ? `全库所有电表${total?'（共 '+total+' 块）':''}`
+      : `指定区域${total?'（本次检测 '+total+' 块）':''}`);
   const gap=rep.mode==='area'?pv('meterGapMinutes'):pv('fullGapMinutes');
   const dur=rep.durationText||ehFmtDuration(
     (rep.startedAt&&rep.endedAt)?(rep.endedAt-rep.startedAt):0);
@@ -3596,6 +3604,7 @@ async function ehViewReport(id){
       <div class="eh-shown muted" id="eh-report-shown"></div>
       <div class="table-wrap"><table><thead><tr><th>户号 / 房号</th><th>结果</th><th>判定理由</th><th>成功读数</th></tr></thead>
         <tbody id="eh-report-rows"></tbody></table></div>`,null,true,false,true);
+    const mb=$('modal-box'); if(mb) mb.classList.add('eh-fit');
     ehRenderReportRows();
   }catch(e){toast('报告读取失败：'+e.message,true)}
 }
