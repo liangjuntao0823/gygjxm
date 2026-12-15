@@ -42,7 +42,9 @@ static NSString *const kRechargePending = @"rechargePending";
 static NSString *const kLastRecharge = @"lastRecharge";
 // 已发送成功但 ack 上报失败的消息 id，落盘后下次联网补报，避免服务端误判未送达。
 static NSString *const kPendingAcks = @"pendingAcks";
-static NSString *const kVersion    = @"0.5.13";
+static NSString *const kVersion    = @"0.5.14";
+// 0.5.14：功能开关（云端 features.*）读取；未下发时一律按开启，保证旧后台行为不变。
+static BOOL HBFeatureOn(NSString *name);
 // 同一条消息连续发送失败多少次后，本地游标先跳过，避免永久堵住后面的消息；
 // 不 ack，服务端超时后会转企微备选通道。
 static const NSInteger kMaxSendFailsBeforeSkip = 20;
@@ -271,6 +273,35 @@ static NSString *HBCloudStamp(void) {
     return @"";
 }
 
+// 0.5.14：临时详细日志——只有后台把本机 deviceId 列进 debug.devices、
+// 且当前时间未过 debug.until 时才额外上报 debug 明细。
+- (BOOL)debugForDevice {
+    @try {
+        id devs = [self cfgPath:@"debug.devices"];
+        if (![devs isKindOfClass:[NSArray class]] || ![(NSArray *)devs count]) return NO;
+        NSString *until = [self cfgPath:@"debug.until"];
+        if ([until isKindOfClass:[NSString class]] && until.length) {
+            NSDateFormatter *f = [[NSDateFormatter alloc] init];
+            f.dateFormat = @"yyyy-MM-dd HH:mm:ss";
+            NSDate *d = [f dateFromString:until];
+            if (d && [[NSDate date] compare:d] != NSOrderedAscending) return NO;
+        }
+        return [(NSArray *)devs containsObject:[self deviceID]];
+    } @catch (__unused NSException *e) { return NO; }
+}
+
+- (void)logDebug:(NSString *)msg {
+    if (!self.started || self.disabled || !msg.length) return;
+    @try {
+        if (![self boolPath:@"log.upload" def:YES]) return;
+        NSDictionary *e = @{@"ts": HBCloudStamp(), @"level": @"debug",
+                            @"event": @"plugin_debug", @"msg": msg};
+        [self.lock lock];
+        if (self.events.count < 300) [self.events addObject:e];
+        [self.lock unlock];
+    } @catch (__unused NSException *e) { }
+}
+
 - (void)fetchConfig {
     if (!self.started || self.disabled) return;
     NSString *base = [self apiBase];
@@ -355,6 +386,14 @@ static NSString *HBCloudStamp(void) {
 }
 
 @end
+
+static BOOL HBFeatureOn(NSString *name) {
+    @try {
+        id v = [[HBCloud shared] cfgPath:[@"features." stringByAppendingString:name]];
+        if (v) return [v boolValue];
+    } @catch (__unused NSException *e) { }
+    return YES;
+}
 
 static __attribute__((unused)) void HBCloudIngest(NSString *line) {
     @try {
@@ -1234,10 +1273,22 @@ static void HBBindHTTP(NSString *method, NSString *path, NSDictionary *body,
 - (void)poll {
     // polling=YES 表示请求在飞；consuming=YES 表示上一批还在逐条发送。
     // 两者任一为真都不再拉取，否则同一批会因游标未推进而被重复消费（双发根因）。
-    if (self.polling || self.consuming) return;
+    // 0.5.14：serialSend 关掉时退回旧行为（不再拦“上一批未发完”），默认仍开。
+    if (self.polling || (self.consuming && HBFeatureOn(@"serialSend"))) return;
     if (![self enabled]) return;
     if (self.retryNotBefore > 0 &&
         [[NSDate date] timeIntervalSince1970] < self.retryNotBefore) return;
+
+    // 0.5.14：轮询间隔由云端 pollIntervalSec 下发（2–60 秒），后台改完下一轮生效。
+    // 定时器仍是 3 秒心跳，这里只做节流，不重建 NSTimer，避免引入新的生命周期问题。
+    {
+        NSInteger psec = 3;
+        @try { psec = [[HBCloud shared] intPath:@"pollIntervalSec" def:3]; } @catch (__unused NSException *e) {}
+        psec = MAX(2, MIN(60, psec));
+        id lastPoll = [HBDef() objectForKey:kLastPoll];
+        if ([lastPoll isKindOfClass:[NSDate class]] &&
+            -[(NSDate *)lastPoll timeIntervalSinceNow] < (NSTimeInterval)psec - 0.05) return;
+    }
 
     NSString *base = HBStr(kBaseURL);
     NSString *token = HBStr(kToken);
@@ -1260,7 +1311,7 @@ static void HBBindHTTP(NSString *method, NSString *path, NSDictionary *body,
     NSString *urlStr = [base stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
     if ([urlStr hasSuffix:@"/"]) urlStr = [urlStr substringToIndex:urlStr.length - 1];
     NSString *selfUsr = HBSelfUsrCached() ?: @"";
-    NSString *selfNick = HBSelfNickCached() ?: @"";
+    NSString *selfNick = HBFeatureOn(@"nickReport") ? (HBSelfNickCached() ?: @"") : @"";
     urlStr = [NSString stringWithFormat:@"%@/api/robot/pull?since=%ld&limit=20&self=%@&wxName=%@",
               urlStr, (long)self.lastId,
               [selfUsr stringByAddingPercentEncodingWithAllowedCharacters:
@@ -1294,6 +1345,9 @@ static void HBBindHTTP(NSString *method, NSString *path, NSDictionary *body,
         }
         NSArray *items = obj[@"items"];
         if (![items isKindOfClass:[NSArray class]] || items.count == 0) {
+            if ([[HBCloud shared] debugForDevice])
+                [[HBCloud shared] logDebug:[NSString stringWithFormat:
+                    @"拉取成功，本轮无新消息（since=%ld）", (long)self2.lastId]];
             self2.lastError = @"";
             HBSetStr(kLastError, @"");
             // 没有新消息时也顺手补报之前失败的 ack。
@@ -2310,6 +2364,11 @@ static UILabel *HBLabel(NSString *text, UIFont *font, UIColor *color) {
         return;
     }
     NSString *tail = HBGroupTail(g);
+    if (!HBFeatureOn(@"groupCard")) {
+        self.houseSummaryLabel.text = @"云端已关闭群设置卡片，请手填群 ID";
+        self.houseSummaryLabel.textColor = [UIColor secondaryLabelColor];
+        return;
+    }
     if (self.houseGroupName.length) {
         self.houseSummaryLabel.text = [NSString stringWithFormat:@"%@\n群号尾 %@",
                                        self.houseGroupName, tail];
