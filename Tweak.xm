@@ -1,4 +1,5 @@
-// 微信推送机器人（HBWxRobot）v0.3.8
+// 微信推送机器人（HBWxRobot）v0.5.10
+// 0.5.10：新增云端配置拉取与日志静默上报（纯旁路，不改收发/游标）。
 // 服务器 → 插件长轮询 → 指定微信群
 // 仅用于本人小范围内部通知；不要用于群发、营销或骚扰。
 //
@@ -17,6 +18,7 @@
 #import <AVFoundation/AVFoundation.h>
 #import <objc/runtime.h>
 #import <objc/message.h>
+#include <sys/sysctl.h>
 
 #pragma clang diagnostic ignored "-Wdeprecated-declarations"
 
@@ -38,7 +40,12 @@ static NSString *const kWatchdog   = @"watchdog";
 static NSString *const kServerInfo = @"serverInfo";
 static NSString *const kRechargePending = @"rechargePending";
 static NSString *const kLastRecharge = @"lastRecharge";
-static NSString *const kVersion    = @"0.5.2";
+// 已发送成功但 ack 上报失败的消息 id，落盘后下次联网补报，避免服务端误判未送达。
+static NSString *const kPendingAcks = @"pendingAcks";
+static NSString *const kVersion    = @"0.5.10c-safe";
+// 同一条消息连续发送失败多少次后，本地游标先跳过，避免永久堵住后面的消息；
+// 不 ack，服务端超时后会转企微备选通道。
+static const NSInteger kMaxSendFailsBeforeSkip = 20;
 static NSString *const kDefaultBase = @"http://114.132.200.210:8082";
 
 // 充值捕获函数定义在文件后部，核心类和钩子需要先看到声明。
@@ -80,6 +87,308 @@ static NSString *HBLogPath(void) {
     return path;
 }
 
+// 云模块总开关：0=完全不启动（不建会话、不起定时器、不取配置），等价 0.5.9 行为。
+// 闪退未拿到真机崩溃栈之前，先按 0 发包，保证收发不受影响。
+#define HB_CLOUD_ON 0
+
+// 只读已有的 base/token；配置拉取、日志批量上报全部异步且失败静默。
+// 不改动 pull/ack/fail/游标，任何异常都不得影响消息收发；缓冲有上限，超限丢最旧。
+
+#if HB_CLOUD_ON
+static NSString *const kHBDeviceID = @"deviceID";
+static NSString *const kHBCloudCfg = @"cloudConfigV1";
+static dispatch_source_t HBCloudTimer = nil;
+
+static NSString *HBCloudNow(void) {
+    static NSDateFormatter *f = nil;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        f = [[NSDateFormatter alloc] init];
+        f.dateFormat = @"yyyy-MM-dd HH:mm:ss";
+        f.locale = [NSLocale localeWithLocaleIdentifier:@"en_US_POSIX"];
+    });
+    return [f stringFromDate:[NSDate date]];
+}
+
+@interface HBCloud : NSObject
+@property (nonatomic, strong) NSMutableArray<NSDictionary *> *events;
+@property (nonatomic, strong) NSLock *lock;
+@property (nonatomic, strong) NSURLSession *session;
+@property (strong) NSDictionary *cfgCache;
+@property (nonatomic, assign) BOOL started;
+@property (nonatomic, assign) BOOL inFlight;
+@property (nonatomic, assign) BOOL disabled;
+@property (nonatomic, assign) NSInteger failures;
+@property (nonatomic, assign) NSTimeInterval lastConfigAt;
++ (instancetype)shared;
+- (void)startOnce;
+- (void)ingestLine:(NSString *)line;
+- (void)tick;
+- (void)fetchConfig;
+- (void)flushLogs;
+@end
+
+@implementation HBCloud
+
++ (instancetype)shared {
+    static HBCloud *obj = nil;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ obj = [[HBCloud alloc] init]; });
+    return obj;
+}
+
+- (instancetype)init {
+    if ((self = [super init])) {
+        _events = [NSMutableArray array];
+        _lock = [[NSLock alloc] init];
+        NSDictionary *cached = [HBDef() dictionaryForKey:kHBCloudCfg];
+        _cfgCache = [cached isKindOfClass:[NSDictionary class]] ? cached : @{};
+        _lastConfigAt = 0;
+    }
+    return self;
+}
+
+// 会话懒创建：本模块全部跑在后台队列，创建失败只影响日志上报，不影响收发。
+- (NSURLSession *)session {
+    @synchronized (self) {
+        if (!_session) {
+            @try {
+                NSURLSessionConfiguration *sc = [NSURLSessionConfiguration ephemeralSessionConfiguration];
+                sc.timeoutIntervalForRequest = 12;
+                sc.HTTPMaximumConnectionsPerHost = 1;
+                sc.HTTPShouldSetCookies = NO;
+                _session = [NSURLSession sessionWithConfiguration:sc];
+            } @catch (__unused NSException *e) {
+                _session = nil;
+            }
+        }
+        return _session;
+    }
+}
+
+// 设备标识与机型全部避开 UIKit：UIDevice/identifierForVendor 只能在主线程调用，
+// 后台调用属于官方明确不安全的用法（0.5.10 闪退根因）。这里改用线程安全的 sysctl 与进程信息。
+- (NSString *)deviceID {
+    NSString *d = HBStr(kHBDeviceID);
+    if (d.length) return d;
+    @try {
+        NSString *v = [[NSUUID UUID] UUIDString];
+        NSString *hex = [[v stringByReplacingOccurrencesOfString:@"-" withString:@""] lowercaseString];
+        if (hex.length > 12) hex = [hex substringToIndex:12];
+        d = [NSString stringWithFormat:@"ios-%@", hex];
+        HBSetStr(kHBDeviceID, d);
+    } @catch (__unused NSException *e) {
+        d = @"ios-unknown";
+    }
+    return d;
+}
+
+- (NSString *)hwMachine {
+    @try {
+        size_t sz = 0;
+        if (sysctlbyname("hw.machine", NULL, &sz, NULL, 0) == 0 && sz > 0 && sz < 128) {
+            char buf[128] = {0};
+            if (sysctlbyname("hw.machine", buf, &sz, NULL, 0) == 0 && buf[0]) {
+                return [NSString stringWithUTF8String:buf];
+            }
+        }
+    } @catch (__unused NSException *e) {}
+    return @"iPhone";
+}
+
+- (NSString *)osVersionText {
+    @try {
+        NSString *s = [[NSProcessInfo processInfo] operatingSystemVersionString];
+        if (s.length) return s;
+    } @catch (__unused NSException *e) {}
+    return @"";
+}
+
+- (id)cfgPath:(NSString *)path {
+    id cur = self.cfgCache;
+    for (NSString *p in [path componentsSeparatedByString:@"."]) {
+        if ([cur isKindOfClass:[NSDictionary class]] && cur[p] && cur[p] != [NSNull null]) {
+            cur = cur[p];
+        } else {
+            return nil;
+        }
+    }
+    return (cur == [NSNull null]) ? nil : cur;
+}
+
+- (BOOL)boolPath:(NSString *)path def:(BOOL)def {
+    id v = [self cfgPath:path];
+    if ([v isKindOfClass:[NSNumber class]]) return [v boolValue];
+    if ([v isKindOfClass:[NSString class]]) return [(NSString *)v boolValue];
+    return def;
+}
+
+- (NSInteger)intPath:(NSString *)path def:(NSInteger)def {
+    id v = [self cfgPath:path];
+    if ([v isKindOfClass:[NSNumber class]]) return [v integerValue];
+    if ([v isKindOfClass:[NSString class]]) return [(NSString *)v integerValue];
+    return def;
+}
+
+- (void)startOnce {
+    static dispatch_once_t startToken;
+    dispatch_once(&startToken, ^{
+        if (self.disabled) return;
+        self.started = YES;
+        dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+            [self fetchConfig];
+        });
+        HBCloudTimer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0,
+                                             dispatch_get_global_queue(QOS_CLASS_UTILITY, 0));
+        dispatch_source_set_timer(HBCloudTimer,
+                                  dispatch_time(DISPATCH_TIME_NOW, 20 * NSEC_PER_SEC),
+                                  20 * NSEC_PER_SEC, 5 * NSEC_PER_SEC);
+        dispatch_source_set_event_handler(HBCloudTimer, ^{
+            @try { [[HBCloud shared] tick]; } @catch (__unused NSException *e) {}
+        });
+        dispatch_resume(HBCloudTimer);
+    });
+}
+
+- (void)tick {
+    NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
+    if (now - self.lastConfigAt > 300) [self fetchConfig];
+    [self flushLogs];
+}
+
+- (void)ingestLine:(NSString *)line {
+    @try {
+        if (self.disabled || !line.length) return;
+        if (![self boolPath:@"log.upload" def:YES]) return;
+        NSString *msg = line;
+        if (msg.length > 1800)
+            msg = [[msg substringToIndex:1800] stringByAppendingString:@"…"];
+        NSDictionary *e = @{@"ts": HBCloudNow(), @"level": @"info",
+                            @"event": @"plugin_log", @"msg": msg};
+        [self.lock lock];
+        if (self.events.count >= 300) [self.events removeObjectAtIndex:0];
+        [self.events addObject:e];
+        NSUInteger n = self.events.count;
+        [self.lock unlock];
+        NSInteger batch = MAX(1, MIN(200, [self intPath:@"log.batchMax" def:50]));
+        if (n >= (NSUInteger)batch) [self flushLogs];
+    } @catch (__unused NSException *e) {
+        [self noteFailure];
+    }
+}
+
+// 连续异常自动停用云模块：宁可没有日志，也不能让插件跟着崩。
+- (void)noteFailure {
+    @synchronized (self) {
+        self.failures += 1;
+        if (self.failures >= 5) self.disabled = YES;
+    }
+}
+
+- (NSString *)apiBase {
+    NSString *b = HBStr(kBaseURL);
+    return b.length ? b : kDefaultBase;
+}
+
+- (void)fetchConfig {
+    if (self.disabled) return;
+    NSString *base = [self apiBase];
+    NSString *token = HBStr(kToken);
+    if (!base.length || !token.length) return;
+    self.lastConfigAt = [NSDate timeIntervalSinceReferenceDate];
+    @try {
+        NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:
+            [NSURL URLWithString:[base stringByAppendingString:@"/api/robot/config"]]];
+        req.HTTPMethod = @"GET";
+        req.timeoutInterval = 12;
+        [req setValue:[NSString stringWithFormat:@"Bearer %@", token]
+  forHTTPHeaderField:@"Authorization"];
+        NSURLSessionDataTask *t = [self.session dataTaskWithRequest:req
+            completionHandler:^(NSData *data, NSURLResponse *resp, NSError *err) {
+                @try {
+                    NSInteger code = [(NSHTTPURLResponse *)resp statusCode];
+                    if (err || code != 200 || !data.length) return;
+                    NSDictionary *j = [NSJSONSerialization JSONObjectWithData:data
+                                                                        options:0 error:nil];
+                    if ([j isKindOfClass:[NSDictionary class]] && [j[@"ok"] boolValue]) {
+                        HBCloud *c = [HBCloud shared];
+                        c.cfgCache = j;
+                        [HBDef() setObject:j forKey:kHBCloudCfg];
+                    }
+                } @catch (__unused NSException *e) {}
+            }];
+        [t resume];
+    } @catch (__unused NSException *e) {
+        [self noteFailure];
+    }
+}
+
+- (void)flushLogs {
+    if (self.disabled) return;
+    NSString *base = [self apiBase];
+    NSString *token = HBStr(kToken);
+    if (!base.length || !token.length) return;
+    if (![self boolPath:@"log.upload" def:YES]) return;
+
+    NSArray *batchEvents = nil;
+    [self.lock lock];
+    if (self.inFlight || self.events.count == 0) {
+        [self.lock unlock];
+        return;
+    }
+    NSInteger batch = MAX(1, MIN(200, [self intPath:@"log.batchMax" def:50]));
+    NSUInteger take = MIN(self.events.count, (NSUInteger)batch);
+    batchEvents = [self.events subarrayWithRange:NSMakeRange(0, take)];
+    [self.events removeObjectsInRange:NSMakeRange(0, take)];
+    self.inFlight = YES;
+    [self.lock unlock];
+
+    @try {
+        NSURLSession *sess = [self session];
+        if (!sess) { self.inFlight = NO; return; }
+        NSDictionary *body = @{
+            @"source": @"plugin",
+            @"deviceId": [self deviceID],
+            @"model": [self hwMachine],
+            @"appVersion": kVersion,
+            @"osVersion": [self osVersionText],
+            @"wxName": @"",
+            @"events": batchEvents
+        };
+        NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:
+            [NSURL URLWithString:[base stringByAppendingString:@"/api/robot/logs"]]];
+        req.HTTPMethod = @"POST";
+        req.timeoutInterval = 12;
+        [req setValue:@"application/json" forHTTPHeaderField:@"Content-Type"];
+        [req setValue:[NSString stringWithFormat:@"Bearer %@", token]
+  forHTTPHeaderField:@"Authorization"];
+        req.HTTPBody = [NSJSONSerialization dataWithJSONObject:body options:0 error:nil];
+        NSURLSessionDataTask *t = [sess dataTaskWithRequest:req
+            completionHandler:^(NSData *data, NSURLResponse *resp, NSError *err) {
+                // 日志仅用于排查：失败不回灌、不重试，避免堆积或与主轮询抢连接。
+                HBCloud *c = [HBCloud shared];
+                [c.lock lock];
+                c.inFlight = NO;
+                [c.lock unlock];
+            }];
+        [t resume];
+    } @catch (__unused NSException *e) {
+        self.inFlight = NO;
+        [self noteFailure];
+    }
+}
+
+@end
+
+static __attribute__((unused)) void HBCloudIngest(NSString *line) {
+    @try {
+        HBCloud *c = [HBCloud shared];
+        [c startOnce];
+        [c ingestLine:line];
+    } @catch (__unused NSException *e) {}
+}
+#endif // HB_CLOUD_ON
+
 static void HBLog(NSString *fmt, ...) {
     va_list args;
     va_start(args, fmt);
@@ -101,6 +410,9 @@ static void HBLog(NSString *fmt, ...) {
         if (attr && [attr[NSFileSize] unsignedLongLongValue] > 512ULL * 1024ULL)
             [[NSFileManager defaultManager] removeItemAtPath:path error:nil];
     } @catch (__unused NSException *e) { }
+#if HB_CLOUD_ON
+    HBCloudIngest(full);
+#endif
 }
 
 static BOOL HBBool(NSString *key, BOOL def) {
@@ -399,6 +711,65 @@ static NSArray<NSString *> *HBSelfNames(void) {
     return names;
 }
 
+// 按 wxid 取这个好友在本机微信里的备注/昵称。
+// 注意：绑定指令里的 from 是“发绑定的那个微信好友”，不是机器人自己，
+// 所以不能用 HBSelfNick，否则后台所有绑定记录都会变成机器人号的名字。
+static NSString *HBContactName(NSString *wxid) {
+    if (![wxid isKindOfClass:[NSString class]] || !wxid.length) return nil;
+    @try {
+        id mgr = HBService(@"CContactMgr");
+        if (!mgr) return nil;
+        id contact = nil;
+        for (NSString *selName in @[@"getContactByUsrName:",
+                                    @"getContactByUserName:",
+                                    @"GetContactByUsrName:"]) {
+            SEL sel = NSSelectorFromString(selName);
+            if ([mgr respondsToSelector:sel]) {
+                contact = ((id (*)(id, SEL, NSString *))objc_msgSend)(mgr, sel, wxid);
+                if (contact) break;
+            }
+        }
+        if (!contact) return nil;
+        NSString *remark = nil;
+        for (NSString *key in @[@"m_nsRemark", @"m_nsDisplayName"]) {
+            @try {
+                id v = [contact valueForKey:key];
+                if ([v isKindOfClass:[NSString class]] && [(NSString *)v length]) {
+                    remark = v;
+                    break;
+                }
+            } @catch (__unused NSException *e) { }
+        }
+        NSString *nick = nil;
+        @try {
+            id v = [contact valueForKey:@"m_nsNickName"];
+            if ([v isKindOfClass:[NSString class]] && [(NSString *)v length]) nick = v;
+        } @catch (__unused NSException *e) { }
+        // 备注和昵称不一样时两个都留，后台一眼能对上人和微信名；一样就不重复拼。
+        if (remark.length && nick.length && ![remark isEqualToString:nick]) {
+            return [NSString stringWithFormat:@"%@(%@)", remark, nick];
+        }
+        return remark.length ? remark : nick;
+    } @catch (__unused NSException *e) {
+        return nil;
+    }
+}
+
+// 群 ID 形如 45349751208@chatroom，设置页只展示 @ 前最后 6 位，方便和后台核对。
+static NSString *HBGroupTail(NSString *groupID) {
+    NSString *head = [[groupID componentsSeparatedByString:@"@"] firstObject] ?: @"";
+    if (head.length > 6) head = [head substringFromIndex:head.length - 6];
+    return head.length ? head : @"----";
+}
+
+// 下行发送连续失败的退避秒数：第 1 次 15 秒，第 2 次 1 分钟，之后 5 分钟。
+// 微信在锁屏/后台被系统挂起时短重试只会空转刷日志，拉长间隔等它恢复更稳。
+static NSTimeInterval HBSendBackoff(NSInteger fails) {
+    if (fails <= 1) return 15;
+    if (fails == 2) return 60;
+    return 300;
+}
+
 // 发送调用成功 ≠ 消息真的进了微信。
 // 微信发出的消息 m_ui64MesSvrID 常常一直是 0，不能拿它当唯一标准；
 // 改为：先等服务端 SvrID，再回查 CMessageMgr 本地会话里是否真的写入了这条消息。
@@ -425,6 +796,10 @@ static BOOL HBWaitMessageAccepted(id wrap, NSString *toUsr, NSTimeInterval timeo
                 return YES;
             }
         } @catch (__unused NSException *e) { }
+        if (HBLocalMessageExists(wrap, toUsr)) {
+            HBLog(@"发送确认：消息已写入本地会话 %@", toUsr);
+            return YES;
+        }
         usleep(120 * 1000);
     }
     if (HBLocalMessageExists(wrap, toUsr)) {
@@ -435,12 +810,11 @@ static BOOL HBWaitMessageAccepted(id wrap, NSString *toUsr, NSTimeInterval timeo
         NSNumber *status = [wrap valueForKey:@"m_uiStatus"];
         NSNumber *sid = [wrap valueForKey:@"m_ui64MesSvrID"];
         NSNumber *local = [wrap valueForKey:@"m_uiMesLocalID"];
-        HBLog(@"发送回执不可用：status=%@ svrID=%@ localID=%@ to=%@，按微信发送接口已接受处理", status, sid, local, toUsr);
+        HBLog(@"发送未落库：status=%@ svrID=%@ localID=%@ to=%@，不回 ack，等微信回到前台后重试", status, sid, local, toUsr);
     } @catch (__unused NSException *e) { }
-    // 微信私有接口对“自己发出”的消息经常不回写 SvrID/localID；
-    // 若在这里判失败，同一条队列会被每 3 秒重发一次（已实测刷屏）。
-    // 因此只在明确异常时失败；正常调用过发送接口就允许 ack，由服务端队列保证只消费一次。
-    return YES;
+    // 只有真正拿到服务端回执，或消息确实写进了本地会话，才算发送成功。
+    // 锁屏/后台时 AddMsg 可能返回但 localID=0，以前这里返回 YES 会把消息永久吞掉。
+    return NO;
 }
 
 static BOOL HBSendText(NSString *toUsr, NSString *text) {
@@ -476,7 +850,7 @@ static BOOL HBSendText(NSString *toUsr, NSString *text) {
             else
                 ((void (*)(id, SEL, id))objc_msgSend)(mgr, sel, wrap);
             HBLog(@"已调用发送 via %@ → %@，等待微信接收确认", name, toUsr);
-            BOOL accepted = HBWaitMessageAccepted(wrap, toUsr, 2.0);
+            BOOL accepted = HBWaitMessageAccepted(wrap, toUsr, 4.0);
             HBLog(@"发送确认结果 %@ via %@ → %@", accepted ? @"成功" : @"失败/超时", name, toUsr);
             return accepted;
         } @catch (NSException *e) {
@@ -538,6 +912,7 @@ static NSData *HBSilenceWAV(void) {
 @property (nonatomic, strong) AVAudioPlayer *player;
 @property (nonatomic, strong) NSTimer *timer;
 @property (nonatomic, assign) UIBackgroundTaskIdentifier task;
+@property (nonatomic, assign) BOOL observing;
 @end
 
 @implementation HBKeepAlive
@@ -552,6 +927,12 @@ static NSData *HBSilenceWAV(void) {
 - (void)start {
     if (!HBBool(kKeepAlive, YES)) return;
     dispatch_async(dispatch_get_main_queue(), ^{
+        if (!self.observing) {
+            self.observing = YES;
+            [NSNotificationCenter.defaultCenter addObserver:self
+                selector:@selector(onAudioInterruption:)
+                name:AVAudioSessionInterruptionNotification object:nil];
+        }
         if (!self.player) {
             NSError *err = nil;
             AVAudioSession *s = [AVAudioSession sharedInstance];
@@ -577,6 +958,9 @@ static NSData *HBSilenceWAV(void) {
 
 - (void)renew {
     dispatch_async(dispatch_get_main_queue(), ^{
+        // 锁屏、来电、其他 App 抢音频后，audio session 会被系统停掉；
+        // 光调 player play 不够，必须重新激活 session，否则后台静默播放会断。
+        [[AVAudioSession sharedInstance] setActive:YES error:nil];
         if (self.task != UIBackgroundTaskInvalid) {
             [[UIApplication sharedApplication] endBackgroundTask:self.task];
             self.task = UIBackgroundTaskInvalid;
@@ -593,6 +977,15 @@ static NSData *HBSilenceWAV(void) {
     });
 }
 
+- (void)onAudioInterruption:(NSNotification *)n {
+    NSNumber *type = n.userInfo[AVAudioSessionInterruptionTypeKey];
+    if (type.unsignedIntegerValue != AVAudioSessionInterruptionTypeEnded) return;
+    HBLog(@"后台保活：音频中断结束，重新激活");
+    [[AVAudioSession sharedInstance] setActive:YES error:nil];
+    if (!self.player.isPlaying) [self.player play];
+    [self renew];
+}
+
 - (void)stop {
     dispatch_async(dispatch_get_main_queue(), ^{
         [self.timer invalidate];
@@ -603,6 +996,11 @@ static NSData *HBSilenceWAV(void) {
             self.task = UIBackgroundTaskInvalid;
         }
         [[AVAudioSession sharedInstance] setActive:NO error:nil];
+        if (self.observing) {
+            self.observing = NO;
+            [NSNotificationCenter.defaultCenter removeObserver:self
+                name:AVAudioSessionInterruptionNotification object:nil];
+        }
         HBLog(@"后台保活已停止");
     });
 }
@@ -625,7 +1023,11 @@ static void HBBindHTTP(NSString *method, NSString *path, NSDictionary *body,
 @property (nonatomic, assign) NSInteger lastId;
 @property (nonatomic, strong) NSString *serverInfo;
 @property (nonatomic, strong) NSMutableSet *sentIDs;
+@property (nonatomic, strong) NSMutableSet *pendingAcks;
+@property (nonatomic, strong) NSMutableDictionary<NSNumber *, NSNumber *> *sendFails;
+@property (nonatomic, assign) BOOL ackInFlight;
 @property (nonatomic, strong) NSString *lastError;
+@property (nonatomic, assign) NSTimeInterval retryNotBefore;
 @end
 
 @implementation HBWxRobotCore
@@ -648,6 +1050,12 @@ static void HBBindHTTP(NSString *method, NSString *path, NSDictionary *body,
         NSArray *saved = [HBDef() arrayForKey:kSentIDs];
         _sentIDs = [NSMutableSet setWithCapacity:200];
         for (id v in saved) [_sentIDs addObject:v];
+        NSArray *savedAcks = [HBDef() arrayForKey:kPendingAcks];
+        _pendingAcks = [NSMutableSet setWithCapacity:200];
+        for (id v in savedAcks) {
+            if ([v isKindOfClass:[NSNumber class]]) [_pendingAcks addObject:v];
+        }
+        _sendFails = [NSMutableDictionary dictionary];
     }
     return self;
 }
@@ -664,6 +1072,8 @@ static void HBBindHTTP(NSString *method, NSString *path, NSDictionary *body,
                                                name:UIApplicationDidEnterBackgroundNotification object:nil];
     [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(onForeground:)
                                                name:UIApplicationWillEnterForegroundNotification object:nil];
+    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(onForeground:)
+                                               name:UIApplicationDidBecomeActiveNotification object:nil];
     dispatch_async(dispatch_get_main_queue(), ^{
         if (!self.pollTimer) {
             self.pollTimer = [NSTimer scheduledTimerWithTimeInterval:3.0 repeats:YES block:^(NSTimer *t) {
@@ -697,6 +1107,9 @@ static void HBBindHTTP(NSString *method, NSString *path, NSDictionary *body,
 }
 - (void)onForeground:(NSNotification *)n {
     if ([self enabled] && HBBool(kKeepAlive, YES)) [HBKeepAlive.shared start];
+    // 回到前台先清掉失败退避，立刻补拉一次，把后台没落库的那条补上。
+    self.retryNotBefore = 0;
+    [self poll];
     HBRechargeFlush();
     HBRechargeHeartbeat();
 }
@@ -710,6 +1123,7 @@ static void HBBindHTTP(NSString *method, NSString *path, NSDictionary *body,
         [self poll];
     }
     [HBKeepAlive.shared renew];
+    [self flushAcks];
     HBRechargeFlush();
     HBRechargeHeartbeat();
 }
@@ -727,10 +1141,47 @@ static void HBBindHTTP(NSString *method, NSString *path, NSDictionary *body,
     [HBDef() synchronize];
 }
 
+// 调用方需已持有 @synchronized(self)。
+- (void)savePendingAcksLocked {
+    NSMutableArray *arr = [[self.pendingAcks allObjects] mutableCopy];
+    if (arr.count > 1000) {
+        NSArray *sorted = [arr sortedArrayUsingComparator:^NSComparisonResult(id a, id b) {
+            return [a compare:b];
+        }];
+        arr = [[sorted subarrayWithRange:NSMakeRange(sorted.count - 1000, 1000)] mutableCopy];
+        self.pendingAcks = [NSMutableSet setWithArray:arr];
+    }
+    [HBDef() setObject:[self.pendingAcks allObjects] forKey:kPendingAcks];
+    [HBDef() synchronize];
+}
+
 - (void)fail:(NSString *)reason {
     self.lastError = reason ?: @"";
     HBSetStr(kLastError, self.lastError);
     HBLog(@"%@", reason);
+}
+
+// 把单条发送失败的原因回传服务器：服务端累计 3 次就终结这条并转企微备选，
+// 不再让一条坏消息在队列里挂满 15 分钟，也不再堵住后面的消息。
+- (void)reportFail:(NSInteger)ident reason:(NSString *)reason {
+    NSString *base = HBStr(kBaseURL);
+    NSString *token = HBStr(kToken);
+    if (!base.length || !token.length || ident <= 0) return;
+    if ([base hasSuffix:@"/"]) base = [base substringToIndex:base.length - 1];
+    NSString *why = reason.length ? reason : @"send_failed";
+    if (why.length > 40) why = [why substringToIndex:40];
+    NSURL *url = [NSURL URLWithString:[base stringByAppendingString:@"/api/robot/ack"]];
+    NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:url];
+    req.HTTPMethod = @"POST";
+    req.timeoutInterval = 10;
+    [req setValue:@"application/json" forHTTPHeaderField:@"Content-Type"];
+    [req setValue:[@"Bearer " stringByAppendingString:token] forHTTPHeaderField:@"Authorization"];
+    req.HTTPBody = [NSJSONSerialization dataWithJSONObject:@{
+        @"ids": @[],
+        @"fails": @[@{@"id": @(ident), @"reason": why}]
+    } options:0 error:nil];
+    [[self.session dataTaskWithRequest:req
+             completionHandler:^(NSData *d, NSURLResponse *r, NSError *e) {}] resume];
 }
 
 - (void)recoverTokenIfPossible {
@@ -740,8 +1191,10 @@ static void HBBindHTTP(NSString *method, NSString *path, NSDictionary *body,
     self.lastEnrollAt = now;
     NSString *base = HBStr(kBaseURL);
     NSString *code = HBStr(kCode);
-    if (code.length != 4) {
-        [self fail:@"令牌已失效，请在设置里重新获取"];
+    // 只读码位数由服务器决定，不再在插件里写死 4 位；只要非空就尝试换发，
+    // 码错误时服务器会明确返回失败。
+    if (!code.length) {
+        [self fail:@"未填写接入码，请在设置里填写后重试"];
         return;
     }
     self.enrolling = YES;
@@ -764,6 +1217,8 @@ static void HBBindHTTP(NSString *method, NSString *path, NSDictionary *body,
 - (void)poll {
     if (self.polling) return;
     if (![self enabled]) return;
+    if (self.retryNotBefore > 0 &&
+        [[NSDate date] timeIntervalSince1970] < self.retryNotBefore) return;
 
     NSString *base = HBStr(kBaseURL);
     NSString *token = HBStr(kToken);
@@ -781,6 +1236,8 @@ static void HBBindHTTP(NSString *method, NSString *path, NSDictionary *body,
 
     self.polling = YES;
     [HBDef() setObject:[NSDate date] forKey:kLastPoll];
+    // 外部看门狗靠这个 plist 的修改时间判断插件还活着，必须每次落盘。
+    [HBDef() synchronize];
     NSString *urlStr = [base stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
     if ([urlStr hasSuffix:@"/"]) urlStr = [urlStr substringToIndex:urlStr.length - 1];
     urlStr = [NSString stringWithFormat:@"%@/api/robot/pull?since=%ld&limit=20", urlStr, (long)self.lastId];
@@ -813,6 +1270,8 @@ static void HBBindHTTP(NSString *method, NSString *path, NSDictionary *body,
         if (![items isKindOfClass:[NSArray class]] || items.count == 0) {
             self2.lastError = @"";
             HBSetStr(kLastError, @"");
+            // 没有新消息时也顺手补报之前失败的 ack。
+            [self2 flushAcks];
             return;
         }
         [self2 consume:items group:group];
@@ -849,23 +1308,48 @@ static void HBBindHTTP(NSString *method, NSString *path, NSDictionary *body,
                        ![target hasSuffix:@"@chatroom"] && ![target hasSuffix:@"@imchatroom"]);
         if (toUser) {
             if (![target isKindOfClass:[NSString class]] || !target.length) {
-                [self fail:[NSString stringWithFormat:@"消息 id=%ld 缺少私聊目标 wxid，停止本轮", (long)ident]];
-                break;
+                // 坏消息只跳过它自己，不能中断整轮——否则后面的房源/指令全被堵死。
+                [self reportFail:ident reason:@"no_target_user"];
+                [self fail:[NSString stringWithFormat:@"消息 id=%ld 缺少私聊目标 wxid，跳过", (long)ident]];
+                maxId = MAX(maxId, ident);
+                continue;
             }
         } else {
             if (![target isKindOfClass:[NSString class]] || !target.length) target = group;
             if (![target hasSuffix:@"@chatroom"]) target = group;
             if (![target hasSuffix:@"@chatroom"]) {
-                [self fail:[NSString stringWithFormat:@"消息 id=%ld 没有目标群，停止本轮", (long)ident]];
-                break;
+                [self reportFail:ident reason:@"no_target_group"];
+                [self fail:[NSString stringWithFormat:@"消息 id=%ld 没有目标群，跳过", (long)ident]];
+                maxId = MAX(maxId, ident);
+                continue;
             }
         }
         // 不再截到 1800，长文案交给 HBSendLongText 分条发完。
         BOOL ok = HBSendLongText(target, text);
         if (!ok) {
-            [self fail:[NSString stringWithFormat:@"发送失败 id=%ld，停止本轮", (long)ident]];
+            // 微信在后台/锁屏时可能只收下消息但不落库；不 ack，并把原因回传服务器。
+            NSInteger fails = [self.sendFails[@(ident)] integerValue] + 1;
+            self.sendFails[@(ident)] = @(fails);
+            NSTimeInterval backoff = HBSendBackoff(fails);
+            self.retryNotBefore = [[NSDate date] timeIntervalSince1970] + backoff;
+            [self reportFail:ident reason:@"send_failed"];
+            if (fails >= kMaxSendFailsBeforeSkip) {
+                // 连续太多次仍发不出去：本地游标先越过它，避免后面的消息被永久堵死。
+                // 注意这里故意不加入 acks，服务器端该消息仍是 claimed，
+                // 超过领取时限后会自动转企微备选通道，不会无声丢失。
+                [self.sendFails removeObjectForKey:@(ident)];
+                maxId = MAX(maxId, ident);
+                [self fail:[NSString stringWithFormat:
+                            @"id=%ld 连续 %ld 次发送失败，本地先跳过，等待服务器转备选通道",
+                            (long)ident, (long)fails]];
+                break;
+            }
+            [self fail:[NSString stringWithFormat:
+                        @"发送未落库 id=%ld（第 %ld 次），%.0f 秒后重试",
+                        (long)ident, (long)fails, backoff]];
             break;
         }
+        [self.sendFails removeObjectForKey:@(ident)];
         [self.sentIDs addObject:nid];
         [self saveSentIDs];
         [acks addObject:nid];
@@ -882,9 +1366,29 @@ static void HBBindHTTP(NSString *method, NSString *path, NSDictionary *body,
 }
 
 - (void)ack:(NSArray *)ids {
+    @synchronized (self) {
+        if (ids.count) {
+            [self.pendingAcks addObjectsFromArray:ids];
+            [self savePendingAcksLocked];
+        }
+    }
+    [self flushAcks];
+}
+
+// 把本地积住的 ack 批量补报给服务器；服务器 ack 幂等，重复上报安全。
+- (void)flushAcks {
     NSString *base = HBStr(kBaseURL);
     NSString *token = HBStr(kToken);
-    if (!base.length || !token.length || !ids.count) return;
+    if (!base.length || !token.length) return;
+
+    NSArray *batch = nil;
+    @synchronized (self) {
+        if (self.ackInFlight) return;
+        if (!self.pendingAcks.count) return;
+        batch = [[self.pendingAcks allObjects] sortedArrayUsingComparator:
+                 ^NSComparisonResult(id a, id b) { return [a compare:b]; }];
+        self.ackInFlight = YES;
+    }
     if ([base hasSuffix:@"/"]) base = [base substringToIndex:base.length - 1];
     NSURL *url = [NSURL URLWithString:[base stringByAppendingString:@"/api/robot/ack"]];
     NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:url];
@@ -892,9 +1396,28 @@ static void HBBindHTTP(NSString *method, NSString *path, NSDictionary *body,
     req.timeoutInterval = 10;
     [req setValue:@"application/json" forHTTPHeaderField:@"Content-Type"];
     [req setValue:[@"Bearer " stringByAppendingString:token] forHTTPHeaderField:@"Authorization"];
-    req.HTTPBody = [NSJSONSerialization dataWithJSONObject:@{@"ids": ids} options:0 error:nil];
+    req.HTTPBody = [NSJSONSerialization dataWithJSONObject:@{@"ids": batch} options:0 error:nil];
+    __weak typeof(self) weakSelf = self;
     [[self.session dataTaskWithRequest:req completionHandler:^(NSData *data, NSURLResponse *resp, NSError *err) {
-        if (err) HBLog(@"ack 失败：%@", err.localizedDescription);
+        typeof(self) self2 = weakSelf;
+        if (!self2) return;
+        BOOL ok = NO;
+        if (!err && [(NSHTTPURLResponse *)resp statusCode] == 200 && data.length) {
+            id obj = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
+            ok = [obj isKindOfClass:[NSDictionary class]] && [obj[@"ok"] boolValue];
+        }
+        @synchronized (self2) {
+            self2.ackInFlight = NO;
+            if (ok) {
+                [self2.pendingAcks minusSet:[NSSet setWithArray:batch]];
+                [self2 savePendingAcksLocked];
+            } else {
+                HBLog(@"ack 上报失败，已保留 %lu 条待下次补报：%@",
+                      (unsigned long)batch.count,
+                      err ? err.localizedDescription : [NSString stringWithFormat:@"HTTP %ld",
+                                                        (long)[(NSHTTPURLResponse *)resp statusCode]]);
+            }
+        }
     }] resume];
 }
 
@@ -1047,6 +1570,8 @@ static UILabel *HBLabel(NSString *text, UIFont *font, UIColor *color) {
 @property (nonatomic, strong) UITextField *urlField;
 @property (nonatomic, strong) UITextField *codeField;
 @property (nonatomic, strong) UITextField *groupField;
+@property (nonatomic, strong) UILabel *houseSummaryLabel;
+@property (nonatomic, copy) NSString *houseGroupName;
 @property (nonatomic, strong) UITextField *mahjongGroupField;
 @property (nonatomic, strong) UISwitch *enabledSwitch;
 @property (nonatomic, strong) UISwitch *keepAliveSwitch;
@@ -1057,6 +1582,7 @@ static UILabel *HBLabel(NSString *text, UIFont *font, UIColor *color) {
 @property (nonatomic, strong) NSTimer *healthTimer;
 @property (nonatomic, assign) BOOL healthBusy;
 @property (nonatomic, assign) BOOL panelVisible;
+- (void)refreshHouseSummary;
 @end
 
 @implementation HBWxRobotPanelController
@@ -1120,6 +1646,7 @@ static UILabel *HBLabel(NSString *text, UIFont *font, UIColor *color) {
     self.codeField.text = code;
     // 房源兜底群只认用户显式点「抓当前群」保存的值；打开面板不再自动跟随当前群。
     self.groupField.text = HBStr(kGroupID) ?: @"";
+    [self refreshHouseSummary];
     self.enabledSwitch.on = HBBool(kEnabled, NO);
     self.keepAliveSwitch.on = HBBool(kKeepAlive, YES);
     self.watchdogSwitch.on = HBBool(kWatchdog, YES);
@@ -1227,7 +1754,7 @@ static UILabel *HBLabel(NSString *text, UIFont *font, UIColor *color) {
     HBSetStr(kCode, code);
     NSString *group = [self.groupField.text stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
     HBSetStr(kGroupID, group);
-    if (group.length) [self syncHouseGroup:group];
+    if (group.length) [self syncHouseGroup:group name:nil];
 }
 
 - (UITextField *)pillFieldWithFont:(UIFont *)font alignment:(NSTextAlignment)alignment {
@@ -1573,19 +2100,31 @@ static UILabel *HBLabel(NSString *text, UIFont *font, UIColor *color) {
         tokenRow, fetchRow
     ]]];
 
+    self.houseSummaryLabel = HBLabel(@"正在读取房源群…",
+                                     [UIFont systemFontOfSize:11.5 weight:UIFontWeightSemibold],
+                                     [UIColor secondaryLabelColor]);
+    self.houseSummaryLabel.textAlignment = NSTextAlignmentRight;
+    self.houseSummaryLabel.numberOfLines = 2;
+    self.houseSummaryLabel.lineBreakMode = NSLineBreakByTruncatingTail;
+    [self.houseSummaryLabel.widthAnchor constraintLessThanOrEqualToConstant:205].active = YES;
+    UIView *houseSummaryRow = [self rowWithSymbol:@"person.3.fill" color:HBPanelColor(0x0EA5E9)
+                                           title:@"当前群" right:self.houseSummaryLabel action:nil];
+
     UIView *grabRow = [self rowWithSymbol:@"scope" color:HBPanelColor(0x0EA5E9)
-                                     title:@"抓当前群 ID" right:nil action:@selector(grabGroup)];
+                                     title:@"重新抓取当前群" right:nil action:@selector(grabGroup)];
     UIView *copyRow = [self rowWithSymbol:@"doc.on.doc" color:HBPanelColor(0x0EA5E9)
                                      title:@"复制当前群 ID" right:nil action:@selector(copyGroupID)];
     UIView *sendTestRow = [self rowWithSymbol:@"paperplane.fill" color:HBPanelColor(0x0EA5E9)
                                          title:@"发一条测试消息到群" right:nil action:@selector(sendGroupTest)];
     [self.stack addArrangedSubview:[self cardWithSymbol:@"person.3.fill" color:HBPanelColor(0x0EA5E9)
                                                   title:@"房源播报群（自动同步后台）"
-                                               subtitle:@"后台有值时以服务器为准；点「抓当前群」会把当前群立即写回后台"
+                                               subtitle:@"显示群名和群号尾号；在目标群打开本页点「重新抓取当前群」即可写回后台"
                                                    rows:@[
-        [self rowWithSymbol:@"person.3.fill" color:HBPanelColor(0x0EA5E9) title:@"群 ID" right:self.groupField action:nil],
+        houseSummaryRow,
+        [self rowWithSymbol:@"number" color:HBPanelColor(0x0EA5E9) title:@"群 ID（高级/手工）" right:self.groupField action:nil],
         grabRow, copyRow, sendTestRow
     ]]];
+    [self refreshHouseSummary];
 
     UIView *mjGrabRow = [self rowWithSymbol:@"scope" color:HBPanelColor(0xF97316)
                                      title:@"抓当前群 → 设为麻将播报群" right:nil action:@selector(grabMahjongGroup)];
@@ -1714,6 +2253,30 @@ static UILabel *HBLabel(NSString *text, UIFont *font, UIColor *color) {
     });
 }
 
+- (void)refreshHouseSummary {
+    if (!self.houseSummaryLabel) return;
+    NSString *g = [self.groupField.text stringByTrimmingCharactersInSet:
+                   [NSCharacterSet whitespaceAndNewlineCharacterSet]] ?: @"";
+    if (!g.length) {
+        self.houseSummaryLabel.text = @"未设置，点下方重新抓取";
+        self.houseSummaryLabel.textColor = [UIColor secondaryLabelColor];
+        return;
+    }
+    if (![g hasSuffix:@"@chatroom"]) {
+        self.houseSummaryLabel.text = @"群 ID 格式不对，应以 @chatroom 结尾";
+        self.houseSummaryLabel.textColor = [UIColor systemRedColor];
+        return;
+    }
+    NSString *tail = HBGroupTail(g);
+    if (self.houseGroupName.length) {
+        self.houseSummaryLabel.text = [NSString stringWithFormat:@"%@\n群号尾 %@",
+                                       self.houseGroupName, tail];
+    } else {
+        self.houseSummaryLabel.text = [NSString stringWithFormat:@"群号尾 %@", tail];
+    }
+    self.houseSummaryLabel.textColor = [UIColor secondaryLabelColor];
+}
+
 - (void)loadHouseGroup {
     if (![HBStr(kToken) length]) return;
     HBBindHTTP(@"GET", @"/api/robot/house/group", nil,
@@ -1725,17 +2288,27 @@ static UILabel *HBLabel(NSString *text, UIFont *font, UIColor *color) {
             self.groupField.text = g;
             HBSetStr(kGroupID, g);
         }
+        NSString *name = obj[@"groupName"];
+        self.houseGroupName = [name isKindOfClass:[NSString class]] ? name : @"";
+        [self refreshHouseSummary];
     });
 }
 
-- (void)syncHouseGroup:(NSString *)group {
+- (void)syncHouseGroup:(NSString *)group name:(NSString *)name {
     if (![group hasSuffix:@"@chatroom"]) return;
-    HBBindHTTP(@"POST", @"/api/robot/house/group", @{@"groupId": group},
+    NSMutableDictionary *body = [@{@"groupId": group} mutableCopy];
+    if ([name isKindOfClass:[NSString class]] && name.length) body[@"groupName"] = name;
+    HBBindHTTP(@"POST", @"/api/robot/house/group", body,
                ^(NSDictionary *obj, NSString *error) {
         if (error) {
             [self setStatus:[@"房源群已存本机，同步服务器失败：" stringByAppendingString:error]];
             return;
         }
+        NSString *savedName = obj[@"groupName"];
+        if ([savedName isKindOfClass:[NSString class]] && savedName.length) {
+            self.houseGroupName = savedName;
+        }
+        [self refreshHouseSummary];
         [self setStatus:[@"房源群已同步服务器：" stringByAppendingString:group]];
     });
 }
@@ -1796,8 +2369,11 @@ static UILabel *HBLabel(NSString *text, UIFont *font, UIColor *color) {
     }
     self.groupField.text = g;
     HBSetStr(kGroupID, g);
+    NSString *name = HBContactName(g) ?: @"";
+    if (name.length) self.houseGroupName = name;
+    [self refreshHouseSummary];
     [self setStatus:[@"已抓到房源群，正在同步服务器：" stringByAppendingString:g]];
-    [self syncHouseGroup:g];
+    [self syncHouseGroup:g name:name];
 }
 
 - (void)copyGroupID {
@@ -1812,7 +2388,10 @@ static UILabel *HBLabel(NSString *text, UIFont *font, UIColor *color) {
     [UIPasteboard generalPasteboard].string = g;
     self.groupField.text = g;
     HBSetStr(kGroupID, g);
-    [self syncHouseGroup:g];
+    NSString *name = HBContactName(g) ?: @"";
+    if (name.length) self.houseGroupName = name;
+    [self refreshHouseSummary];
+    [self syncHouseGroup:g name:name];
     [self setStatus:[@"已复制并同步房源群 ID：" stringByAppendingString:g]];
     HBToast(@"群 ID 已复制，并已同步到服务器");
 }
@@ -2329,19 +2908,22 @@ static BOOL HBBindCommand(NSString *from, NSString *content) {
     lastAt[from] = [NSDate date];
 
     if (isBind) {
+        // from 是发「绑定」的好友 wxid，取他的备注/昵称上报，后台才知道是谁在绑。
+        NSString *bindWxName = HBContactName(from) ?: @"";
         HBBindHTTP(@"POST", @"/api/robot/bind/request",
-                   @{@"wxid": from, @"wxName": @""}, ^(NSDictionary *obj, NSString *error) {
+                   @{@"wxid": from, @"wxName": bindWxName}, ^(NSDictionary *obj, NSString *error) {
             if (error) { HBSendText(from, [@"绑定服务暂时不可用：" stringByAppendingString:error]); return; }
             if ([obj[@"already"] boolValue]) {
                 NSString *name = obj[@"username"] ?: @"";
                 HBSendText(from, [NSString stringWithFormat:@"这个微信已经绑定「%@」。\n要给别的账号用，先发「解绑」再发「绑定」。", name]);
                 return;
             }
-            NSString *code = obj[@"code"] ?: @"";
+            NSString *token = obj[@"bindToken"] ?: @"";
             NSString *url = obj[@"url"] ?: @"";
+            NSString *link = url.length ? url : [NSString stringWithFormat:@"%@/bind?t=%@", HBTrimSlash(HBStr(kBaseURL)), token];
             NSString *reply = [NSString stringWithFormat:
-                @"绑定码：%@（10 分钟内有效）\n%@\n打开后填写公寓管家用户名（例如 涛、康），提交即可。\n绑定成功会再发一条通知给你。",
-                code, url.length ? url : [NSString stringWithFormat:@"%@/bind?code=%@", HBTrimSlash(HBStr(kBaseURL)), code]];
+                @"绑定链接：\n%@\n点击上方链接，填写绑定码（联系管理员获取）和用户名即可绑定成功。链接10分钟有效，过期重新发送「绑定」获取最新链接。\n绑定成功会发一条通知给你！",
+                link];
             HBSendLongText(from, reply);
         });
         return YES;
@@ -2362,7 +2944,7 @@ static BOOL HBBindCommand(NSString *from, NSString *content) {
         if ([obj[@"bound"] boolValue]) {
             HBSendText(from, [NSString stringWithFormat:@"这个微信已绑定公寓管家用户「%@」。\n发「解绑」可解除。", obj[@"username"] ?: @""]);
         } else {
-            HBSendText(from, @"这个微信还没有绑定。发「绑定」，我会给你绑定码和链接。");
+            HBSendText(from, @"这个微信还没有绑定。发「绑定」，我会给你绑定链接。");
         }
     });
     return YES;
