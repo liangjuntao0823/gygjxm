@@ -1,0 +1,416 @@
+#import <Preferences/PSListController.h>
+#import <Preferences/PSSpecifier.h>
+#import <Preferences/PSTableCell.h>
+#import <UIKit/UIKit.h>
+#import <sys/file.h>
+#import <sys/stat.h>
+#import <fcntl.h>
+#import <errno.h>
+#import <unistd.h>
+
+static NSString *const kStatusPath = @"/var/mobile/Library/Preferences/com.hb.wxrobot.watchdog.plist";
+static NSString *const kStatusRootfs = @"/rootfs/var/mobile/Library/Preferences/com.hb.wxrobot.watchdog.plist";
+static NSString *const kDomain = @"com.hb.wxrobot.watchdog";
+static NSString *const kCheckPath = @"/var/mobile/Library/Preferences/com.hb.wxrobot.watchdog.check.plist";
+static NSString *const kCheckRootfs = @"/rootfs/var/mobile/Library/Preferences/com.hb.wxrobot.watchdog.check.plist";
+static NSString *const kLockPath = @"/var/mobile/Library/Preferences/com.hb.wxrobot.watchdogd.lock";
+static NSString *const kLockRootfs = @"/rootfs/var/mobile/Library/Preferences/com.hb.wxrobot.watchdogd.lock";
+
+@interface HBWxRobotWatchdogPrefsListController : PSListController
+@property (nonatomic, strong) NSDictionary *status;
+@property (nonatomic, strong) NSDictionary *check;
+@end
+
+@implementation HBWxRobotWatchdogPrefsListController
+
+#pragma mark - 读状态
+
+- (NSDictionary *)readDictionaryAt:(NSString *)path {
+    return [NSDictionary dictionaryWithContentsOfFile:path];
+}
+
+- (NSDictionary *)readStatus {
+    NSDictionary *d = [self readDictionaryAt:kStatusPath];
+    if (d) return d;
+
+    // RootHide 的脚本可能把状态写到 rootfs 镜像路径。
+    d = [self readDictionaryAt:kStatusRootfs];
+    if (d) return d;
+
+    // 直接读文件被沙盒挡住时，走全局 preferences 域兜底。
+    NSUserDefaults *u = [[NSUserDefaults alloc] initWithSuiteName:kDomain];
+    [u synchronize];
+    NSMutableDictionary *m = [NSMutableDictionary dictionary];
+    for (NSString *key in @[@"State", @"Detail", @"Bundle", @"PID",
+                            @"HeartbeatAge", @"LastRun", @"LastRunEpoch", @"Build"]) {
+        id v = [u objectForKey:key];
+        if (v) m[key] = v;
+    }
+    return m.count ? m : nil;
+}
+
+- (NSDictionary *)readCheck {
+    NSDictionary *d = [self readDictionaryAt:kCheckPath];
+    if (d) return d;
+    return [self readDictionaryAt:kCheckRootfs];
+}
+
+- (void)loadStatus {
+    self.status = [self readStatus];
+}
+
+- (void)loadCheck {
+    self.check = [self readCheck];
+}
+
+#pragma mark - 单元格显示
+
+- (NSString *)checkSummary:(PSSpecifier *)spec {
+    NSString *v = self.check[@"Summary"];
+    return [v isKindOfClass:[NSString class]] && v.length ? v : @"未检测";
+}
+
+- (NSString *)checkTime:(PSSpecifier *)spec {
+    NSString *v = self.check[@"Timestamp"];
+    return [v isKindOfClass:[NSString class]] && v.length ? v : @"—";
+}
+
+- (NSString *)checkDetails:(PSSpecifier *)spec {
+    NSString *v = self.check[@"Details"];
+    return [v isKindOfClass:[NSString class]] && v.length ? v : @"—";
+}
+
+- (NSString *)statusText:(PSSpecifier *)spec {
+    if (!self.status) return @"❌ 未运行（没有状态文件）";
+
+    double last = [self.status[@"LastRunEpoch"] doubleValue];
+    double age = [[NSDate date] timeIntervalSince1970] - last;
+    if (last <= 0 || age > 180) {
+        return [NSString stringWithFormat:@"❌ 未运行（状态已 %.0f 秒没更新）", age];
+    }
+
+    NSString *state = [self.status[@"State"] isKindOfClass:[NSString class]] ? self.status[@"State"] : @"";
+    if ([state isEqualToString:@"disabled"]) return @"⚪️ 插件已关闭";
+    if ([state isEqualToString:@"notoken"]) return @"⚠️ 插件未配置令牌";
+    if ([state isEqualToString:@"notfound"]) return @"⚠️ 未找到插件配置";
+    if ([state isEqualToString:@"restarted"]) return @"✅ 运行中（刚重启微信）";
+    if ([state isEqualToString:@"recovered"]) return @"✅ 运行中（刚恢复）";
+    if ([state isEqualToString:@"error"]) return @"⚠️ 运行中，最近一次出错";
+    return @"✅ 运行中";
+}
+
+- (NSString *)detailText:(PSSpecifier *)spec {
+    return self.status[@"Detail"] ?: @"—";
+}
+
+- (NSString *)buildText:(PSSpecifier *)spec {
+    // 版本号以实际安装的设置包为准；状态里的 Build 只用于一键检测详情，避免旧守护进程把版本显示带偏。
+    NSString *v = [[NSBundle bundleForClass:[self class]] objectForInfoDictionaryKey:@"CFBundleShortVersionString"];
+    if (![v isKindOfClass:[NSString class]] || v.length == 0) {
+        v = self.status[@"Build"];
+    }
+    return v.length ? v : @"—";
+}
+
+- (NSString *)lastRunText:(PSSpecifier *)spec {
+    return self.status[@"LastRun"] ?: @"—";
+}
+
+- (NSString *)heartbeatText:(PSSpecifier *)spec {
+    id v = self.status[@"HeartbeatAge"];
+    if (!v) return @"—";
+    return [NSString stringWithFormat:@"%@ 秒前", v];
+}
+
+- (NSString *)bundleText:(PSSpecifier *)spec {
+    return self.status[@"Bundle"] ?: @"—";
+}
+
+- (NSString *)pidText:(PSSpecifier *)spec {
+    id v = self.status[@"PID"];
+    if (!v || [v description].length == 0) return @"—";
+    return [v description];
+}
+
+- (PSSpecifier *)textCell:(NSString *)label get:(SEL)get {
+    return [PSSpecifier preferenceSpecifierNamed:label
+                                           target:self
+                                              set:nil
+                                              get:get
+                                           detail:nil
+                                             cell:PSStaticTextCell
+                                             edit:nil];
+}
+
+#pragma mark - 本地检测
+
+- (NSString *)executableAt:(NSArray<NSString *> *)paths {
+    NSFileManager *fm = [NSFileManager defaultManager];
+    for (NSString *p in paths) {
+        if ([fm isExecutableFileAtPath:p]) return p;
+        if (access(p.fileSystemRepresentation, X_OK) == 0) return p;
+    }
+    return nil;
+}
+
+- (BOOL)daemonRunningWithLock {
+    NSArray<NSString *> *locks = @[kLockPath, kLockRootfs];
+    for (NSString *p in locks) {
+        int fd = open(p.fileSystemRepresentation, O_RDONLY);
+        if (fd < 0) continue;
+        // 守护进程持 LOCK_EX；这里用共享锁非阻塞探测，拿不到就说明它还在。
+        int r = flock(fd, LOCK_SH | LOCK_NB);
+        if (r == 0) {
+            flock(fd, LOCK_UN);
+            close(fd);
+            continue;
+        }
+        if (errno == EWOULDBLOCK || errno == EAGAIN) {
+            close(fd);
+            return YES;
+        }
+        close(fd);
+    }
+    return NO;
+}
+
+- (NSString *)uikittoolsStatus {
+    NSArray<NSString *> *statusPaths = @[
+        @"/var/lib/dpkg/status",
+        @"/var/jb/var/lib/dpkg/status",
+        @"/rootfs/var/lib/dpkg/status",
+        @"/var/jb/Library/dpkg/status"
+    ];
+    for (NSString *p in statusPaths) {
+        NSString *text = [NSString stringWithContentsOfFile:p encoding:NSUTF8StringEncoding error:NULL];
+        if (!text.length) continue;
+        NSRange pkg = [text rangeOfString:@"Package: uikittools"];
+        if (pkg.location == NSNotFound) continue;
+        NSRange tail = NSMakeRange(pkg.location, text.length - pkg.location);
+        NSRange end = [text rangeOfString:@"\n\n" options:0 range:tail];
+        NSString *block = end.location == NSNotFound ? [text substringFromIndex:pkg.location]
+                                                     : [text substringWithRange:NSMakeRange(pkg.location, end.location - pkg.location)];
+        if ([block rangeOfString:@"Status: install ok installed"].location != NSNotFound) {
+            return @"已安装";
+        }
+        return @"未安装";
+    }
+    return @"未知";
+}
+
+- (BOOL)launchDaemonInstalled {
+    NSFileManager *fm = [NSFileManager defaultManager];
+    NSMutableArray<NSString *> *paths = [NSMutableArray arrayWithArray:@[
+        @"/var/jb/Library/LaunchDaemons/com.hb.wxrobot.watchdog.plist",
+        @"/Library/LaunchDaemons/com.hb.wxrobot.watchdog.plist",
+        @"/rootfs/Library/LaunchDaemons/com.hb.wxrobot.watchdog.plist"
+    ]];
+    // RootHide 的真实 jbroot 有时在 /var/containers/Bundle/Application/.jbroot-*。
+    NSString *apps = @"/var/containers/Bundle/Application";
+    for (NSString *name in [fm contentsOfDirectoryAtPath:apps error:NULL]) {
+        if (![name hasPrefix:@".jbroot-"]) continue;
+        [paths addObject:[[apps stringByAppendingPathComponent:name]
+            stringByAppendingPathComponent:@"Library/LaunchDaemons/com.hb.wxrobot.watchdog.plist"]];
+    }
+    for (NSString *p in paths) {
+        if ([fm fileExistsAtPath:p]) return YES;
+    }
+    return NO;
+}
+
+- (NSString *)stringValue:(NSDictionary *)dict key:(NSString *)key fallback:(NSString *)fallback {
+    if (!dict) return fallback;
+    id v = dict[key];
+    if ([v isKindOfClass:[NSString class]] && [v length]) return v;
+    if ([v respondsToSelector:@selector(stringValue)]) {
+        NSString *s = [v stringValue];
+        if (s.length) return s;
+    }
+    return fallback;
+}
+
+- (void)writeCheck:(NSDictionary *)check {
+    NSArray<NSString *> *paths = @[kCheckPath, kCheckRootfs];
+    for (NSString *p in paths) {
+        NSString *dir = [p stringByDeletingLastPathComponent];
+        [[NSFileManager defaultManager] createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:NULL];
+        [check writeToFile:p atomically:YES];
+        chown([p fileSystemRepresentation], 501, 501);
+        chmod([p fileSystemRepresentation], 0644);
+    }
+}
+
+- (void)runCheck:(PSSpecifier *)spec {
+    NSDictionary *st = [self readStatus];
+    NSString *uiopen = [self executableAt:@[
+        @"/usr/bin/uiopen",
+        @"/var/jb/usr/bin/uiopen",
+        @"/rootfs/usr/bin/uiopen",
+        @"/usr/local/bin/uiopen",
+        @"/var/jb/usr/local/bin/uiopen"
+    ]];
+    NSString *openCmd = [self executableAt:@[
+        @"/usr/bin/open",
+        @"/var/jb/usr/bin/open",
+        @"/rootfs/usr/bin/open"
+    ]];
+    NSMutableArray<NSString *> *launcherPaths = [NSMutableArray arrayWithArray:@[
+        @"/var/jb/usr/bin/hbwxrobot-open",
+        @"/usr/bin/hbwxrobot-open",
+        @"/rootfs/usr/bin/hbwxrobot-open"
+    ]];
+    NSString *apps = @"/var/containers/Bundle/Application";
+    for (NSString *name in [[NSFileManager defaultManager] contentsOfDirectoryAtPath:apps error:NULL]) {
+        if (![name hasPrefix:@".jbroot-"]) continue;
+        [launcherPaths addObject:[[apps stringByAppendingPathComponent:name]
+            stringByAppendingPathComponent:@"usr/bin/hbwxrobot-open"]];
+    }
+    NSString *launcher = [self executableAt:launcherPaths];
+    NSString *uikit = [self uikittoolsStatus];
+    BOOL daemon = [self daemonRunningWithLock];
+    BOOL launchd = [self launchDaemonInstalled];
+
+    NSString *build = [self stringValue:st key:@"Build" fallback:@"无"];
+    NSString *lastRun = [self stringValue:st key:@"LastRun" fallback:@"无"];
+    NSString *bundle = [self stringValue:st key:@"Bundle" fallback:@"未识别"];
+    NSString *wechatPid = [self stringValue:st key:@"PID" fallback:@"-"];
+    NSNumber *hbNum = st[@"HeartbeatAge"];
+    NSNumber *lastEpoch = st[@"LastRunEpoch"];
+    double now = [[NSDate date] timeIntervalSince1970];
+    double statusAge = lastEpoch ? now - [lastEpoch doubleValue] : -1;
+    NSInteger hb = hbNum ? [hbNum integerValue] : -1;
+
+    NSMutableString *issues = [NSMutableString string];
+    if (!uiopen && !launcher) [issues appendString:@"uiopen未安装；"];
+    if (!openCmd && !launcher) [issues appendString:@"open未安装；"];
+    if (!daemon) [issues appendString:@"看门狗守护进程未运行；"];
+    if (!st) [issues appendString:@"没有状态文件；"];
+    if (statusAge > 180) [issues appendString:@"状态超过180秒没更新；"];
+    if (hb > 120) [issues appendString:@"插件心跳超过120秒；"];
+    if (!launchd) [issues appendString:@"LaunchDaemon未安装；"];
+
+    NSString *summary = issues.length ? [NSString stringWithFormat:@"⚠️ %@", issues] : @"✅ 全部正常";
+    NSString *details = [NSString stringWithFormat:
+        @"uiopen: %@\n"
+         "open: %@\n"
+         "内置 launcher: %@\n"
+         "uikittools: %@\n"
+         "看门狗守护: %@\n"
+         "LaunchDaemon: %@\n"
+         "状态版本: %@\n"
+         "最近检查: %@（%.0f 秒前）\n"
+         "插件心跳: %ld 秒前\n"
+         "目标微信: %@  PID %@",
+        uiopen ? [NSString stringWithFormat:@"已安装（%@）", uiopen] : @"未安装",
+        openCmd ? [NSString stringWithFormat:@"已安装（%@）", openCmd] : @"未安装",
+        launcher ? [NSString stringWithFormat:@"已安装（%@）", launcher] : @"未安装",
+        uikit,
+        daemon ? @"运行中（锁已占用）" : @"未运行（锁未被占用）",
+        launchd ? @"已安装" : @"未安装",
+        build, lastRun, statusAge, (long)hb, bundle, wechatPid];
+
+    NSDateFormatter *fmt = [[NSDateFormatter alloc] init];
+    fmt.dateFormat = @"yyyy-MM-dd HH:mm:ss";
+    NSString *stamp = [fmt stringFromDate:[NSDate date]];
+    NSString *bundleVersion = [[NSBundle bundleForClass:[self class]] objectForInfoDictionaryKey:@"CFBundleShortVersionString"] ?: @"1.6.4";
+
+    NSDictionary *check = @{
+        @"Timestamp": stamp,
+        @"TimestampEpoch": @((long long)now),
+        @"Build": bundleVersion,
+        @"UiOpen": uiopen ? uiopen : @"未安装",
+        @"UiOpenPath": uiopen ? uiopen : @"",
+        @"Launcher": launcher ? @"已安装" : @"未安装",
+        @"LauncherPath": launcher ? launcher : @"",
+        @"Open": openCmd ? openCmd : @"未安装",
+        @"OpenPath": openCmd ? openCmd : @"",
+        @"UIKittools": uikit,
+        @"Daemon": daemon ? @"运行中" : @"未运行",
+        @"LaunchDaemon": launchd ? @"已安装" : @"未安装",
+        @"StatusBuild": build,
+        @"LastRun": lastRun,
+        @"StatusAge": @((long)statusAge),
+        @"HeartbeatAge": @((long)hb),
+        @"Bundle": bundle,
+        @"PID": wechatPid,
+        @"Overall": issues.length ? @"warn" : @"ok",
+        @"Summary": summary,
+        @"Details": details
+    };
+    [self writeCheck:check];
+    self.check = check;
+    [self loadStatus];
+    [self reload];
+
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"检测完成"
+                                                                   message:[NSString stringWithFormat:@"%@\n\n%@", summary, details]
+                                                            preferredStyle:UIAlertControllerStyleAlert];
+    [alert addAction:[UIAlertAction actionWithTitle:@"知道了" style:UIAlertActionStyleDefault handler:nil]];
+    [self presentViewController:alert animated:YES completion:nil];
+}
+
+#pragma mark - 列表
+
+- (NSArray *)specifiers {
+    if (!_specifiers) {
+        [self loadStatus];
+        NSMutableArray *s = [NSMutableArray array];
+
+        [s addObject:[PSSpecifier groupSpecifierWithName:@"看门狗状态"]];
+        [s addObject:[self textCell:@"看门狗版本" get:@selector(buildText:)]];
+        [s addObject:[self textCell:@"运行状态" get:@selector(statusText:)]];
+        [s addObject:[self textCell:@"最近检查" get:@selector(lastRunText:)]];
+        [s addObject:[self textCell:@"插件心跳" get:@selector(heartbeatText:)]];
+        [s addObject:[self textCell:@"最近动作" get:@selector(detailText:)]];
+
+        [s addObject:[PSSpecifier groupSpecifierWithName:@"微信"]];
+        [s addObject:[self textCell:@"目标 Bundle" get:@selector(bundleText:)]];
+        [s addObject:[self textCell:@"进程 PID" get:@selector(pidText:)]];
+
+        PSSpecifier *button = [PSSpecifier preferenceSpecifierNamed:@"刷新状态"
+                                                              target:self
+                                                                 set:nil
+                                                                 get:nil
+                                                              detail:nil
+                                                                cell:PSButtonCell
+                                                                edit:nil];
+        button->action = @selector(refreshStatus:);
+        [s addObject:button];
+
+        PSSpecifier *checkButton = [PSSpecifier preferenceSpecifierNamed:@"一键检测"
+                                                                 target:self
+                                                                    set:nil
+                                                                    get:nil
+                                                                 detail:nil
+                                                                   cell:PSButtonCell
+                                                                   edit:nil];
+        checkButton->action = @selector(runCheck:);
+        [s addObject:[PSSpecifier groupSpecifierWithName:@"检测工具"]];
+        [s addObject:checkButton];
+        [s addObject:[self textCell:@"检测结果" get:@selector(checkSummary:)]];
+        [s addObject:[self textCell:@"检测时间" get:@selector(checkTime:)]];
+        [s addObject:[self textCell:@"检测详情" get:@selector(checkDetails:)]];
+
+        PSSpecifier *footer = [PSSpecifier groupSpecifierWithName:@""];
+        [footer setProperty:@"一键检测直接在当前页面完成，不依赖看门狗守护进程。会同时检查 uiopen/open、内置 launcher（含全部 jbroot）、uikittools、守护进程锁、LaunchDaemon、状态文件和插件心跳。"
+                   forKey:PSFooterTextGroupKey];
+        [s addObject:footer];
+
+        _specifiers = s;
+    }
+    return _specifiers;
+}
+
+- (void)refreshStatus:(PSSpecifier *)spec {
+    [self loadStatus];
+    [self loadCheck];
+    [self reload];
+}
+
+- (void)viewWillAppear:(BOOL)animated {
+    [super viewWillAppear:animated];
+    [self loadStatus];
+    [self reload];
+}
+
+@end

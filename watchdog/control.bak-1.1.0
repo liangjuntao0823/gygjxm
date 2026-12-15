@@ -1,0 +1,9 @@
+Package: com.hb.wxrobot.watchdog
+Name: 微信机器人看门狗
+Version: 1.1.0
+Architecture: iphoneos-arm64
+Description: 外部 LaunchDaemon 看门狗：检测 HBWxRobot 的轮询心跳，微信被挂起或被杀时自动 SIGCONT/重启微信；设置 App 内有状态入口。仅用于 rootless（隐根）越狱。
+Maintainer: 房东本人
+Author: 房东本人
+Section: Tweaks
+Depends: firmware (>= 14.0), com.hb.wxrobot (>= 0.5.6)

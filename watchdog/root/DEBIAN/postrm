@@ -1,0 +1,8 @@
+#!/bin/sh
+PLIST=/var/jb/Library/LaunchDaemons/com.hb.wxrobot.watchdog.plist
+LAUNCHCTL=$(command -v launchctl 2>/dev/null || echo /var/jb/usr/bin/launchctl)
+if [ -x "$LAUNCHCTL" ] && [ -f "$PLIST" ]; then
+    "$LAUNCHCTL" bootout system "$PLIST" >/dev/null 2>&1 || \
+        "$LAUNCHCTL" unload -w "$PLIST" >/dev/null 2>&1 || true
+fi
+exit 0
