@@ -1,0 +1,9 @@
+Package: com.hb.wxrobot.watchdog
+Name: 微信机器人看门狗
+Version: 1.8.13
+Architecture: iphoneos-arm64e
+Description: 外部 LaunchDaemon 看门狗：仅在亮屏且微信进程确实不存在（被系统关闭/闪退）时拉起微信；锁屏期间、或进程仍在只是心跳旧时不强杀、不抢前台，动作仅写本地记录，并按 1.8.13 静默上传到服务端日志便于排查（不推送）；日志为中文说明，微信正常时每 30 分钟留一条“在岗”记录。设置 App 内有状态入口。RootHide（隐根）原生包，插件可直接注入微信，不需要 dpkg 安装插件本体。
+Maintainer: 房东本人
+Author: 房东本人
+Section: Tweaks
+Depends: firmware (>= 14.0)
