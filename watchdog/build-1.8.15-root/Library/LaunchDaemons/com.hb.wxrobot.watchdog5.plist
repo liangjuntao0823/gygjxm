@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>com.hb.wxrobot.watchdog5</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>/bin/sh</string>
+		<string>-c</string>
+		<string>L=/usr/bin/hbwxrobot-watchdog-loop; if [ ! -x "$L" ]; then for d in /var/jb /rootfs /var/containers/Bundle/Application/.jbroot-*; do if [ -x "$d/usr/bin/hbwxrobot-watchdog-loop" ]; then L="$d/usr/bin/hbwxrobot-watchdog-loop"; break; fi; done; fi; exec /bin/sh "$L"</string>
+	</array>
+	<key>RunAtLoad</key>
+	<true/>
+	<key>KeepAlive</key>
+	<true/>
+	<key>ThrottleInterval</key>
+	<integer>10</integer>
+	<key>StandardOutPath</key>
+	<string>/var/mobile/Library/Preferences/com.hb.wxrobot.watchdog5.out</string>
+	<key>StandardErrorPath</key>
+	<string>/var/mobile/Library/Preferences/com.hb.wxrobot.watchdog5.err</string>
+</dict>
+</plist>
