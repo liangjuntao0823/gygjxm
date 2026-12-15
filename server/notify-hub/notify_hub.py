@@ -816,12 +816,23 @@ class HubRuntime:
                 "updatedAt": str(b.get("boundAt") or ucfg.get("updatedAt") or ""),
             })
         ident = self.robot_identity()
+        qq = getattr(self, "robot_queue", None)
+        qd = getattr(qq, "doc", {}) if qq is not None else {}
+        qd = qd if isinstance(qd, dict) else {}
+        # 1.8.13 起插件每轮拉队列都会上报自身微信号/昵称：后台单独一行只读展示，
+        # 不再只能从可编辑的“机器人微信昵称”输入框里猜。
+        robot_self = {
+            "wxidMasked": self._robot_mask_wxid(str(qd.get("lastSelfUsr") or "")),
+            "name": str(qd.get("lastWxName") or "")[:80],
+            "at": str(qd.get("lastPresenceAt") or ""),
+        }
         house = self._robot_house_group_detail(doc)
         return {"ok": True, "enabled": enabled,
                 "online": online, "queue": st,
                 "robotWxId": ident.get("wxid", ""),
                 "robotWxIdMasked": ident.get("wxidMasked", ""),
                 "robotName": ident.get("name", ""),
+                "robotSelf": robot_self,
                 "modules": {m: ((cfg.get("modules") or {}).get(m, True) is not False)
                             for m in ROBOT_MODULES},
                 "houseGroupId": house["groupId"],

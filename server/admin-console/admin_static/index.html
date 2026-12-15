@@ -1300,6 +1300,7 @@ tbody td .subtitle{font-size:9.5px;color:var(--faint);margin-top:2px}
             <div class="card">
               <div class="card-head"><div class="card-title"><b>微信机器人通道</b><span>房源动态发指定群；电表/经营/待办/系统通知直接私聊到用户绑定的微信</span></div><div class="page-actions"><button class="btn ghost sm" id="robot-refresh">刷新队列</button></div></div>
               <div id="robot-status" class="hint-box" style="margin-top:10px">加载中…</div>
+              <div id="robot-self" class="hint-box" style="margin-top:8px;display:none"></div>
               <div class="field" style="margin-top:12px"><label>房源播报群（房源板块必填）</label><input id="robot-house-group" placeholder="点插件「重新抓取当前群」会自动写回这里" maxlength="256"><div class="subtitle" id="robot-house-meta" style="margin-top:6px">所有房源动态都发到这个群；插件抓群后自动同步，也可在这里手工填。</div></div>
               <div class="form-grid" style="margin-top:12px">
                 <div class="field"><label>通道总开关</label><label class="chk" style="height:36px;border:1px solid var(--line);border-radius:9px;padding:0 10px"><input type="checkbox" id="robot-enabled"> 开启微信机器人通道</label><div class="subtitle" style="margin-top:6px">关闭后业务推送不再写入机器人队列，已入队消息仍可被插件拉走</div></div>
@@ -3875,6 +3876,19 @@ async function loadRobot(){
   }
   if($('robot-wxid'))$('robot-wxid').value=d.robotWxId||'';
   if($('robot-name'))$('robot-name').value=d.robotName||'';
+  // 插件自己上报的“我是谁”：只读一行，和上面的可编辑展示字段分开，避免把上报值当配置保存。
+  if($('robot-self')){
+    const rs=d.robotSelf||{};
+    if(rs.name||rs.wxidMasked){
+      $('robot-self').style.display='';
+      $('robot-self').innerHTML='<b>插件实际上报的机器人：</b>'+esc(rs.name||'（没取到昵称）')
+        +(rs.wxidMasked?`（${esc(rs.wxidMasked)}）`:'')
+        +(rs.at?`<span class="subtitle"> · 最后上报 ${esc(rs.at)}</span>`:'')
+        +'<div class="subtitle" style="margin-top:4px">这条由手机插件自己上报，不用手填；昵称取的是机器人微信当前昵称。</div>';
+    }else{
+      $('robot-self').style.display='none';$('robot-self').innerHTML='';
+    }
+  }
   renderRobotUsers(d.users||[]);
   const online=!!q.online;
   const age=Number(q.pullAgeSec??-1);
@@ -4005,6 +4019,32 @@ async function saveCloudConfig(){
   }catch(e){if(msg)msg.textContent='保存失败：'+(e.message||e);}
 }
 function rlLevelTag(lv){const m={error:'r',warn:'a',info:'g',debug:'gray'};return '<span class="tag '+(m[lv]||'gray')+'">'+esc(lv||'info')+'</span>';}
+function rlEventName(r){
+  const ev=String(r.event||'');
+  const m={'watchdog_action':'看门狗动作（旧格式）','watchdog_alive_ok':'看门狗：在岗检查',
+           'watchdog_alive_skip':'看门狗：心跳暂停','watchdog_relaunch':'看门狗：拉起微信',
+           'plugin_log':'插件日志'};
+  return m[ev]||ev;
+}
+// 看门狗旧包把整条 JSON 当内容传上来，人看不懂；这里翻成一句大白话。
+function rlDetail(r){
+  const ev=String(r.event||''),msg=String(r.msg||''),src=String(r.source||'');
+  if(ev==='watchdog_action'||(src==='watchdog'&&msg.trim().charAt(0)==='{')){
+    let o=null;try{o=JSON.parse(msg);}catch(e){o=null;}
+    if(o&&typeof o==='object'){
+      const act=String(o.action||''),res=String(o.result||'ok');
+      const age=Number(o.age||0),pid=Number(o.pid||0),reason=String(o.reason||'');
+      let txt='';
+      if(act==='alive_ok')txt='微信运行正常，心跳 '+age+' 秒，没动手';
+      else if(act==='alive_skip')txt='微信进程还在'+(pid?'（pid '+pid+'）':'')+'，心跳暂停 '+age+' 秒；没杀、也没抢前台';
+      else if(act==='relaunch')txt='微信不在运行，'+(res==='ok'?'亮屏已自动拉起成功':'拉起失败（launcher 没起来）')+'，当时心跳中断 '+age+' 秒';
+      else txt='看门狗动作：'+(act||'未知')+'（结果 '+res+(reason?'，原因 '+reason:'')+'）';
+      return esc(txt)+'<div class="subtitle">'+esc(String(o.ts||''))+' · 构建 '+esc(String(o.build||'-'))+'</div>';
+    }
+    return esc(msg);
+  }
+  return esc(msg)+rlCtxExtra(r);
+}
 function rlCtxExtra(r){
   // 内容列已经显示 msg；ctx 若只是同一条事件的原样 JSON，就不要再重复一遍。
   if(!r.ctx)return '';
@@ -4037,10 +4077,10 @@ async function loadRobotLogs(){
     if(!d.items||!d.items.length){tb.innerHTML='<tr><td colspan="5" class="muted">没有匹配日志</td></tr>';return;}
     tb.innerHTML=d.items.map(function(r){
       const who=esc((r.source||'')+' / '+(r.device||'')+(r.appVersion?(' v'+r.appVersion):''));
-      const detail=esc(r.msg||'')+rlCtxExtra(r);
+      const detail=rlDetail(r);
       return '<tr><td style="white-space:nowrap">'+esc(r.recvAt||r.ts||'')+'</td>'+
         '<td style="white-space:nowrap">'+who+'</td><td>'+rlLevelTag(r.level)+'</td>'+
-        '<td style="white-space:nowrap">'+esc(r.event||'')+'</td><td style="min-width:260px">'+detail+'</td></tr>';
+        '<td style="white-space:nowrap">'+esc(rlEventName(r))+'</td><td style="min-width:260px">'+detail+'</td></tr>';
     }).join('');
   }catch(e){if(cnt)cnt.textContent='查询失败：'+(e.message||e);}
 }
