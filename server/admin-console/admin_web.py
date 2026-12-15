@@ -110,15 +110,22 @@ def _send_inline_file(handler: Any, status: int, body: bytes, filename: str,
 
 
 def _read_body(handler: Any) -> dict[str, Any]:
+    # 每个请求体只读取一次：POST 路由统一预读后，各业务分支再取时直接复用缓存。
+    # 否则 keep-alive 连接里残留的 "{}" 会被下一次请求行拼成 "{}GET ..."，触发 501。
+    if hasattr(handler, "_admin_json_body"):
+        return handler._admin_json_body
+    body: dict[str, Any] = {}
     try:
         length = int(handler.headers.get("Content-Length") or 0)
-        if length <= 0:
-            return {}
-        raw = handler.rfile.read(min(length, 1_000_000))
-        obj = json.loads(raw.decode("utf-8", "replace"))
-        return obj if isinstance(obj, dict) else {}
+        if length > 0:
+            raw = handler.rfile.read(min(length, 1_000_000))
+            obj = json.loads(raw.decode("utf-8", "replace"))
+            if isinstance(obj, dict):
+                body = obj
     except Exception:
-        return {}
+        body = {}
+    handler._admin_json_body = body
+    return body
 
 
 def _notify(admin: Any, scope: str, module: str, title: str, body: str,
@@ -267,6 +274,10 @@ def route_request(handler: Any, method: str, path: str, admin: Any) -> bool:
     if not path.startswith(PREFIX):
         return False
 
+    # POST 请求统一先消费请求体，避免 keep-alive 复用连接时污染下一条请求行。
+    if str(method).upper() == "POST":
+        _read_body(handler)
+
     # 静态页
     if method == "GET" and path in (PREFIX, PREFIX + "/", PREFIX + "/index.html"):
         _serve_static(handler)
@@ -386,12 +397,44 @@ def route_request(handler: Any, method: str, path: str, admin: Any) -> bool:
             limit = 10
         _send_json(handler, 200, empty.status(report_limit=limit))
         return True
+    if path == PREFIX + "/api/meter/empty/progress" and method == "GET":
+        empty = getattr(admin, "empty", None)
+        if empty is None:
+            _send_json(handler, 503, {"ok": False, "error": "empty_unavailable"})
+            return True
+        q = urllib.parse.parse_qs(urllib.parse.urlparse(handler.path).query)
+        state = str((q.get("state") or ["all"])[0])
+        try:
+            plimit = int((q.get("limit") or ["5000"])[0])
+            poffset = int((q.get("offset") or ["0"])[0])
+        except (TypeError, ValueError):
+            plimit, poffset = 5000, 0
+        _send_json(handler, 200, empty.progress(
+            status_filter=state, limit=plimit, offset=poffset))
+        return True
     if path.startswith(PREFIX + "/api/meter/empty/report/") and method == "GET":
         empty = getattr(admin, "empty", None)
         if empty is None:
             _send_json(handler, 503, {"ok": False, "error": "empty_unavailable"})
             return True
-        rid = urllib.parse.unquote(path[len(PREFIX + "/api/meter/empty/report/"):].strip("/"))
+        raw = urllib.parse.unquote(
+            path[len(PREFIX + "/api/meter/empty/report/"):].strip("/"))
+        # /report/<id>/pdf 走文件下载；其余按 JSON 报告详情处理。
+        if raw.endswith("/pdf"):
+            rid = raw[:-4].strip("/")
+            try:
+                pdf_bytes = empty.report_pdf(rid)
+            except RuntimeError as exc:
+                _send_json(handler, 503, {
+                    "ok": False, "error": "pdf_unavailable", "detail": str(exc)})
+                return True
+            if not pdf_bytes:
+                _send_json(handler, 404, {"ok": False, "error": "report_not_found"})
+                return True
+            _send_file(handler, 200, pdf_bytes,
+                       f"空房检测报告-{rid}.pdf", "application/pdf")
+            return True
+        rid = raw
         res = empty.report(rid)
         _send_json(handler, 200 if res.get("ok") else 404, res)
         return True
@@ -417,7 +460,8 @@ def route_request(handler: Any, method: str, path: str, admin: Any) -> bool:
         action = path.rsplit("/", 1)[-1]
         body = _read_body(handler)
         if action == "start":
-            res = empty.start(body if isinstance(body, dict) else {})
+            res = empty.start(body if isinstance(body, dict) else {},
+                              operator=username, trigger="manual")
         else:
             res = getattr(empty, action)()
         if res.get("ok"):

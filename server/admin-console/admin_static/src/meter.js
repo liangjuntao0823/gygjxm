@@ -822,6 +822,8 @@ function renderEmptyHouse(data){
   $('eh-status').innerHTML=ehStatusText(t);
   const pct=t&&t.total?Math.min(100,Math.round((t.done||0)*100/t.total)):0;
   $('eh-progress-bar').style.width=pct+'%';
+  const ehPb=$('eh-progress-btn');
+  if(ehPb)ehPb.style.display=(t&&(t.status==='running'||t.status==='paused'))?'':'none';
   const reports=EMPTY_HOUSE.reports||[];
   $('eh-report-table').querySelector('tbody').innerHTML=reports.map(r=>{
     const s=r.summary||{};
@@ -875,24 +877,220 @@ async function ehControl(action){
   if(!r.ok){toast('操作失败：'+(r.error||'未知错误'),true);return}
   toast({pause:'已暂停',resume:'已继续',stop:'已停止'}[action]||'操作完成');loadEmptyHouse();
 }
+let EH_REPORT=null;
+let EH_REPORT_TAB='all';
+let EH_REPORT_Q='';
+const EH_RESULT_TABS=[['all','全部'],['疑似空房','疑似空房'],['有人居住','有人居住'],['数据不足','数据不足'],['读取失败','读取失败']];
+function ehFmtDuration(sec){
+  sec=Math.max(0,Math.floor(Number(sec)||0));
+  if(sec<60)return sec+' 秒';
+  const m=Math.floor(sec/60),s=sec%60;
+  if(m<60)return m+' 分'+(s?(' '+s+' 秒'):'');
+  return Math.floor(m/60)+' 时 '+(m%60)+' 分';
+}
+function ehResultTag(result){
+  const map={'疑似空房':'amber','有人居住':'g','数据不足':'gray','读取失败':'red'};
+  const cls=map[result]||'gray';
+  return `<span class="tag ${cls}">${esc(result||'-')}</span>`;
+}
+function ehReportInfo(rep){
+  const p=rep.params||{};const stg=rep.settings||{};
+  const pv=k=>{
+    if(p[k]!==undefined&&p[k]!==null&&p[k]!=='')return p[k];
+    if(stg[k]!==undefined&&stg[k]!==null&&stg[k]!=='')return stg[k];
+    return '-';
+  };
+  const scope=(rep.scope&&rep.scope.text)||(rep.mode==='all'?'全库所有电表':'-');
+  const gap=rep.mode==='area'?pv('meterGapMinutes'):pv('fullGapMinutes');
+  const dur=rep.durationText||ehFmtDuration(
+    (rep.startedAt&&rep.endedAt)?(rep.endedAt-rep.startedAt):0);
+  const items=[
+    ['检测对象',scope],
+    ['检测模式',`${rep.modeName||'-'} · ${rep.statusName||rep.status||'-'}`],
+    ['触发方式',rep.triggerName||'手动触发'],
+    ['操作人',rep.operator||'-'],
+    ['开始时间',meterTime(rep.startedAt)],
+    ['结束时间',meterTime(rep.endedAt)],
+    ['总耗时',dur],
+    ['成功读数 / 失败上限',`${pv('refreshCount')} 次 / ${pv('singleFailLimit')} 次`],
+    ['累计 / 单次阈值',`${pv('totalThreshold')} 度 / ${pv('singleThreshold')} 度`],
+    [rep.mode==='area'?'两表间隔 / 复测周期':'相邻表间隔',
+      rep.mode==='area'?`${gap} 分钟 / ${pv('areaRefreshDays')} 天`:`${gap} 分钟`],
+  ];
+  return `<div class="eh-info-grid">${items.map(([k,v])=>
+    `<div class="eh-info"><span>${esc(k)}</span><b>${esc(v)}</b></div>`).join('')}</div>`;
+}
+function ehRenderReportRows(){
+  const tb=$('eh-report-rows');
+  if(!tb||!EH_REPORT)return;
+  const q=EH_REPORT_Q.trim().toLowerCase();
+  let rows=EH_REPORT.rows||[];
+  if(EH_REPORT_TAB!=='all')rows=rows.filter(x=>x.result===EH_REPORT_TAB);
+  if(q)rows=rows.filter(x=>`${x.uid||''} ${x.room||''} ${x.reason||''}`.toLowerCase().includes(q));
+  tb.innerHTML=rows.map(x=>`<tr>
+      <td><code>${esc(x.uid)}</code><div class="subtitle">${esc(x.room)}</div></td>
+      <td>${ehResultTag(x.result)}</td>
+      <td class="muted eh-reason">${esc(x.reason)}</td>
+      <td>${x.success||0}</td>
+    </tr>`).join('')
+    ||'<tr><td colspan="4"><div class="empty">没有符合条件的明细</div></td></tr>';
+  const cnt=$('eh-report-shown');
+  if(cnt)cnt.textContent=`显示 ${rows.length} / ${(EH_REPORT.rows||[]).length} 块`;
+}
+function ehSetReportTab(tab){
+  EH_REPORT_TAB=tab;
+  document.querySelectorAll('.eh-tab[data-r]').forEach(b=>
+    b.classList.toggle('on',b.dataset.r===tab));
+  ehRenderReportRows();
+}
+function ehReportSearch(v){EH_REPORT_Q=v||'';ehRenderReportRows()}
+async function ehExportPdf(btn){
+  if(!EH_REPORT||!EH_REPORT.id)return;
+  const id=EH_REPORT.id;
+  try{
+    if(btn){btn.disabled=true;btn.textContent='生成中…'}
+    const resp=await fetch('/admin/api/meter/empty/report/'+encodeURIComponent(id)+'/pdf',
+      {credentials:'same-origin'});
+    if(!resp.ok){
+      let msg='';
+      try{const j=await resp.json();msg=j.detail||j.error||''}catch(e){}
+      throw new Error(msg||('HTTP '+resp.status));
+    }
+    const blob=await resp.blob();
+    const url=URL.createObjectURL(blob);
+    const a=document.createElement('a');
+    a.href=url;a.download=`空房检测报告-${id}.pdf`;
+    document.body.appendChild(a);a.click();a.remove();
+    setTimeout(()=>URL.revokeObjectURL(url),5000);
+    toast('PDF 已开始下载');
+  }catch(e){toast('导出 PDF 失败：'+e.message,true)}
+  finally{if(btn){btn.disabled=false;btn.textContent='导出 PDF'}}
+}
 async function ehViewReport(id){
   try{
     const r=await api('/admin/api/meter/empty/report/'+encodeURIComponent(id));
     if(!r.ok)throw new Error(r.error||'读取失败');
-    const rep=r.report||{};
-    const s=rep.summary||{};
-    const rows=(rep.rows||[]).map(x=>`<tr><td><code>${esc(x.uid)}</code><div class="subtitle">${esc(x.room)}</div></td><td>${x.result==='疑似空房'?'<span class="tag amber">疑似空房</span>':x.result==='有人居住'?'<span class="tag g">有人居住</span>':'<span class="tag gray">'+esc(x.result)+'</span>'}</td><td class="muted">${esc(x.reason)}</td><td>${x.success||0}</td></tr>`).join('');
-    openModal(`<div class="modal-close"><button class="btn ghost sm" onclick="closeModal()">关闭</button></div>
-      <h3>空房检测报告 · ${esc(rep.modeName||'')}</h3>
-      <p class="subtitle">${esc(meterTime(rep.startedAt))} → ${esc(meterTime(rep.endedAt))} · 共 ${s.total||0} 块 · 疑似空房 ${s.empty||0} · 有人居住 ${s.occupied||0} · 数据不足 ${s.insufficient||0} · 读取失败 ${s.failed||0}</p>
-      <div class="table-wrap" style="max-height:480px"><table><thead><tr><th>户号 / 房号</th><th>结果</th><th>理由</th><th>成功读数</th></tr></thead><tbody>${rows||'<tr><td colspan="4"><div class="empty">报告没有明细</div></td></tr>'}</tbody></table></div>`,null,true);
+    EH_REPORT=r.report||{};
+    EH_REPORT_TAB='all';EH_REPORT_Q='';
+    const s=EH_REPORT.summary||{};
+    const tabs=EH_RESULT_TABS.map(([k,name])=>{
+      const n=k==='all'?(s.total||0):(s[{ '疑似空房':'empty','有人居住':'occupied','数据不足':'insufficient','读取失败':'failed'}[k]]||0);
+      return `<button class="eh-tab${k==='all'?' on':''}" data-r="${esc(k)}" onclick="ehSetReportTab('${esc(k)}')">${esc(name)} ${n}</button>`;
+    }).join('');
+    openModal(`<div class="modal-close">
+        <button class="btn ghost sm" id="eh-pdf-btn" onclick="ehExportPdf(this)">导出 PDF</button>
+        <button class="btn ghost sm" onclick="closeModal()">关闭</button>
+      </div>
+      <h3>空房检测报告 · ${esc(EH_REPORT.modeName||'')}</h3>
+      ${ehReportInfo(EH_REPORT)}
+      <div class="eh-filter-bar">
+        <div class="eh-tabs">${tabs}</div>
+        <input class="eh-search" placeholder="搜索户号 / 房号 / 理由" oninput="ehReportSearch(this.value)">
+      </div>
+      <div class="eh-shown muted" id="eh-report-shown"></div>
+      <div class="table-wrap"><table><thead><tr><th>户号 / 房号</th><th>结果</th><th>判定理由</th><th>成功读数</th></tr></thead>
+        <tbody id="eh-report-rows"></tbody></table></div>`,null,true,false,true);
+    ehRenderReportRows();
   }catch(e){toast('报告读取失败：'+e.message,true)}
+}
+
+/* ---- 进行中任务的详细进度 ---- */
+let EH_PROG_TIMER=null;
+let EH_PROG_TAB='all';
+const EH_PROG_TABS=[['all','全部'],['completed','已完成'],['failed','失败跳过'],['retrying','重试中'],['waiting','等待中']];
+function ehProgStateTag(st){
+  const map={completed:['g','已完成'],failed:['red','失败跳过'],retrying:['amber','失败重试'],waiting:['blue','等待中']};
+  const [cls,name]=map[st]||['gray',st];
+  return `<span class="tag ${cls}">${name}</span>`;
+}
+function ehProgNextText(x,now){
+  if(x.state==='completed')return '已完成';
+  if(x.state==='failed')return '已跳过';
+  if(x.state==='retrying')return x.failStreak?`连续失败 ${x.failStreak} 次，将重试`:'等待重试';
+  if(x.dueInSec>0)return `${ehFmtDuration(x.dueInSec)}后开始`;
+  return x.nextAt?meterTime(x.nextAt):'排队中';
+}
+function ehRenderProgress(r){
+  const head=$('eh-progress-head'),tb=$('eh-progress-rows'),tabs=$('eh-prog-tabs');
+  if(!head||!tb)return;
+  const t=r.task||{};const c=r.counts||{};const now=r.now||Date.now()/1000;
+  if(!t.id){
+    head.innerHTML='<div class="empty">当前没有进行中的检测任务</div>';
+    if(tabs)tabs.innerHTML='';
+    tb.innerHTML='';
+    return;
+  }
+  const pct=t.total?Math.min(100,Math.round((t.done||0)*100/t.total)):0;
+  const running=t.status==='running';
+  const elapsed=t.startedAt?ehFmtDuration((running?now:(t.endedAt||now))-t.startedAt):'-';
+  head.innerHTML=`
+    <div class="eh-prog-top">
+      <span class="chip ${running?'green':(t.status==='paused'?'amber':'gray')}">${ehStatusText(t).split(' · ')[0]||'-'}</span>
+      <b>${esc(t.currentRoom?('正在处理 '+t.currentRoom):(t.status==='paused'?'已暂停':''))}</b>
+      <span class="muted">进度 ${t.done||0}/${t.total||0}（${pct}%）· 已用时 ${elapsed}</span>
+    </div>
+    <div class="meter-progress" style="margin:8px 0 4px"><i style="width:${pct}%"></i></div>`;
+  if(tabs){
+    tabs.innerHTML=EH_PROG_TABS.map(([k,name])=>{
+      const n=k==='all'?(t.total||0):(c[k]||0);
+      return `<button class="eh-tab${k===EH_PROG_TAB?' on':''}" data-p="${k}" onclick="ehSetProgTab('${k}')">${name} ${n}</button>`;
+    }).join('');
+  }
+  const items=r.items||[];
+  tb.innerHTML=items.map(x=>{
+    const detail=x.lastError?esc(x.lastError)
+      :(x.lastTs?`最近读数 ${meterTime(x.lastTs)} · 累计 ${x.total??'-'} 度`: '尚未读到数据');
+    return `<tr>
+      <td><code>${esc(x.uid)}</code><div class="subtitle">${esc(x.room)}</div></td>
+      <td>${ehProgStateTag(x.state)}</td>
+      <td>${x.success||0}/${r.refreshCount||'-'}</td>
+      <td>${x.failStreak||0}</td>
+      <td class="muted">${esc(ehProgNextText(x,now))}</td>
+      <td class="muted eh-reason">${detail}</td>
+    </tr>`;
+  }).join('')||'<tr><td colspan="6"><div class="empty">没有符合条件的表</div></td></tr>';
+}
+async function ehRefreshProgress(){
+  if(!$('eh-progress-rows'))return;
+  try{
+    const r=await api('/admin/api/meter/empty/progress?state='+encodeURIComponent(EH_PROG_TAB));
+    if(!r.ok)throw new Error(r.error||'读取失败');
+    if($('eh-progress-rows'))ehRenderProgress(r);
+  }catch(e){
+    const tb=$('eh-progress-rows');
+    if(tb)tb.innerHTML=`<tr><td colspan="6"><div class="empty">进度读取失败：${esc(e.message)}</div></td></tr>`;
+  }
+}
+function ehSetProgTab(k){
+  EH_PROG_TAB=k;
+  document.querySelectorAll('.eh-tab[data-p]').forEach(b=>b.classList.toggle('on',b.dataset.p===k));
+  ehRefreshProgress();
+}
+function ehOpenProgress(){
+  if(EH_PROG_TIMER){clearInterval(EH_PROG_TIMER);EH_PROG_TIMER=null}
+  EH_PROG_TAB='all';
+  openModal(`<div class="modal-close">
+      <button class="btn ghost sm" onclick="ehRefreshProgress()">刷新</button>
+      <button class="btn ghost sm" onclick="closeModal()">关闭</button>
+    </div>
+    <h3>空房检测详细进度</h3>
+    <div id="eh-progress-head" class="eh-prog-head"></div>
+    <div class="eh-filter-bar"><div class="eh-tabs" id="eh-prog-tabs"></div></div>
+    <div class="table-wrap"><table><thead><tr>
+      <th>户号 / 房号</th><th>状态</th><th>成功读数</th><th>连续失败</th><th>下一次</th><th>最近情况</th>
+    </tr></thead><tbody id="eh-progress-rows"></tbody></table></div>`,null,true,false,true);
+  ehRefreshProgress();
+  EH_PROG_TIMER=setInterval(()=>{
+    if(!$('eh-progress-rows')){clearInterval(EH_PROG_TIMER);EH_PROG_TIMER=null;return}
+    ehRefreshProgress();
+  },4000);
 }
 $('eh-save').onclick=()=>ehSave(true);
 $('eh-start').onclick=ehStart;
 $('eh-pause').onclick=()=>ehControl('pause');
 $('eh-resume').onclick=()=>ehControl('resume');
 $('eh-stop').onclick=()=>ehControl('stop');
+$('eh-progress-btn').onclick=ehOpenProgress;
 $('eh-refresh').onclick=loadEmptyHouse;
 $('eh-mode').addEventListener('change',ehSyncMode);
 ehSyncMode();

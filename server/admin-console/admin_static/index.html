@@ -56,6 +56,8 @@ code,.mono{font-family:var(--mono)}
 .auth-card .field{margin-bottom:16px}
 .auth-card .btn{height:44px;width:100%;border-radius:10px;font-size:13px}
 .auth-err{min-height:18px;color:var(--red);font-size:11px;margin-top:12px}
+/* 机器人房源群 ID 格式错误时输入框标红 */
+#robot-house-group.invalid{border-color:var(--red);background:var(--red-soft)}
 .auth-tag{display:inline-flex;align-items:center;gap:6px;height:24px;padding:0 9px;border-radius:20px;background:var(--blue-soft);color:var(--blue);font-size:10px;font-weight:700;width:max-content;margin-bottom:16px}
 
 /* ===== 应用骨架 ===== */
@@ -398,6 +400,24 @@ tbody td .subtitle{font-size:9.5px;color:var(--faint);margin-top:2px}
 .modal .box.wide.fill{display:flex;flex-direction:column;overflow:hidden}
 .modal .box.wide.fill>*{flex:0 0 auto}
 .modal .box.wide.fill>.table-wrap{flex:1 1 auto;min-height:0;max-height:none}
+/* 空房检测：报告基础信息、筛选条、详细进度 */
+.eh-info-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px 14px;margin:12px 0 4px}
+.eh-info{display:flex;flex-direction:column;gap:2px;background:#F8FAFC;border:1px solid #EEF2F7;border-radius:9px;padding:7px 10px;min-width:0}
+.eh-info span{font-size:10.5px;color:#94A3B8}
+.eh-info b{font-size:12px;color:#1F2937;font-weight:600;word-break:break-all}
+.eh-filter-bar{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin:12px 0 6px}
+.eh-tabs{display:flex;gap:6px;flex-wrap:wrap}
+.eh-tab{border:1px solid #E2E8F0;background:#fff;color:#64748B;border-radius:999px;padding:4px 11px;font-size:11.5px;line-height:1.5;cursor:pointer}
+.eh-tab:hover{border-color:#C7D2FE;color:#4338CA}
+.eh-tab.on{background:#4F46E5;border-color:#4F46E5;color:#fff}
+.eh-search{width:230px;max-width:100%;height:30px;padding:0 10px;border:1px solid #E2E8F0;border-radius:8px;font-size:12px}
+.eh-shown{font-size:11px;margin:2px 0 6px}
+.eh-reason{font-size:11.5px;line-height:1.55;white-space:normal;word-break:break-word;min-width:220px}
+.eh-prog-head{margin:10px 0 2px}
+.eh-prog-top{display:flex;align-items:center;gap:10px;flex-wrap:wrap;font-size:12px}
+.tag.amber{background:#FEF3C7;color:#B45309}
+.tag.red{background:#FEE2E2;color:#B91C1C}
+.tag.blue{background:#DBEAFE;color:#1D4ED8}
 .modal:has(.box.drawer){justify-content:flex-end;padding:0;background:rgba(15,23,42,.32)}
 .modal .box.drawer{width:min(560px,100%);height:100vh;max-height:none;margin:0;border-radius:16px 0 0 16px;padding:20px 22px;animation:slidein .2s ease-out}
 @keyframes slidein{from{transform:translateX(24px);opacity:.6}to{transform:none;opacity:1}}
@@ -1140,6 +1160,7 @@ tbody td .subtitle{font-size:9.5px;color:var(--faint);margin-top:2px}
               <button class="btn ghost sm" id="eh-pause">暂停</button>
               <button class="btn ghost sm" id="eh-resume">继续</button>
               <button class="btn ghost sm" id="eh-stop">停止</button>
+              <button class="btn ghost sm" id="eh-progress-btn" style="display:none">详细进度</button>
               <button class="btn ghost sm" id="eh-refresh">刷新状态</button>
             </div>
             <div id="eh-status" class="muted" style="margin:8px 0">读取中…</div>
@@ -1275,7 +1296,7 @@ tbody td .subtitle{font-size:9.5px;color:var(--faint);margin-top:2px}
             <div class="card">
               <div class="card-head"><div class="card-title"><b>微信机器人通道</b><span>房源动态发指定群；电表/经营/待办/系统通知直接私聊到用户绑定的微信</span></div><div class="page-actions"><button class="btn ghost sm" id="robot-refresh">刷新队列</button></div></div>
               <div id="robot-status" class="hint-box" style="margin-top:10px">加载中…</div>
-              <div class="field" style="margin-top:12px"><label>房源播报群 ID（房源板块必填）</label><input id="robot-house-group" placeholder="点插件「抓当前群」会自动写回这里" maxlength="256"><div class="subtitle" style="margin-top:6px">所有房源动态都发到这个群；插件抓群后自动同步，也可在这里手工填。</div></div>
+              <div class="field" style="margin-top:12px"><label>房源播报群（房源板块必填）</label><input id="robot-house-group" placeholder="点插件「重新抓取当前群」会自动写回这里" maxlength="256"><div class="subtitle" id="robot-house-meta" style="margin-top:6px">所有房源动态都发到这个群；插件抓群后自动同步，也可在这里手工填。</div></div>
               <div class="form-grid" style="margin-top:12px">
                 <div class="field"><label>通道总开关</label><label class="chk" style="height:36px;border:1px solid var(--line);border-radius:9px;padding:0 10px"><input type="checkbox" id="robot-enabled"> 开启微信机器人通道</label><div class="subtitle" style="margin-top:6px">关闭后业务推送不再写入机器人队列，已入队消息仍可被插件拉走</div></div>
                 <div class="field"><label>授权方式</label><div class="hint-box">插件只认「外部只读码」——4 位数字，换一只专用机器人令牌</div><div class="subtitle" style="margin-top:6px">去「服务器 → 外部只读接入」改码；8 位 App 接入码只给 App 用，不要填进插件。</div></div>
@@ -1296,6 +1317,38 @@ tbody td .subtitle{font-size:9.5px;color:var(--faint);margin-top:2px}
               </div>
               <div class="row"><button class="btn primary" id="robot-save">保存机器人设置</button><button class="btn ghost" id="robot-test">测试房源群</button><span id="robot-test-result" class="subtitle"></span></div>
               <p class="subtitle" style="margin-top:10px">验收：手机插件设置页「刷新连接状态」后，队列 pending 应下降；房源测试消息进播报群，用户测试消息进对应微信私聊。插件日志在手机微信 Documents/HBWxRobot.log，设置页可一键导出。</p>
+              <details id="robot-cloud-box" style="margin-top:14px;border-top:1px solid var(--line);padding-top:12px">
+                <summary style="cursor:pointer;font-weight:600;font-size:13px">云端配置与设备日志（插件 / 看门狗）</summary>
+                <div class="subtitle" style="margin:8px 0 10px">配置保存在服务器并下发给新版插件；服务器地址、接入码、机器人令牌、绑定微信不在此下发。设备日志默认脱敏，服务器保留天数可配。</div>
+                <div class="form-grid">
+                  <div class="field"><label>插件轮询间隔（秒，2-60）</label><input id="rc-poll" type="number" min="2" max="60"></div>
+                  <div class="field"><label>日志级别</label><select id="rc-level"><option value="debug">debug（最详细）</option><option value="info">info</option><option value="warn">warn</option><option value="error">error</option></select></div>
+                  <div class="field"><label>日志保留天数（1-90）</label><input id="rc-retain" type="number" min="1" max="90"></div>
+                  <div class="field"><label>单批上报条数（1-200）</label><input id="rc-batch" type="number" min="1" max="200"></div>
+                  <div class="field"><label>最多隔多少秒上报（5-600）</label><input id="rc-flush" type="number" min="5" max="600"></div>
+                  <div class="field"><label>失败退避（只读）</label><input id="rc-backoff" readonly style="opacity:.7"></div>
+                </div>
+                <div class="form-grid">
+                  <div class="field"><label class="chk" style="height:36px;border:1px solid var(--line);border-radius:9px;padding:0 10px"><input type="checkbox" id="rc-log-upload"> 允许插件上报日志</label></div>
+                  <div class="field"><label class="chk" style="height:36px;border:1px solid var(--line);border-radius:9px;padding:0 10px"><input type="checkbox" id="rc-wd-upload"> 看门狗静默上报日志（不推送）</label></div>
+                  <div class="field"><label class="chk" style="height:36px;border:1px solid var(--line);border-radius:9px;padding:0 10px"><input type="checkbox" id="rc-wd-alert"> 看门狗自己发告警（建议关，避免与机器人掉线通知重复）</label></div>
+                  <div class="field"><label class="chk" style="height:36px;border:1px solid var(--line);border-radius:9px;padding:0 10px"><input type="checkbox" id="rc-wd-screen"> 锁屏时也强拉微信（建议关，锁屏不强拉）</label></div>
+                  <div class="field"><label class="chk" style="height:36px;border:1px solid var(--line);border-radius:9px;padding:0 10px"><input type="checkbox" id="rc-feat-card"> 群设置卡片（群名+群号尾号+重新抓取）</label></div>
+                  <div class="field"><label class="chk" style="height:36px;border:1px solid var(--line);border-radius:9px;padding:0 10px"><input type="checkbox" id="rc-feat-nick"> 昵称/机型/版本上报</label></div>
+                  <div class="field"><label class="chk" style="height:36px;border:1px solid var(--line);border-radius:9px;padding:0 10px"><input type="checkbox" id="rc-feat-serial"> 发送串行化（防并发重入）</label></div>
+                </div>
+                <div class="row"><button class="btn primary sm" id="rc-save">保存云端配置</button><span id="rc-msg" class="subtitle"></span></div>
+                <div class="divider"></div>
+                <div class="row" style="gap:8px;flex-wrap:wrap">
+                  <select id="rl-source" style="max-width:130px"><option value="">全部来源</option><option value="plugin">机器人插件</option><option value="watchdog">看门狗</option></select>
+                  <select id="rl-level" style="max-width:120px"><option value="">全部级别</option><option value="info">info</option><option value="warn">warn</option><option value="error">error</option><option value="debug">debug</option></select>
+                  <input id="rl-q" placeholder="搜事件/内容关键词，如 send_fail、掉线" style="max-width:240px">
+                  <input id="rl-date" type="date" style="max-width:160px">
+                  <button class="btn ghost sm" id="rl-search">查询日志</button>
+                  <span id="rl-count" class="subtitle"></span>
+                </div>
+                <div class="table-wrap" style="margin-top:8px;max-height:360px;overflow:auto"><table id="robot-logs"><thead><tr><th>时间</th><th>来源/设备</th><th>级别</th><th>事件</th><th>内容</th></tr></thead><tbody><tr><td colspan="5" class="muted">展开后点“查询日志”。需插件/看门狗升级到支持上报的版本。</td></tr></tbody></table></div>
+              </details>
             </div>
           </div>
         </section>
@@ -3375,6 +3428,8 @@ function renderEmptyHouse(data){
   $('eh-status').innerHTML=ehStatusText(t);
   const pct=t&&t.total?Math.min(100,Math.round((t.done||0)*100/t.total)):0;
   $('eh-progress-bar').style.width=pct+'%';
+  const ehPb=$('eh-progress-btn');
+  if(ehPb)ehPb.style.display=(t&&(t.status==='running'||t.status==='paused'))?'':'none';
   const reports=EMPTY_HOUSE.reports||[];
   $('eh-report-table').querySelector('tbody').innerHTML=reports.map(r=>{
     const s=r.summary||{};
@@ -3428,24 +3483,220 @@ async function ehControl(action){
   if(!r.ok){toast('操作失败：'+(r.error||'未知错误'),true);return}
   toast({pause:'已暂停',resume:'已继续',stop:'已停止'}[action]||'操作完成');loadEmptyHouse();
 }
+let EH_REPORT=null;
+let EH_REPORT_TAB='all';
+let EH_REPORT_Q='';
+const EH_RESULT_TABS=[['all','全部'],['疑似空房','疑似空房'],['有人居住','有人居住'],['数据不足','数据不足'],['读取失败','读取失败']];
+function ehFmtDuration(sec){
+  sec=Math.max(0,Math.floor(Number(sec)||0));
+  if(sec<60)return sec+' 秒';
+  const m=Math.floor(sec/60),s=sec%60;
+  if(m<60)return m+' 分'+(s?(' '+s+' 秒'):'');
+  return Math.floor(m/60)+' 时 '+(m%60)+' 分';
+}
+function ehResultTag(result){
+  const map={'疑似空房':'amber','有人居住':'g','数据不足':'gray','读取失败':'red'};
+  const cls=map[result]||'gray';
+  return `<span class="tag ${cls}">${esc(result||'-')}</span>`;
+}
+function ehReportInfo(rep){
+  const p=rep.params||{};const stg=rep.settings||{};
+  const pv=k=>{
+    if(p[k]!==undefined&&p[k]!==null&&p[k]!=='')return p[k];
+    if(stg[k]!==undefined&&stg[k]!==null&&stg[k]!=='')return stg[k];
+    return '-';
+  };
+  const scope=(rep.scope&&rep.scope.text)||(rep.mode==='all'?'全库所有电表':'-');
+  const gap=rep.mode==='area'?pv('meterGapMinutes'):pv('fullGapMinutes');
+  const dur=rep.durationText||ehFmtDuration(
+    (rep.startedAt&&rep.endedAt)?(rep.endedAt-rep.startedAt):0);
+  const items=[
+    ['检测对象',scope],
+    ['检测模式',`${rep.modeName||'-'} · ${rep.statusName||rep.status||'-'}`],
+    ['触发方式',rep.triggerName||'手动触发'],
+    ['操作人',rep.operator||'-'],
+    ['开始时间',meterTime(rep.startedAt)],
+    ['结束时间',meterTime(rep.endedAt)],
+    ['总耗时',dur],
+    ['成功读数 / 失败上限',`${pv('refreshCount')} 次 / ${pv('singleFailLimit')} 次`],
+    ['累计 / 单次阈值',`${pv('totalThreshold')} 度 / ${pv('singleThreshold')} 度`],
+    [rep.mode==='area'?'两表间隔 / 复测周期':'相邻表间隔',
+      rep.mode==='area'?`${gap} 分钟 / ${pv('areaRefreshDays')} 天`:`${gap} 分钟`],
+  ];
+  return `<div class="eh-info-grid">${items.map(([k,v])=>
+    `<div class="eh-info"><span>${esc(k)}</span><b>${esc(v)}</b></div>`).join('')}</div>`;
+}
+function ehRenderReportRows(){
+  const tb=$('eh-report-rows');
+  if(!tb||!EH_REPORT)return;
+  const q=EH_REPORT_Q.trim().toLowerCase();
+  let rows=EH_REPORT.rows||[];
+  if(EH_REPORT_TAB!=='all')rows=rows.filter(x=>x.result===EH_REPORT_TAB);
+  if(q)rows=rows.filter(x=>`${x.uid||''} ${x.room||''} ${x.reason||''}`.toLowerCase().includes(q));
+  tb.innerHTML=rows.map(x=>`<tr>
+      <td><code>${esc(x.uid)}</code><div class="subtitle">${esc(x.room)}</div></td>
+      <td>${ehResultTag(x.result)}</td>
+      <td class="muted eh-reason">${esc(x.reason)}</td>
+      <td>${x.success||0}</td>
+    </tr>`).join('')
+    ||'<tr><td colspan="4"><div class="empty">没有符合条件的明细</div></td></tr>';
+  const cnt=$('eh-report-shown');
+  if(cnt)cnt.textContent=`显示 ${rows.length} / ${(EH_REPORT.rows||[]).length} 块`;
+}
+function ehSetReportTab(tab){
+  EH_REPORT_TAB=tab;
+  document.querySelectorAll('.eh-tab[data-r]').forEach(b=>
+    b.classList.toggle('on',b.dataset.r===tab));
+  ehRenderReportRows();
+}
+function ehReportSearch(v){EH_REPORT_Q=v||'';ehRenderReportRows()}
+async function ehExportPdf(btn){
+  if(!EH_REPORT||!EH_REPORT.id)return;
+  const id=EH_REPORT.id;
+  try{
+    if(btn){btn.disabled=true;btn.textContent='生成中…'}
+    const resp=await fetch('/admin/api/meter/empty/report/'+encodeURIComponent(id)+'/pdf',
+      {credentials:'same-origin'});
+    if(!resp.ok){
+      let msg='';
+      try{const j=await resp.json();msg=j.detail||j.error||''}catch(e){}
+      throw new Error(msg||('HTTP '+resp.status));
+    }
+    const blob=await resp.blob();
+    const url=URL.createObjectURL(blob);
+    const a=document.createElement('a');
+    a.href=url;a.download=`空房检测报告-${id}.pdf`;
+    document.body.appendChild(a);a.click();a.remove();
+    setTimeout(()=>URL.revokeObjectURL(url),5000);
+    toast('PDF 已开始下载');
+  }catch(e){toast('导出 PDF 失败：'+e.message,true)}
+  finally{if(btn){btn.disabled=false;btn.textContent='导出 PDF'}}
+}
 async function ehViewReport(id){
   try{
     const r=await api('/admin/api/meter/empty/report/'+encodeURIComponent(id));
     if(!r.ok)throw new Error(r.error||'读取失败');
-    const rep=r.report||{};
-    const s=rep.summary||{};
-    const rows=(rep.rows||[]).map(x=>`<tr><td><code>${esc(x.uid)}</code><div class="subtitle">${esc(x.room)}</div></td><td>${x.result==='疑似空房'?'<span class="tag amber">疑似空房</span>':x.result==='有人居住'?'<span class="tag g">有人居住</span>':'<span class="tag gray">'+esc(x.result)+'</span>'}</td><td class="muted">${esc(x.reason)}</td><td>${x.success||0}</td></tr>`).join('');
-    openModal(`<div class="modal-close"><button class="btn ghost sm" onclick="closeModal()">关闭</button></div>
-      <h3>空房检测报告 · ${esc(rep.modeName||'')}</h3>
-      <p class="subtitle">${esc(meterTime(rep.startedAt))} → ${esc(meterTime(rep.endedAt))} · 共 ${s.total||0} 块 · 疑似空房 ${s.empty||0} · 有人居住 ${s.occupied||0} · 数据不足 ${s.insufficient||0} · 读取失败 ${s.failed||0}</p>
-      <div class="table-wrap" style="max-height:480px"><table><thead><tr><th>户号 / 房号</th><th>结果</th><th>理由</th><th>成功读数</th></tr></thead><tbody>${rows||'<tr><td colspan="4"><div class="empty">报告没有明细</div></td></tr>'}</tbody></table></div>`,null,true);
+    EH_REPORT=r.report||{};
+    EH_REPORT_TAB='all';EH_REPORT_Q='';
+    const s=EH_REPORT.summary||{};
+    const tabs=EH_RESULT_TABS.map(([k,name])=>{
+      const n=k==='all'?(s.total||0):(s[{ '疑似空房':'empty','有人居住':'occupied','数据不足':'insufficient','读取失败':'failed'}[k]]||0);
+      return `<button class="eh-tab${k==='all'?' on':''}" data-r="${esc(k)}" onclick="ehSetReportTab('${esc(k)}')">${esc(name)} ${n}</button>`;
+    }).join('');
+    openModal(`<div class="modal-close">
+        <button class="btn ghost sm" id="eh-pdf-btn" onclick="ehExportPdf(this)">导出 PDF</button>
+        <button class="btn ghost sm" onclick="closeModal()">关闭</button>
+      </div>
+      <h3>空房检测报告 · ${esc(EH_REPORT.modeName||'')}</h3>
+      ${ehReportInfo(EH_REPORT)}
+      <div class="eh-filter-bar">
+        <div class="eh-tabs">${tabs}</div>
+        <input class="eh-search" placeholder="搜索户号 / 房号 / 理由" oninput="ehReportSearch(this.value)">
+      </div>
+      <div class="eh-shown muted" id="eh-report-shown"></div>
+      <div class="table-wrap"><table><thead><tr><th>户号 / 房号</th><th>结果</th><th>判定理由</th><th>成功读数</th></tr></thead>
+        <tbody id="eh-report-rows"></tbody></table></div>`,null,true,false,true);
+    ehRenderReportRows();
   }catch(e){toast('报告读取失败：'+e.message,true)}
+}
+
+/* ---- 进行中任务的详细进度 ---- */
+let EH_PROG_TIMER=null;
+let EH_PROG_TAB='all';
+const EH_PROG_TABS=[['all','全部'],['completed','已完成'],['failed','失败跳过'],['retrying','重试中'],['waiting','等待中']];
+function ehProgStateTag(st){
+  const map={completed:['g','已完成'],failed:['red','失败跳过'],retrying:['amber','失败重试'],waiting:['blue','等待中']};
+  const [cls,name]=map[st]||['gray',st];
+  return `<span class="tag ${cls}">${name}</span>`;
+}
+function ehProgNextText(x,now){
+  if(x.state==='completed')return '已完成';
+  if(x.state==='failed')return '已跳过';
+  if(x.state==='retrying')return x.failStreak?`连续失败 ${x.failStreak} 次，将重试`:'等待重试';
+  if(x.dueInSec>0)return `${ehFmtDuration(x.dueInSec)}后开始`;
+  return x.nextAt?meterTime(x.nextAt):'排队中';
+}
+function ehRenderProgress(r){
+  const head=$('eh-progress-head'),tb=$('eh-progress-rows'),tabs=$('eh-prog-tabs');
+  if(!head||!tb)return;
+  const t=r.task||{};const c=r.counts||{};const now=r.now||Date.now()/1000;
+  if(!t.id){
+    head.innerHTML='<div class="empty">当前没有进行中的检测任务</div>';
+    if(tabs)tabs.innerHTML='';
+    tb.innerHTML='';
+    return;
+  }
+  const pct=t.total?Math.min(100,Math.round((t.done||0)*100/t.total)):0;
+  const running=t.status==='running';
+  const elapsed=t.startedAt?ehFmtDuration((running?now:(t.endedAt||now))-t.startedAt):'-';
+  head.innerHTML=`
+    <div class="eh-prog-top">
+      <span class="chip ${running?'green':(t.status==='paused'?'amber':'gray')}">${ehStatusText(t).split(' · ')[0]||'-'}</span>
+      <b>${esc(t.currentRoom?('正在处理 '+t.currentRoom):(t.status==='paused'?'已暂停':''))}</b>
+      <span class="muted">进度 ${t.done||0}/${t.total||0}（${pct}%）· 已用时 ${elapsed}</span>
+    </div>
+    <div class="meter-progress" style="margin:8px 0 4px"><i style="width:${pct}%"></i></div>`;
+  if(tabs){
+    tabs.innerHTML=EH_PROG_TABS.map(([k,name])=>{
+      const n=k==='all'?(t.total||0):(c[k]||0);
+      return `<button class="eh-tab${k===EH_PROG_TAB?' on':''}" data-p="${k}" onclick="ehSetProgTab('${k}')">${name} ${n}</button>`;
+    }).join('');
+  }
+  const items=r.items||[];
+  tb.innerHTML=items.map(x=>{
+    const detail=x.lastError?esc(x.lastError)
+      :(x.lastTs?`最近读数 ${meterTime(x.lastTs)} · 累计 ${x.total??'-'} 度`: '尚未读到数据');
+    return `<tr>
+      <td><code>${esc(x.uid)}</code><div class="subtitle">${esc(x.room)}</div></td>
+      <td>${ehProgStateTag(x.state)}</td>
+      <td>${x.success||0}/${r.refreshCount||'-'}</td>
+      <td>${x.failStreak||0}</td>
+      <td class="muted">${esc(ehProgNextText(x,now))}</td>
+      <td class="muted eh-reason">${detail}</td>
+    </tr>`;
+  }).join('')||'<tr><td colspan="6"><div class="empty">没有符合条件的表</div></td></tr>';
+}
+async function ehRefreshProgress(){
+  if(!$('eh-progress-rows'))return;
+  try{
+    const r=await api('/admin/api/meter/empty/progress?state='+encodeURIComponent(EH_PROG_TAB));
+    if(!r.ok)throw new Error(r.error||'读取失败');
+    if($('eh-progress-rows'))ehRenderProgress(r);
+  }catch(e){
+    const tb=$('eh-progress-rows');
+    if(tb)tb.innerHTML=`<tr><td colspan="6"><div class="empty">进度读取失败：${esc(e.message)}</div></td></tr>`;
+  }
+}
+function ehSetProgTab(k){
+  EH_PROG_TAB=k;
+  document.querySelectorAll('.eh-tab[data-p]').forEach(b=>b.classList.toggle('on',b.dataset.p===k));
+  ehRefreshProgress();
+}
+function ehOpenProgress(){
+  if(EH_PROG_TIMER){clearInterval(EH_PROG_TIMER);EH_PROG_TIMER=null}
+  EH_PROG_TAB='all';
+  openModal(`<div class="modal-close">
+      <button class="btn ghost sm" onclick="ehRefreshProgress()">刷新</button>
+      <button class="btn ghost sm" onclick="closeModal()">关闭</button>
+    </div>
+    <h3>空房检测详细进度</h3>
+    <div id="eh-progress-head" class="eh-prog-head"></div>
+    <div class="eh-filter-bar"><div class="eh-tabs" id="eh-prog-tabs"></div></div>
+    <div class="table-wrap"><table><thead><tr>
+      <th>户号 / 房号</th><th>状态</th><th>成功读数</th><th>连续失败</th><th>下一次</th><th>最近情况</th>
+    </tr></thead><tbody id="eh-progress-rows"></tbody></table></div>`,null,true,false,true);
+  ehRefreshProgress();
+  EH_PROG_TIMER=setInterval(()=>{
+    if(!$('eh-progress-rows')){clearInterval(EH_PROG_TIMER);EH_PROG_TIMER=null;return}
+    ehRefreshProgress();
+  },4000);
 }
 $('eh-save').onclick=()=>ehSave(true);
 $('eh-start').onclick=ehStart;
 $('eh-pause').onclick=()=>ehControl('pause');
 $('eh-resume').onclick=()=>ehControl('resume');
 $('eh-stop').onclick=()=>ehControl('stop');
+$('eh-progress-btn').onclick=ehOpenProgress;
 $('eh-refresh').onclick=loadEmptyHouse;
 $('eh-mode').addEventListener('change',ehSyncMode);
 ehSyncMode();
@@ -3571,30 +3822,67 @@ async function removeWechatUser(token){
 }
 
 /* ---------- 微信机器人 ---------- */
+// 群 ID 形如 45349751208@chatroom，后台不展示整串，只取 @ 前最后 6 位方便核对。
+function maskChatroom(id){
+  const s=String(id||'');
+  const head=s.split('@')[0]||'';
+  if(!head)return '----';
+  return head.length>6?head.slice(-6):head;
+}
 async function loadRobot(){
   let d;try{d=await api('/admin/api/push/robot')}catch(e){$('robot-status').innerHTML='<span class="muted">读取失败：'+esc(e.message||e)+'</span>';return}
   if(!d.ok){$('robot-status').innerHTML='<span class="muted">读取失败：'+esc(d.error||'未知错误')+'</span>';return}
   STATE.robot=d;
   const q=d.queue||{};
   $('robot-enabled').checked=d.enabled!==false;
-  $('robot-house-group').value=d.houseGroupId||'';
+  // 非法 ID 时 houseGroupId 为空、原始内容在 houseGroupRawId，输入框要保留错误内容让涛能改。
+  const houseRaw=d.houseGroupRawId||d.houseGroupId||'';
+  $('robot-house-group').value=houseRaw;
+  $('robot-house-group').classList.toggle('invalid',!!d.houseGroupInvalid);
+  const houseMeta=$('robot-house-meta');
+  if(houseMeta){
+    if(d.houseGroupInvalid){
+      houseMeta.innerHTML='<span style="color:var(--red)">当前内容不是合法群 ID（应以 @chatroom 结尾），房源推送发不出去；可在手机房源群点「重新抓取当前群」，或核对后手工修正。</span>';
+    }else if(d.houseConfigured){
+      const tail=maskChatroom(d.houseGroupId);
+      houseMeta.textContent=(d.houseGroupName?`群名：${d.houseGroupName} · `:'')
+        +`群号尾 ${tail}`
+        +(d.houseGroupUpdatedAt?` · 更新于 ${d.houseGroupUpdatedAt}`:'')
+        +(d.houseGroupSource==='plugin'?'（插件抓取）':d.houseGroupSource==='admin'?'（后台修改）':'');
+    }else{
+      houseMeta.textContent='所有房源动态都发到这个群；插件抓群后自动同步，也可在这里手工填。';
+    }
+  }
   if($('robot-wxid'))$('robot-wxid').value=d.robotWxId||'';
   if($('robot-name'))$('robot-name').value=d.robotName||'';
   renderRobotUsers(d.users||[]);
   const online=!!q.online;
   const age=Number(q.pullAgeSec??-1);
   const ageText=age>=0?(age<60?`${age} 秒前`:`${Math.floor(age/60)} 分钟前`):'从未拉取';
+  const houseTail=maskChatroom(d.houseGroupId||houseRaw);
+  let houseTags;
+  if(d.houseGroupInvalid){
+    houseTags='<span class="tag r">房源群 ID 格式错误</span>'
+      +`<span class="tag gray" title="${esc(houseRaw)}">${esc(String(houseRaw).slice(-18))}</span>`;
+  }else if(d.houseConfigured){
+    const houseLabel=d.houseGroupName
+      ? `${d.houseGroupName} · 尾号 ${houseTail}`
+      : `尾号 ${houseTail}`;
+    houseTags='<span class="tag g">房源群已设置</span>'
+      +`<span class="tag gray" title="${esc(d.houseGroupId||'')}">${esc(houseLabel)}</span>`;
+  }else{
+    houseTags='<span class="tag a">房源群未设置</span>';
+  }
   $('robot-status').innerHTML=`<div class="row" style="gap:8px">
     <span class="tag ${d.enabled!==false?'g':'r'}">通道${d.enabled!==false?'开启':'关闭'}</span>
     <span class="tag ${online?'g':'r'}">${online?'在线':'掉线'}</span>
-    <span class="tag ${d.houseConfigured?'g':'a'}">房源群${d.houseConfigured?'已设置':'未设置'}</span>
-    <span class="tag gray">${esc(d.houseGroupId||'未填群 ID')}</span>
+    ${houseTags}
     <span class="tag ${Number(d.boundUsers||0)>0?'g':'a'}">绑定微信 ${Number(d.boundUsers||0)} 人</span>
     <span class="tag ${q.tokenConfigured?'g':'r'}">令牌${q.tokenConfigured?'已配置':'未配置'}</span>
     <span class="tag ${q.pending?'a':'g'}">待拉 ${q.pending||0} 条</span>
     <span class="tag gray">累计 ${q.total||0} · 已送达 ${q.delivered||0}</span>
     <span class="muted">${q.lastPullAt?'最近拉取：'+esc(q.lastPullAt)+'（'+ageText+'）'+(q.lastPullIp?' · '+esc(q.lastPullIp):''):'还没有插件拉取过'}</span></div>
-    <div class="subtitle" style="margin-top:6px">房源动态只进上方播报群；电表、经营、待办、系统通知直接私聊给用户绑定的微信。超过 ${Math.max(1,Math.floor(Number(q.offlineAfterSec||180)/60))} 分钟没拉取判掉线。</div>`;
+    <div class="subtitle" style="margin-top:6px">房源动态只进上方播报群；电表、经营、待办、系统通知直接私聊给用户绑定的微信。超过 ${Math.max(1,Math.floor(Number(q.offlineAfterSec||900)/60))} 分钟没拉取判掉线。</div>`;
 
 }
 function renderRobotUsers(users){
@@ -3650,6 +3938,98 @@ async function testRobotAdmin(){
   else toast(r.message||r.error||'入队失败',true);
 }
 $('robot-refresh').onclick=loadRobot;
+
+/* ===== 机器人云端配置 + 设备日志 ===== */
+let rcLoaded=false;
+function rcSet(id,v){const el=$(id);if(!el)return;if(el.type==='checkbox'){el.checked=!!v;}else{el.value=(v===undefined||v===null)?'':v;}}
+async function loadCloudConfig(){
+  const msg=$('rc-msg');if(msg)msg.textContent='加载中…';
+  try{
+    const d=await api('/admin/api/robot/cloud-config');
+    if(!d||!d.ok)throw new Error((d&&d.error)||'读取失败');
+    rcSet('rc-poll',d.pollIntervalSec);
+    rcSet('rc-level',(d.log||{}).level);
+    rcSet('rc-retain',(d.log||{}).retainDays);
+    rcSet('rc-batch',(d.log||{}).batchMax);
+    rcSet('rc-flush',(d.log||{}).flushSec);
+    $('rc-log-upload').checked=(d.log||{}).upload!==false;
+    $('rc-wd-upload').checked=(d.watchdog||{}).uploadLogs!==false;
+    $('rc-wd-alert').checked=(d.watchdog||{}).alertPush===true;
+    $('rc-wd-screen').checked=(d.watchdog||{}).screenOffRelaunch===true;
+    $('rc-feat-card').checked=(d.features||{}).groupCard!==false;
+    $('rc-feat-nick').checked=(d.features||{}).nickReport!==false;
+    $('rc-feat-serial').checked=(d.features||{}).serialSend!==false;
+    $('rc-backoff').value=((d.backoffSec||[]).join(' / '))+' 秒';
+    if(msg)msg.textContent='';
+    rcLoaded=true;
+  }catch(e){if(msg)msg.textContent='读取失败：'+(e.message||e);}
+}
+async function saveCloudConfig(){
+  const msg=$('rc-msg');if(msg)msg.textContent='保存中…';
+  const body={config:{
+    pollIntervalSec:Number($('rc-poll').value),
+    log:{level:$('rc-level').value,upload:$('rc-log-upload').checked,
+         batchMax:Number($('rc-batch').value),flushSec:Number($('rc-flush').value),
+         retainDays:Number($('rc-retain').value)},
+    watchdog:{uploadLogs:$('rc-wd-upload').checked,alertPush:$('rc-wd-alert').checked,
+              screenOffRelaunch:$('rc-wd-screen').checked},
+    features:{groupCard:$('rc-feat-card').checked,nickReport:$('rc-feat-nick').checked,
+              serialSend:$('rc-feat-serial').checked}
+  }};
+  try{
+    const d=await api('/admin/api/robot/cloud-config',{method:'POST',body:JSON.stringify(body)});
+    if(d&&d.ok){
+      if(msg)msg.textContent='已保存 v'+d.configVersion+((d.ignored&&d.ignored.length)?('；忽略非法项：'+d.ignored.join(',')):'');
+      toast('机器人云端配置已保存');loadCloudConfig();
+    }else if(msg){msg.textContent='保存失败：'+((d&&d.error)||'未知错误');}
+  }catch(e){if(msg)msg.textContent='保存失败：'+(e.message||e);}
+}
+function rlLevelTag(lv){const m={error:'r',warn:'a',info:'g',debug:'gray'};return '<span class="tag '+(m[lv]||'gray')+'">'+esc(lv||'info')+'</span>';}
+function rlCtxExtra(r){
+  // 内容列已经显示 msg；ctx 若只是同一条事件的原样 JSON，就不要再重复一遍。
+  if(!r.ctx)return '';
+  let o=null;
+  try{o=(typeof r.ctx==='string')?JSON.parse(r.ctx):r.ctx;}catch(e){o=null;}
+  if(!o||typeof o!=='object')return '<div class="subtitle">'+esc(String(r.ctx))+'</div>';
+  const skip=['ts','time','level','event','action','type','msg','message','text',
+              'source','device','deviceId','appVersion','version','osVersion','wxName','model'];
+  const kv=[];
+  Object.keys(o).forEach(function(k){
+    if(skip.indexOf(k)>=0)return;
+    const v=o[k];
+    if(v===null||v===undefined||v==='')return;
+    kv.push(k+'='+(typeof v==='object'?JSON.stringify(v):String(v)));
+  });
+  if(!kv.length)return '';
+  return '<div class="subtitle">'+esc(kv.join(' · '))+'</div>';
+}
+async function loadRobotLogs(){
+  const cnt=$('rl-count');if(cnt)cnt.textContent='查询中…';
+  const p=new URLSearchParams();
+  const src=$('rl-source').value,lv=$('rl-level').value,q=$('rl-q').value.trim(),dt=$('rl-date').value;
+  if(src)p.set('source',src);if(lv)p.set('level',lv);if(q)p.set('q',q);if(dt)p.set('date',dt);
+  p.set('limit','300');
+  try{
+    const d=await api('/admin/api/robot/logs?'+p.toString());
+    if(!d||!d.ok)throw new Error((d&&d.error)||'查询失败');
+    if(cnt)cnt.textContent='共 '+d.count+' 条（上限300，默认近7天）';
+    const tb=$('robot-logs').querySelector('tbody');
+    if(!d.items||!d.items.length){tb.innerHTML='<tr><td colspan="5" class="muted">没有匹配日志</td></tr>';return;}
+    tb.innerHTML=d.items.map(function(r){
+      const who=esc((r.source||'')+' / '+(r.device||'')+(r.appVersion?(' v'+r.appVersion):''));
+      const detail=esc(r.msg||'')+rlCtxExtra(r);
+      return '<tr><td style="white-space:nowrap">'+esc(r.recvAt||r.ts||'')+'</td>'+
+        '<td style="white-space:nowrap">'+who+'</td><td>'+rlLevelTag(r.level)+'</td>'+
+        '<td style="white-space:nowrap">'+esc(r.event||'')+'</td><td style="min-width:260px">'+detail+'</td></tr>';
+    }).join('');
+  }catch(e){if(cnt)cnt.textContent='查询失败：'+(e.message||e);}
+}
+(function(){
+  const box=$('robot-cloud-box');
+  if(box)box.addEventListener('toggle',function(){if(box.open&&!rcLoaded)loadCloudConfig();});
+  const sv=$('rc-save');if(sv)sv.onclick=saveCloudConfig;
+  const se=$('rl-search');if(se)se.onclick=loadRobotLogs;
+})();
 $('robot-save').onclick=saveRobot;
 $('robot-test').onclick=testRobotAdmin;
 

@@ -1314,6 +1314,39 @@ class TestRobotAppChannel(unittest.TestCase):
         # 其他用户/全局配置不被影响
         self.assertTrue(out["globalModules"]["meter"])
 
+    def test_house_group_name_lifecycle_and_invalid_mark(self):
+        r = self.hub.set_robot_house_group("111@chatroom", name="米兰房源一群")
+        self.assertTrue(r["ok"])
+        self.assertEqual(r["groupName"], "米兰房源一群")
+        info = self.hub.robot_info()
+        self.assertEqual(info["houseGroupId"], "111@chatroom")
+        self.assertEqual(info["houseGroupName"], "米兰房源一群")
+        self.assertTrue(info["houseConfigured"])
+        self.assertFalse(info["houseGroupInvalid"])
+
+        # 后台手工换成另一个群但没带群名：旧群名不能继续挂在新群 ID 上。
+        self.hub.set_admin_settings({"robot": {"houseGroupId": "222@chatroom"}})
+        info = self.hub.robot_info()
+        self.assertEqual(info["houseGroupId"], "222@chatroom")
+        self.assertEqual(info["houseGroupName"], "")
+
+        # 填了非法 ID：原始内容保留并标记异常，不能静默当成“未设置”。
+        self.hub.set_admin_settings({"robot": {"houseGroupId": "wxid_oops"}})
+        info = self.hub.robot_info()
+        self.assertTrue(info["houseGroupInvalid"])
+        self.assertFalse(info["houseConfigured"])
+        self.assertEqual(info["houseGroupRawId"], "wxid_oops")
+
+        # 插件写入入口同样拒绝非群 ID。
+        self.assertFalse(self.hub.set_robot_house_group("wxid_bad")["ok"])
+
+    def test_bind_wx_name_persisted(self):
+        # 插件在「绑定」请求里上报的备注/昵称，先随绑定码记录保存，confirm 成功后转入绑定表。
+        code = self.q.bindings.request_code("wxid_nick_1", "康(阿康)")
+        rec = self.q.bindings.doc["codes"][code["bindToken"]]
+        self.assertEqual(rec["wxid"], "wxid_nick_1")
+        self.assertEqual(rec["wxName"], "康(阿康)")
+
     def test_robot_test_and_unbind(self):
         self.q.pull(0, 10)
         r = self.hub.test_robot(user_token=self.token)
@@ -1487,3 +1520,44 @@ class TestRobotFallback(unittest.TestCase):
         self.assertGreaterEqual(out["fallback"], 1)
         relay.assert_called()
         self.assertEqual(self.q.item(rid)["status"], "cancelled")
+
+    def test_fresh_claimed_message_is_not_duplicated_to_wecom(self):
+        with mock.patch.object(self.hub, "_wecom_relay",
+                               return_value={"ok": True}) as relay:
+            res = self.hub.dispatch(self.t1, "house", "house_add", "房源新增", "插件已领取")
+            rid = int(res["robotId"])
+            # 插件已拉取但还没 ack，属于“发送中”，不能立刻切企微造成双发。
+            self.q.pull(0, 10)
+            out = self.hub.fallback_unclaimed_robot_events(ttl=1)
+        self.assertEqual(self.q.item(rid)["status"], "claimed")
+        self.assertGreaterEqual(out["claimed"], 1)
+        relay.assert_not_called()
+
+    def test_exhausted_claimed_message_falls_back_after_cas(self):
+        with mock.patch.object(self.hub, "_wecom_relay",
+                               return_value={"ok": True}) as relay:
+            res = self.hub.dispatch(self.t1, "house", "house_add", "房源新增", "反复失败")
+            rid = int(res["robotId"])
+            self.q.pull(0, 10)
+            with self.q.lock:
+                for it in self.q.doc["items"]:
+                    if int(it["id"]) == rid:
+                        it["claim_count"] = wr.MAX_CLAIM_COUNT
+                self.q._save()
+            out = self.hub.fallback_unclaimed_robot_events(ttl=1)
+        self.assertGreaterEqual(out["exhausted"], 1)
+        relay.assert_called()
+        self.assertEqual(self.q.item(rid)["status"], "cancelled")
+
+    def test_claimed_that_acked_delivered_does_not_fallback(self):
+        with mock.patch.object(self.hub, "_wecom_relay",
+                               return_value={"ok": True}) as relay:
+            res = self.hub.dispatch(self.t1, "house", "house_add", "房源新增", "刚好送达")
+            rid = int(res["robotId"])
+            self.q.pull(0, 10)
+            # 耗尽条件成立，但兜底前插件补来了 ack。
+            self.q.ack([rid])
+            out = self.hub.fallback_unclaimed_robot_events(ttl=1)
+        self.assertEqual(self.q.item(rid)["status"], "delivered")
+        relay.assert_not_called()
+        self.assertEqual(out["fallback"], 0)

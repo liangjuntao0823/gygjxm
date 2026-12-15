@@ -24,7 +24,21 @@ from pathlib import Path
 from typing import Any
 
 PREFIX = "/api/robot"
+# 已终结消息（送达/撤销/过期/死信）在队列文件里最多保留多少条用于后台排查。
 MAX_ITEMS = 500
+# 未终结消息（pending/claimed）的硬上限，只用于极端情况下防止文件无限膨胀；
+# 正常离线积压（几百到几千条）不会被删，超过硬顶的最旧消息会转死信文件并计数。
+MAX_ACTIVE_ITEMS = 5000
+# 插件在线但反复领取仍无法 ack（持续发送失败）时，最多允许的领取次数。
+MAX_CLAIM_COUNT = 30
+# 首次领取后超过该总时长仍未 ack，认为这条已无法靠原链路确认，可转备选/人工。
+CLAIM_DEADLINE_SEC = 900
+# 绑定确认：同一链接令牌、同一来源 IP 的失败尝试限制（链接本身 10 分钟有效）。
+CONFIRM_WINDOW_SEC = 600
+CONFIRM_TOKEN_MAX_FAILS = 10
+CONFIRM_IP_MAX_FAILS = 40
+
+TERMINAL_STATUSES = ("delivered", "cancelled", "expired", "dead", "fallback")
 log = logging.getLogger(__name__)
 
 
@@ -54,10 +68,15 @@ class RobotQueue:
     def __init__(self, path: str | Path, token: str = "", max_items: int = MAX_ITEMS,
                  codes: list[str] | tuple[str, ...] | None = None,
                  code_provider: Any = None,
-                 token_verifier: Any = None, token_issuer: Any = None):
+                 token_verifier: Any = None, token_issuer: Any = None,
+                 dead_letter_path: str | Path | None = None):
         self.path = Path(path)
         self.token = str(token or "").strip()
         self.max_items = int(max_items)
+        # 极端溢出/耗尽的消息追加落盘，避免直接物理删除后无据可查；
+        # 默认放在队列文件旁的 .deadletter.jsonl。
+        self.dead_letter_path = Path(dead_letter_path) if dead_letter_path \
+            else Path(str(self.path) + ".deadletter.jsonl")
         self.codes = [str(c).strip() for c in (codes or []) if str(c).strip()]
         # 只读码由 read_registry 动态提供；后台改码后无需重启机器人队列。
         self.code_provider = code_provider if callable(code_provider) else None
@@ -88,17 +107,36 @@ class RobotQueue:
                     items = obj.get("items")
                     if not isinstance(items, list):
                         items = []
+                    # 重启裁剪同样不能删掉还没送达的 pending/claimed；
+                    # 只截断已终结的历史记录。
+                    items = self._trim_loaded(items)
                     # 最近拉取时间是掉线检测的唯一依据，重启后不能丢。
                     return {
                         "seq": int(obj.get("seq") or 0),
-                        "items": items[-self.max_items:],
+                        "items": items,
                         "lastPullAt": str(obj.get("lastPullAt") or ""),
                         "lastPullIp": str(obj.get("lastPullIp") or ""),
                         "lastPullTs": float(obj.get("lastPullTs") or 0),
+                        "deadLettered": int(obj.get("deadLettered") or 0),
+                        "overflowDropped": int(obj.get("overflowDropped") or 0),
+                        "emptyTargetEnqueued": int(obj.get("emptyTargetEnqueued") or 0),
                     }
         except Exception:
             pass
-        return {"seq": 0, "items": []}
+        return {"seq": 0, "items": [], "deadLettered": 0, "overflowDropped": 0,
+                "emptyTargetEnqueued": 0}
+
+    @staticmethod
+    def _trim_loaded(items: list[dict[str, Any]], terminal_keep: int = MAX_ITEMS) -> list[dict[str, Any]]:
+        """保留全部未终结消息，已终结消息只留最后 terminal_keep 条，并按 id 排序。"""
+        active = [it for it in items
+                  if isinstance(it, dict) and it.get("status") not in TERMINAL_STATUSES]
+        terminal = [it for it in items
+                    if isinstance(it, dict) and it.get("status") in TERMINAL_STATUSES]
+        terminal = terminal[-terminal_keep:]
+        kept = active + terminal
+        kept.sort(key=lambda x: int(x.get("id") or 0))
+        return kept
 
     def _save(self) -> None:
         _atomic_write(self.path, self.doc)
@@ -114,17 +152,27 @@ class RobotQueue:
     def enqueue(self, module: str, event_type: str, title: str, body: str,
                 data: dict[str, Any] | None = None, idem_key: str = "",
                 target_group: str = "", user_token: str = "",
-                target_user: str = "") -> int | None:
-        """写一条待转发事件；同一 idem_key 未投递前不重复，60 秒内同文案去重。
+                target_user: str = "", max_body: int = 1000,
+                dedupe: bool = True) -> int | None:
+        """写一条待转发事件；默认同一 idem_key 未投递前不重复、60 秒内同文案去重。
 
         target_group 是群聊 @chatroom，target_user 是微信好友 wxid。
         两者都有时优先 wxid（私聊），不会把私聊内容误发到群里。
         target_group 为空且没有 wxid 时，由插件回落到它自己保存的默认群。
+
+        max_body：正文长度上限。普通推送保持 1000；指令回复可能是较长的战绩，
+        可调大（插件端会自行分条发送）。
+        dedupe：是否启用幂等/短时间同文案去重。用户主动重复查询指令时应传 False，
+        否则 60 秒内相同回复会被当成重复通知而不再下发。
         """
         module = str(module or "generic")[:32]
         event_type = str(event_type or "alert")[:32]
         title = str(title or "")[:120]
-        body = str(body or "")[:1000]
+        try:
+            body_limit = max(200, min(int(max_body or 1000), 20000))
+        except (TypeError, ValueError):
+            body_limit = 1000
+        body = str(body or "")[:body_limit]
         target_group = str(target_group or "").strip()[:256]
         target_user = str(target_user or "").strip()[:128]
         if target_user:
@@ -144,17 +192,23 @@ class RobotQueue:
         fp = self._fingerprint(module, event_type, title, body, target, target_type)
         with self.lock:
             items = self.doc["items"]
-            if key:
-                for it in items:
-                    if it.get("key") == key and it.get("status") != "delivered":
-                        # 同一事件按用户逐个 dispatch 时，群目标只需要一条；
-                        # 返回已有 id，让后续用户的事件也能记录“已入队”。
+            if dedupe:
+                if key:
+                    for it in items:
+                        if it.get("key") == key and it.get("status") != "delivered":
+                            # 同一事件按用户逐个 dispatch 时，群目标只需要一条；
+                            # 返回已有 id，让后续用户的事件也能记录“已入队”。
+                            return int(it["id"])
+                # dispatch 会按用户逐个调用，同一文案在 60 秒内只入队一次。
+                for it in items[-20:]:
+                    if it.get("fp") == fp and _now() - float(it.get("ts") or 0) < 60:
                         return int(it["id"])
-            # dispatch 会按用户逐个调用，同一文案在 60 秒内只入队一次。
-            for it in items[-20:]:
-                if it.get("fp") == fp and _now() - float(it.get("ts") or 0) < 60:
-                    return int(it["id"])
             self.doc["seq"] = int(self.doc.get("seq") or 0) + 1
+            # 观测项：群消息没带明确群 id，将依赖插件本地默认群回落。
+            # 不拦截（现网房源群可能正走默认回落），只计数便于后台/巡检发现配置缺失。
+            if target_type == "group" and not target:
+                self.doc["emptyTargetEnqueued"] = \
+                    int(self.doc.get("emptyTargetEnqueued") or 0) + 1
             ev = {
                 "id": self.doc["seq"],
                 "ts": _now(),
@@ -175,10 +229,42 @@ class RobotQueue:
                 "data": data if isinstance(data, dict) else {},
             }
             items.append(ev)
-            if len(items) > self.max_items:
-                del items[:-self.max_items]
+            self._trim_locked()
             self._save()
             return int(ev["id"])
+
+    def _write_dead_letter(self, it: dict[str, Any], reason: str) -> None:
+        """把实在保不住/已耗尽的消息追加到 JSONL，而不是无声删除。"""
+        try:
+            rec = dict(it)
+            rec["deadReason"] = reason
+            rec["deadAt"] = _iso()
+            with self.dead_letter_path.open("a", encoding="utf-8") as fh:
+                fh.write(json.dumps(rec, ensure_ascii=False) + "\n")
+        except Exception:
+            log.exception("写机器人死信文件失败：%s", self.dead_letter_path)
+
+    def _trim_locked(self) -> None:
+        """裁剪队列：终态记录只留最近 max_items；未终结消息默认全部保留。
+
+        只有未终结消息也超过 MAX_ACTIVE_ITEMS 硬顶（极端积压）时，才把最旧的
+        未终结消息转死信文件并计数，避免磁盘被无限写爆。
+        """
+        items = self.doc["items"]
+        active = [it for it in items if it.get("status") not in TERMINAL_STATUSES]
+        terminal = [it for it in items if it.get("status") in TERMINAL_STATUSES]
+        if len(terminal) > self.max_items:
+            terminal = terminal[-self.max_items:]
+        overflow = max(0, len(active) - MAX_ACTIVE_ITEMS)
+        if overflow:
+            # active 已按 id 递增（入队顺序），最旧的在前面；移出并落死信。
+            for old in active[:overflow]:
+                self._write_dead_letter(old, "overflow_active_hard_cap")
+                self.doc["overflowDropped"] = int(self.doc.get("overflowDropped") or 0) + 1
+            active = active[overflow:]
+        kept = active + terminal
+        kept.sort(key=lambda x: int(x.get("id") or 0))
+        self.doc["items"] = kept
 
     def pull(self, since: int = 0, limit: int = 20, client_ip: str = "") -> list[dict[str, Any]]:
         limit = max(0, min(int(limit or 20), 50))
@@ -195,10 +281,13 @@ class RobotQueue:
             for it in self.doc["items"]:
                 if int(it.get("id") or 0) <= int(since or 0):
                     continue
-                if it.get("status") in ("delivered", "cancelled", "expired"):
+                if it.get("status") in TERMINAL_STATUSES:
                     continue
                 # 标记“已领取”：服务端据此区分“插件没来拉”和“插件已拉但还没 ack”。
-                # 已领取的不再自动切备选，避免同一条消息在微信里发两遍。
+                # claimed 但未 ack 的消息在插件下一轮仍会返回（插件发送失败、游标未推进时可重试），
+                # 因此这里只刷新最近领取时间；first_claimed_at 记录第一次领取，用于耗尽裁决。
+                if not it.get("first_claimed_at"):
+                    it["first_claimed_at"] = float(it.get("claimed_at") or now)
                 it["status"] = "claimed"
                 it["claimed_at"] = now
                 it["claim_count"] = int(it.get("claim_count") or 0) + 1
@@ -216,18 +305,71 @@ class RobotQueue:
                     return dict(it)
         return None
 
-    def cancel(self, item_id: int) -> bool:
-        """撤销还没被插件领取的队列消息；标记为 cancelled，供事件侧切备选。"""
+    def cancel(self, item_id: int, reason: str = "") -> bool:
+        """撤销还没被插件领取的队列消息；标记为 cancelled，供事件侧切备选。
+
+        已领取（claimed）或已终结的消息不能取消，返回 False；调用方必须检查
+        返回值，不能在取消失败时仍走备选，否则可能和插件刚完成的发送撞车双发。
+        """
         with self.lock:
             for it in self.doc["items"]:
                 if int(it.get("id") or 0) != int(item_id or 0):
                     continue
                 if it.get("status") == "claimed":
                     return False
-                if it.get("status") in ("delivered", "cancelled", "expired"):
+                if it.get("status") in TERMINAL_STATUSES:
                     return False
                 it["status"] = "cancelled"
                 it["cancelled_at"] = _now()
+                if reason:
+                    it["cancel_reason"] = str(reason)[:80]
+                self._save()
+                return True
+        return False
+
+    def claim_exhausted(self, item: dict[str, Any], now: float | None = None,
+                        deadline_sec: int = CLAIM_DEADLINE_SEC,
+                        max_claims: int = MAX_CLAIM_COUNT) -> bool:
+        """一条 claimed 消息是否已耗尽自动确认希望，可转备选/人工。
+
+        两条判定满足其一：
+        - 被插件反复领取达到上限（在线但持续发送失败）；
+        - 首次领取后超过 deadline 仍未 ack（领取后掉线/被杀，或 ack 长期丢失）。
+        """
+        if not isinstance(item, dict) or item.get("status") != "claimed":
+            return False
+        now = now if now is not None else time.time()
+        try:
+            claims = int(item.get("claim_count") or 0)
+        except (TypeError, ValueError):
+            claims = 0
+        if claims >= max_claims:
+            return True
+        first = float(item.get("first_claimed_at")
+                     or item.get("claimed_at") or item.get("ts") or 0)
+        return bool(first) and now - first >= deadline_sec
+
+    def cas_finish(self, item_id: int, from_statuses: tuple[str, ...] | list[str],
+                   to_status: str, reason: str = "") -> bool:
+        """状态比较并交换（CAS）：仅当当前状态在 from_statuses 内才终结。
+
+        用于超时兜底在转企微备选前做最后确认：若插件刚好 ack 成 delivered，
+        或已被其它巡检线程处理，返回 False，调用方不得再补发。
+        """
+        allowed = tuple(from_statuses)
+        with self.lock:
+            for it in self.doc["items"]:
+                if int(it.get("id") or 0) != int(item_id or 0):
+                    continue
+                if it.get("status") not in allowed:
+                    return False
+                it["status"] = to_status
+                it["finished_at"] = _iso()
+                if reason:
+                    it["finish_reason"] = str(reason)[:80]
+                if to_status == "dead":
+                    self._write_dead_letter(it, reason or "dead")
+                    self.doc["deadLettered"] = int(self.doc.get("deadLettered") or 0) + 1
                 self._save()
                 return True
         return False
@@ -278,7 +420,22 @@ class RobotQueue:
     def stats(self) -> dict[str, Any]:
         with self.lock:
             items = self.doc["items"]
-            pending = sum(1 for x in items if x.get("status") in ("pending", "claimed"))
+            pending_only = sum(1 for x in items if x.get("status") == "pending")
+            claimed_n = sum(1 for x in items if x.get("status") == "claimed")
+            dead_n = sum(1 for x in items if x.get("status") in ("dead", "cancelled", "expired"))
+            # 兼容旧字段：pending 仍表示“尚未确认送达”的 pending+claimed。
+            pending = pending_only + claimed_n
+            oldest_pending_age = 0
+            oldest_claimed_age = 0
+            now_ts = time.time()
+            for x in items:
+                st = x.get("status")
+                if st == "pending":
+                    oldest_pending_age = max(
+                        oldest_pending_age, int(now_ts - float(x.get("ts") or now_ts)))
+                elif st == "claimed":
+                    base = float(x.get("first_claimed_at") or x.get("claimed_at") or now_ts)
+                    oldest_claimed_age = max(oldest_claimed_age, int(now_ts - base))
             last_at = str(self.doc.get("lastPullAt") or "")
             last_ts = float(self.doc.get("lastPullTs") or 0)
             if not last_ts and last_at:
@@ -289,6 +446,13 @@ class RobotQueue:
             age = int(max(0, time.time() - last_ts)) if last_ts > 0 else -1
             return {"ok": True, "service": "wx-robot", "total": len(items),
                     "pending": pending, "delivered": len(items) - pending,
+                    "pendingOnly": pending_only, "claimed": claimed_n,
+                    "terminalUnsent": dead_n,
+                    "oldestPendingAgeSec": oldest_pending_age,
+                    "oldestClaimedAgeSec": oldest_claimed_age,
+                    "deadLettered": int(self.doc.get("deadLettered") or 0),
+                    "overflowDropped": int(self.doc.get("overflowDropped") or 0),
+                    "emptyTargetEnqueued": int(self.doc.get("emptyTargetEnqueued") or 0),
                     "tokenConfigured": bool(self.token or self.token_issuer or self.token_verifier),
                     "codesConfigured": len(self.codes) + (1 if self.code_provider else 0),
                     "lastPullAt": last_at,
@@ -297,6 +461,10 @@ class RobotQueue:
                     "pullAgeSec": age,
                     "neverPulled": age < 0,
                     "time": _iso()}
+
+    def liveness(self) -> dict[str, Any]:
+        """免鉴权存活探针：只给最小字段，不暴露 IP、队列规模和配置情况。"""
+        return {"ok": True, "service": "wx-robot", "time": _iso()}
 
 
 def _bearer(handler: Any) -> str:
@@ -333,7 +501,29 @@ class RobotBindings:
         self.user_lookup = user_lookup if callable(user_lookup) else None
         self.code_provider = code_provider if callable(code_provider) else None
         self.lock = threading.RLock()
+        # 绑定码/用户名尝试失败计数（进程内即可；链接本身只有 10 分钟有效期）。
+        self._token_fails: dict[str, list[float]] = {}
+        self._ip_fails: dict[str, list[float]] = {}
         self.doc = self._load()
+
+    def _recent_fails(self, bucket: dict[str, list[float]], key: str,
+                      now: float, window: int = CONFIRM_WINDOW_SEC) -> list[float]:
+        if not key:
+            return []
+        hits = [t for t in bucket.get(key, []) if now - t < window]
+        bucket[key] = hits
+        return hits
+
+    def _record_fail(self, token: str, client_ip: str, now: float) -> None:
+        if token:
+            self._token_fails.setdefault(token, []).append(now)
+        if client_ip:
+            self._ip_fails.setdefault(client_ip, []).append(now)
+
+    def _clear_fails(self, token: str, client_ip: str) -> None:
+        self._token_fails.pop(token, None)
+        if client_ip:
+            self._ip_fails.pop(client_ip, None)
 
     def _load(self) -> dict[str, Any]:
         try:
@@ -446,13 +636,16 @@ class RobotBindings:
         return {"ok": True, "already": False, "bindToken": token,
                 "expiresIn": self.TOKEN_TTL}
 
-    def confirm(self, code: str, username: str, token: str = "") -> dict[str, Any]:
+    def confirm(self, code: str, username: str, token: str = "",
+                client_ip: str = "") -> dict[str, Any]:
         code = str(code or "").strip()
         username = str(username or "").strip()
         token = str(token or "").strip()
+        client_ip = str(client_ip or "").strip()
         if not code or not username:
             return {"ok": False, "error": "missing_fields",
                     "message": "机器人绑定码和用户名都要填"}
+        now = time.time()
         with self.lock:
             self._purge_codes()
             rec = (self.doc.get("codes") or {}).get(token)
@@ -461,6 +654,15 @@ class RobotBindings:
                         "message": "绑定链接已失效，回微信重新发「绑定」"}
             wxid = str(rec.get("wxid") or "")
             wx_name = str(rec.get("wxName") or "")
+            token_fails = self._recent_fails(self._token_fails, token, now)
+            ip_fails = self._recent_fails(self._ip_fails, client_ip, now)
+            if len(token_fails) >= CONFIRM_TOKEN_MAX_FAILS or \
+                    len(ip_fails) >= CONFIRM_IP_MAX_FAILS:
+                # 失败过多直接作废这条链接，用户需要回微信重新获取，避免在线暴力猜 8 位码。
+                self.doc.get("codes", {}).pop(token, None)
+                self._save()
+                return {"ok": False, "error": "confirm_locked",
+                        "message": "错误次数过多，本条绑定链接已失效，请回微信重新发「绑定」"}
         expected = ""
         if self.code_provider is not None:
             try:
@@ -468,8 +670,13 @@ class RobotBindings:
             except Exception:
                 expected = ""
         if not expected or not hmac.compare_digest(code, expected):
+            with self.lock:
+                self._record_fail(token, client_ip, now)
+                left = max(0, CONFIRM_TOKEN_MAX_FAILS
+                           - len(self._recent_fails(self._token_fails, token, now)))
+            hint = f"，还可尝试 {left} 次" if left else ""
             return {"ok": False, "error": "robot_code_invalid",
-                    "message": "机器人绑定码不对或已过期，请到服务器后台查看最新的 8 位码"}
+                    "message": "机器人绑定码不对或已过期，请到服务器后台查看最新的 8 位码" + hint}
         matches: list[dict[str, Any]] = []
         if self.user_lookup is not None:
             try:
@@ -481,12 +688,17 @@ class RobotBindings:
                     matches.append(item)
                 elif isinstance(item, str) and item.strip():
                     matches.append({"token": item.strip(), "username": username})
-        if not matches:
-            return {"ok": False, "error": "user_not_found",
-                    "message": "没有找到这个用户名，请填公寓管家里显示的名字"}
-        if len(matches) > 1:
-            return {"ok": False, "error": "user_ambiguous",
-                    "message": "存在同名用户，请让管理员在后台确认账号"}
+        if not matches or len(matches) > 1:
+            # 不区分“用户不存在”和“存在同名用户”，避免持有有效链接者枚举后台用户名。
+            if not matches:
+                with self.lock:
+                    self._record_fail(token, client_ip, now)
+            return {"ok": False, "error": "invalid_identity",
+                    "message": "绑定信息不正确，请核对用户名后重试；"
+                               "用户名需与公寓管家后台显示的一致，仍不行请联系管理员"}
+        # 用户名匹配成功，清掉本条链接/来源的失败计数（此时 token 仍是链接令牌）。
+        with self.lock:
+            self._clear_fails(token, client_ip)
         token = str(matches[0].get("token") or "").strip()
         real_name = str(matches[0].get("username") or username).strip()
         with self.lock:
@@ -616,7 +828,12 @@ def route_request(handler: Any, method: str, path: str, queue: RobotQueue) -> bo
     sub = clean[len(PREFIX):].strip("/")
 
     if sub == "health" and method == "GET":
-        return send(200, queue.stats())
+        # 匿名只给存活探针；带有效机器人令牌才返回队列明细/最近拉取 IP，
+        # 避免未授权者探测在线状态、服务器 IP 和积压规模。
+        bearer = _bearer(handler)
+        if bearer and queue.authorized(bearer):
+            return send(200, queue.stats())
+        return send(200, queue.liveness())
 
     # 绑定确认页是公开的：链接令牌只用来识别哪个微信，绑定码必须填后台 8 位码。
     if sub == "bind/confirm" and method == "POST":
@@ -625,8 +842,10 @@ def route_request(handler: Any, method: str, path: str, queue: RobotQueue) -> bo
         body = handler._read_json()
         if not isinstance(body, dict):
             return send(400, {"ok": False, "error": "bad_json"})
+        confirm_ip = str(getattr(handler, "client_address", ("",))[0] or "")
         res = queue.bindings.confirm(body.get("code"), body.get("username"),
-                                     body.get("token") or "")
+                                     body.get("token") or "",
+                                     client_ip=confirm_ip)
         if res.get("ok"):
             # 绑定成功通知也走队列，由插件以私聊形式发回给用户。
             try:
@@ -684,26 +903,62 @@ def route_request(handler: Any, method: str, path: str, queue: RobotQueue) -> bo
         body = handler._read_json()
         if not isinstance(body, dict):
             return send(400, {"ok": False, "error": "bad_json"})
+        wxid = str(body.get("wxid") or "").strip()
         try:
-            res = queue.command_handler(str(body.get("wxid") or ""),
+            res = queue.command_handler(wxid,
                                         str(body.get("wxName") or ""),
                                         str(body.get("text") or ""))
         except Exception as exc:
             log.exception("机器人指令处理失败")
             return send(500, {"ok": False, "error": "command_failed",
                               "message": str(exc)[:120]})
-        return send(200, res if isinstance(res, dict) else {"ok": False})
+        if not isinstance(res, dict):
+            return send(200, {"ok": False})
+
+        # 指令回复也走统一下行队列：插件发送失败/锁屏/ack 丢失时可由队列重试与补签收，
+        # 不再“HTTP 回一次、插件直发失败就丢”。入队后把响应里的 reply 清空，
+        # 旧版插件看到空 reply 不会同步直发，实际消息由 pull 通道按私聊下发，避免双发。
+        reply = res.get("reply")
+        can_queue = (not res.get("ignored") and wxid and
+                     isinstance(reply, str) and reply.strip())
+        if can_queue:
+            try:
+                rid = queue.enqueue(
+                    "robot_command", "command_reply", "", reply,
+                    target_user=wxid, dedupe=False, max_body=8000)
+            except Exception:
+                log.exception("指令回复入队失败，降级为同步返回")
+                rid = None
+            if rid:
+                out = dict(res)
+                out["queued"] = True
+                out["robotId"] = rid
+                out["reply"] = ""
+                return send(200, out)
+        return send(200, res)
 
     # 房源播报群：插件在房源群打开设置页，点「抓当前群」时读/写服务器。
     if sub == "house/group" and method == "GET":
-        getter = getattr(queue, "house_group_getter", None)
-        group = ""
-        if getter is not None:
+        detail = {"groupId": "", "groupName": "", "updatedAt": "", "source": ""}
+        detail_getter = getattr(queue, "house_group_detail_getter", None)
+        if detail_getter is not None:
             try:
-                group = str(getter() or "")
+                got = detail_getter()
+                if isinstance(got, dict):
+                    for key in detail:
+                        detail[key] = str(got.get(key) or "")[:80] if key != "groupId" \
+                            else str(got.get(key) or "")[:256]
             except Exception:
-                group = ""
-        return send(200, {"ok": True, "groupId": group})
+                detail = {key: "" for key in detail}
+        if not detail.get("groupId"):
+            # 兼容只注入字符串 getter 的旧宿主。
+            getter = getattr(queue, "house_group_getter", None)
+            if getter is not None:
+                try:
+                    detail["groupId"] = str(getter() or "")
+                except Exception:
+                    detail["groupId"] = ""
+        return send(200, {"ok": True, **detail})
     if sub == "house/group" and method == "POST":
         setter = getattr(queue, "house_group_setter", None)
         if setter is None:
@@ -714,7 +969,10 @@ def route_request(handler: Any, method: str, path: str, queue: RobotQueue) -> bo
         group = str(body.get("groupId") or "").strip()
         if not group.endswith("@chatroom"):
             return send(400, {"ok": False, "error": "bad_group_id"})
-        res = setter(group, "plugin")
+        group_name = str(body.get("groupName") or "").strip()[:80]
+        res = setter(group, "plugin", group_name)
+        if not isinstance(res, dict):
+            res = {"ok": False, "error": "house_group_save_failed"}
         return send(200 if res.get("ok") else 400, res)
 
     # 麻将群：插件在麻将群打开设置页，点「设为麻将播报群」时调用。

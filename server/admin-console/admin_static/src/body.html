@@ -389,6 +389,7 @@
               <button class="btn ghost sm" id="eh-pause">暂停</button>
               <button class="btn ghost sm" id="eh-resume">继续</button>
               <button class="btn ghost sm" id="eh-stop">停止</button>
+              <button class="btn ghost sm" id="eh-progress-btn" style="display:none">详细进度</button>
               <button class="btn ghost sm" id="eh-refresh">刷新状态</button>
             </div>
             <div id="eh-status" class="muted" style="margin:8px 0">读取中…</div>
@@ -524,7 +525,7 @@
             <div class="card">
               <div class="card-head"><div class="card-title"><b>微信机器人通道</b><span>房源动态发指定群；电表/经营/待办/系统通知直接私聊到用户绑定的微信</span></div><div class="page-actions"><button class="btn ghost sm" id="robot-refresh">刷新队列</button></div></div>
               <div id="robot-status" class="hint-box" style="margin-top:10px">加载中…</div>
-              <div class="field" style="margin-top:12px"><label>房源播报群 ID（房源板块必填）</label><input id="robot-house-group" placeholder="点插件「抓当前群」会自动写回这里" maxlength="256"><div class="subtitle" style="margin-top:6px">所有房源动态都发到这个群；插件抓群后自动同步，也可在这里手工填。</div></div>
+              <div class="field" style="margin-top:12px"><label>房源播报群（房源板块必填）</label><input id="robot-house-group" placeholder="点插件「重新抓取当前群」会自动写回这里" maxlength="256"><div class="subtitle" id="robot-house-meta" style="margin-top:6px">所有房源动态都发到这个群；插件抓群后自动同步，也可在这里手工填。</div></div>
               <div class="form-grid" style="margin-top:12px">
                 <div class="field"><label>通道总开关</label><label class="chk" style="height:36px;border:1px solid var(--line);border-radius:9px;padding:0 10px"><input type="checkbox" id="robot-enabled"> 开启微信机器人通道</label><div class="subtitle" style="margin-top:6px">关闭后业务推送不再写入机器人队列，已入队消息仍可被插件拉走</div></div>
                 <div class="field"><label>授权方式</label><div class="hint-box">插件只认「外部只读码」——4 位数字，换一只专用机器人令牌</div><div class="subtitle" style="margin-top:6px">去「服务器 → 外部只读接入」改码；8 位 App 接入码只给 App 用，不要填进插件。</div></div>

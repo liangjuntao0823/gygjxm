@@ -53,6 +53,98 @@ DEFAULT_SETTINGS: dict[str, Any] = {
 }
 
 
+def _compress_floors(floors: list[Any]) -> str:
+    """把离散楼层压缩成“4-10层、12层”这种人话区间。"""
+    nums = sorted({int(f) for f in floors})
+    if not nums:
+        return ""
+    ranges: list[tuple[int, int]] = []
+    start = end = nums[0]
+    for n in nums[1:]:
+        if n == end + 1:
+            end = n
+        else:
+            ranges.append((start, end))
+            start = end = n
+    ranges.append((start, end))
+    return "、".join(f"{a}层" if a == b else f"{a}-{b}层" for a, b in ranges)
+
+
+def scope_description(mode: str, area: dict[str, list[int]] | None = None,
+                      total: int = 0) -> dict[str, Any]:
+    """生成“检测对象”的结构化描述，供报告头和进度页共用。"""
+    if str(mode or "area") == "all":
+        text = "全库所有电表"
+        if total:
+            text += f"（共 {total} 块）"
+        return {"all": True, "text": text, "towers": [], "floors": {}}
+    area = area if isinstance(area, dict) else {}
+    floors: dict[str, list[int]] = {}
+    parts: list[str] = []
+    for tower in ("1座", "2座"):
+        vals = area.get(tower) or []
+        try:
+            nums = sorted({int(x) for x in vals})
+        except (TypeError, ValueError):
+            nums = []
+        if nums:
+            floors[tower] = nums
+            parts.append(f"{tower} {_compress_floors(nums)}")
+    text = "；".join(parts) if parts else "未选择楼层"
+    if total:
+        text += f"（命中 {total} 块表）"
+    return {"all": False, "text": text,
+            "towers": [t for t in ("1座", "2座") if floors.get(t)], "floors": floors}
+
+
+def _duration_text(sec: int) -> str:
+    sec = max(0, int(sec or 0))
+    if sec < 60:
+        return f"{sec} 秒"
+    minutes, _ = divmod(sec, 60)
+    if minutes < 60:
+        return f"{minutes} 分钟"
+    hours, minutes = divmod(minutes, 60)
+    return f"{hours} 小时 {minutes} 分" if minutes else f"{hours} 小时"
+
+
+def enrich_report(rep: dict[str, Any]) -> dict[str, Any]:
+    """补齐历史报告缺失的展示字段（读时派生，不回写原始报告）。
+
+    基础信息/PDF 上线前生成的报告只有 mode/时间戳/settings/summary，
+    这里用时间差和 settings 还原检测对象、耗时、触发方式和参数快照，
+    让旧报告打开时信息同样完整。
+    """
+    if not isinstance(rep, dict):
+        return rep
+    started = float(rep.get("startedAt") or 0)
+    ended = float(rep.get("endedAt") or 0)
+    mode = str(rep.get("mode") or "")
+    status = str(rep.get("status") or "")
+    settings = rep.get("settings") if isinstance(rep.get("settings"), dict) else {}
+    summary = rep.get("summary") if isinstance(rep.get("summary"), dict) else {}
+    if not rep.get("statusName"):
+        rep["statusName"] = {"completed": "已完成", "stopped": "已停止"}.get(status, status)
+    if not rep.get("durationText") and started > 0 and ended >= started:
+        rep["durationText"] = _duration_text(int(ended - started))
+    if not rep.get("triggerName"):
+        trigger = str(rep.get("trigger") or "manual")
+        rep["trigger"] = trigger
+        rep["triggerName"] = "定时触发" if trigger == "scheduled" else "手动触发"
+    scope = rep.get("scope")
+    if not isinstance(scope, dict) or not scope.get("text"):
+        area = settings.get("area") if isinstance(settings.get("area"), dict) else None
+        rep["scope"] = scope_description(mode, area, int(summary.get("total") or 0))
+    if not isinstance(rep.get("params"), dict) or not rep.get("params"):
+        rep["params"] = {
+            key: settings.get(key) for key in (
+                "refreshCount", "singleFailLimit", "totalThreshold",
+                "singleThreshold", "meterGapMinutes", "fullGapMinutes",
+                "areaRefreshDays")}
+    rep.setdefault("operator", "")
+    return rep
+
+
 def _now_iso(ts: float | None = None) -> str:
     return time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(ts if ts is not None else time.time()))
 
@@ -343,12 +435,16 @@ class EmptyHouseScanner:
             return client.query_meter(wid, uid)
 
     # ---- 任务控制 ----
-    def start(self, payload: dict[str, Any] | None = None) -> dict[str, Any]:
+    def start(self, payload: dict[str, Any] | None = None, *,
+              operator: str = "", trigger: str = "manual") -> dict[str, Any]:
         payload = payload if isinstance(payload, dict) else {}
         settings = self.get_settings()
         mode = str(payload.get("mode") or settings["mode"]).strip().lower()
         if mode not in ("area", "all"):
             return {"ok": False, "error": "bad_mode"}
+        # 触发方式只允许内部白名单；操作人来自后台登录用户名，缺省留空（历史/内部调用）。
+        trigger = trigger if trigger in ("manual", "scheduled") else "manual"
+        operator = str(operator or payload.get("operator") or "")[:64]
         with self._lock:
             cur = self._task()
             if cur and cur.get("status") in ("running", "paused"):
@@ -376,6 +472,8 @@ class EmptyHouseScanner:
                 "lastError": "",
                 "lastReadAt": 0.0,
                 "reportId": "",
+                "operator": operator,
+                "trigger": trigger,
             }
             with self._conn() as conn:
                 # 旧任务的计划清掉，避免和新任务混在一起；读数保留给总库刷新记录。
@@ -682,13 +780,34 @@ class EmptyHouseScanner:
         summary["total"] = len(rows)
         report_id = "r-" + time.strftime("%Y%m%d%H%M%S") + "-" + secrets.token_hex(3)
         ended_at = float(task.get("endedAt") or time.time())
+        started_at = float(task.get("startedAt") or 0)
+        duration_sec = max(0, int(ended_at - started_at)) if started_at > 0 else 0
+        mode = str(task.get("mode") or "")
+        trigger = str(task.get("trigger") or "manual")
+        area_cfg = settings.get("area") if isinstance(settings.get("area"), dict) else None
         report = {
             "id": report_id, "taskId": task_id,
-            "mode": str(task.get("mode") or ""),
-            "modeName": "指定区域轮询" if task.get("mode") == "area" else "全库轮询",
+            "mode": mode,
+            "modeName": "指定区域轮询" if mode == "area" else "全库轮询",
             "status": status,
-            "startedAt": float(task.get("startedAt") or 0),
+            "statusName": {"completed": "已完成", "stopped": "已停止"}.get(status, status),
+            "startedAt": started_at,
             "endedAt": ended_at,
+            "durationSec": duration_sec,
+            "durationText": _duration_text(duration_sec),
+            "operator": str(task.get("operator") or ""),
+            "trigger": trigger,
+            "triggerName": "定时触发" if trigger == "scheduled" else "手动触发",
+            "scope": scope_description(mode, area_cfg, len(rows)),
+            "params": {
+                "refreshCount": settings.get("refreshCount"),
+                "singleFailLimit": settings.get("singleFailLimit"),
+                "totalThreshold": settings.get("totalThreshold"),
+                "singleThreshold": settings.get("singleThreshold"),
+                "meterGapMinutes": settings.get("meterGapMinutes"),
+                "fullGapMinutes": settings.get("fullGapMinutes"),
+                "areaRefreshDays": settings.get("areaRefreshDays"),
+            },
             "settings": settings,
             "summary": summary,
             "rows": rows,
@@ -740,6 +859,87 @@ class EmptyHouseScanner:
             "nextItems": rows,
         }
 
+    # 进度明细状态：completed 刷满次数；failed 连续失败到上限被跳过；
+    # retrying 已失败但还会重试；waiting 间隔/排队等待下一次。
+    PROGRESS_STATES = ("completed", "failed", "retrying", "waiting")
+    PROGRESS_STATE_NAMES = {
+        "completed": "已完成", "failed": "失败跳过",
+        "retrying": "失败重试中", "waiting": "等待下一次",
+    }
+
+    def progress(self, status_filter: str = "", limit: int = 5000,
+                 offset: int = 0) -> dict[str, Any]:
+        task = self._task()
+        if not task:
+            return {"ok": True, "task": None, "now": time.time(),
+                    "counts": {k: 0 for k in self.PROGRESS_STATES}, "items": []}
+        summary = self._task_summary(task)
+        settings = task.get("settings") if isinstance(task.get("settings"), dict) else {}
+        refresh_count = int(settings.get("refreshCount") or 3)
+        fail_limit = int(settings.get("singleFailLimit") or 10)
+        task_id = str(task["id"])
+        items: list[dict[str, Any]] = []
+        counts = {k: 0 for k in self.PROGRESS_STATES}
+        with self._conn() as conn:
+            plans = [dict(r) for r in conn.execute(
+                "SELECT uid,room,next_at,success,fail_streak,done,last_status"
+                " FROM eh_plan WHERE task_id=? ORDER BY uid", (task_id,))]
+            # 每块表最后一条读数（用隐式 rowid 取同 uid 最大写入，避免同时间戳重复）。
+            last_reads: dict[str, dict[str, Any]] = {}
+            for r in conn.execute(
+                    "SELECT uid,ts,remain,total,status,error FROM eh_read"
+                    " WHERE rowid IN (SELECT MAX(rowid) FROM eh_read"
+                    " WHERE task_id=? GROUP BY uid)", (task_id,)):
+                last_reads[str(r["uid"])] = dict(r)
+        now = time.time()
+        for p in plans:
+            uid = str(p["uid"])
+            success = int(p.get("success") or 0)
+            fail_streak = int(p.get("fail_streak") or 0)
+            done = bool(p.get("done"))
+            last_status = str(p.get("last_status") or "")
+            if done and success >= refresh_count:
+                state = "completed"
+            elif done:
+                state = "failed"
+            elif fail_streak > 0 and last_status == "读取失败":
+                state = "retrying"
+            else:
+                state = "waiting"
+            counts[state] += 1
+            if status_filter and status_filter != "all" and status_filter != state:
+                continue
+            lr = last_reads.get(uid) or {}
+            next_at = float(p.get("next_at") or 0)
+            items.append({
+                "uid": uid, "room": str(p.get("room") or ""),
+                "state": state, "stateName": self.PROGRESS_STATE_NAMES[state],
+                "success": success, "failStreak": fail_streak,
+                "done": done, "nextAt": next_at,
+                "dueInSec": max(0, int(next_at - now)) if next_at > 0 and not done else 0,
+                "lastTs": float(lr.get("ts") or 0),
+                "lastStatus": str(lr.get("status") or last_status or ""),
+                "lastError": str(lr.get("error") or ""),
+                "remain": float(lr.get("remain") or 0),
+                "total": float(lr.get("total") or 0),
+            })
+        # 失败/重试中的排前面，其次等待到期时间近的，已完成沉底，方便先看异常表。
+        order = {"failed": 0, "retrying": 1, "waiting": 2, "completed": 3}
+        items.sort(key=lambda x: (order.get(x["state"], 9), x["nextAt"], x["uid"]))
+        total_filtered = len(items)
+        try:
+            offset = max(0, int(offset))
+            limit = max(1, min(5000, int(limit)))
+        except (TypeError, ValueError):
+            offset, limit = 0, 5000
+        page = items[offset:offset + limit]
+        return {
+            "ok": True, "task": summary, "now": now,
+            "refreshCount": refresh_count, "failLimit": fail_limit,
+            "counts": counts, "totalFiltered": total_filtered,
+            "offset": offset, "limit": limit, "items": page,
+        }
+
     def status(self, report_limit: int = 10) -> dict[str, Any]:
         # 报告只保留最近 30 天；即使服务长期不重启，打开后台时也会顺手清理过期报告。
         self._cleanup_reports()
@@ -767,7 +967,15 @@ class EmptyHouseScanner:
             row = conn.execute("SELECT data FROM eh_report WHERE id=?", (rid,)).fetchone()
         if row is None:
             return {"ok": False, "error": "report_not_found"}
-        return {"ok": True, "report": json.loads(row["data"])}
+        # enrich_report 只在读出的 dict 上补派生字段，不回写数据库。
+        return {"ok": True, "report": enrich_report(json.loads(row["data"]))}
+
+    def report_pdf(self, report_id: str) -> bytes | None:
+        """返回报告 PDF 字节；报告不存在返回 None。reportlab 缺失时抛 RuntimeError。"""
+        res = self.report(report_id)
+        if not res.get("ok"):
+            return None
+        return build_report_pdf(res["report"])
 
     def last_results_map(self) -> dict[str, dict[str, Any]]:
         """总库“最后检测结果”列：每块表最后一次空房检测结果。"""
@@ -810,3 +1018,146 @@ class EmptyHouseScanner:
                 " ORDER BY ts DESC LIMIT 200", (uid,)).fetchall()
         return [{"t": float(r["ts"]), "s": float(r["remain"] or 0),
                  "l": float(r["total"] or 0)} for r in reversed(rows)]
+
+
+def build_report_pdf(report: dict[str, Any]) -> bytes:
+    """把一份空房检测报告渲染成 PDF（内置 CID 中文字体，无需随包带字体文件）。"""
+    import io
+    from xml.sax.saxutils import escape as _xml_escape
+
+    from reportlab.lib import colors
+    from reportlab.lib.pagesizes import A4, landscape
+    from reportlab.lib.units import mm
+    from reportlab.pdfbase import pdfmetrics
+    from reportlab.pdfbase.cidfonts import UnicodeCIDFont
+    from reportlab.platypus import (Paragraph, SimpleDocTemplate, Spacer,
+                                    Table, TableStyle)
+
+    font_name = "STSong-Light"
+    if font_name not in pdfmetrics.getRegisteredFontNames():
+        pdfmetrics.registerFont(UnicodeCIDFont(font_name))
+
+    def esc(v: Any) -> str:
+        return _xml_escape(str(v if v not in (None, "") else "-"))
+
+    def para(v: Any, size: int = 9, color: str = "#1f2937",
+             markup: bool = False) -> Paragraph:
+        # markup=True 时调用方已自行转义文本、仅保留排版标签；否则统一转义。
+        text = str(v) if markup else esc(v)
+        return Paragraph(
+            f'<font name="{font_name}" size="{size}" color="{color}">{text}</font>')
+
+    started = float(report.get("startedAt") or 0)
+    ended = float(report.get("endedAt") or 0)
+    scope = report.get("scope") if isinstance(report.get("scope"), dict) else {}
+    params = report.get("params") if isinstance(report.get("params"), dict) else {}
+    settings = report.get("settings") if isinstance(report.get("settings"), dict) else {}
+
+    def pval(key: str, default: Any = "-") -> Any:
+        if key in params and params.get(key) not in (None, ""):
+            return params.get(key)
+        return settings.get(key, default)
+
+    duration = report.get("durationText") or _duration_text(
+        max(0, int(ended - started)) if started and ended else 0)
+    period = f"{_now_iso(started) if started else '-'}  →  " \
+             f"{_now_iso(ended) if ended else '-'}"
+    gap_text = (f"{pval('meterGapMinutes')} 分钟" if report.get("mode") == "area"
+                else f"{pval('fullGapMinutes')} 分钟")
+
+    info_pairs = [
+        ("检测对象", scope.get("text") or ("全库所有电表" if report.get("mode") == "all" else "-")),
+        ("检测模式", f"{report.get('modeName') or '-'}（{report.get('statusName') or report.get('status') or '-'}）"),
+        ("触发方式", report.get("triggerName") or "手动触发"),
+        ("操作人", report.get("operator") or "-"),
+        ("检测时间", period),
+        ("总耗时", duration),
+        ("成功读数次数", pval("refreshCount")),
+        ("失败上限", pval("singleFailLimit")),
+        ("累计/单次阈值", f"{pval('totalThreshold')} 度 / {pval('singleThreshold')} 度"),
+        ("轮询间隔", gap_text),
+    ]
+    info_cells: list[Any] = []
+    for i in range(0, len(info_pairs), 2):
+        k1, v1 = info_pairs[i]
+        if i + 1 < len(info_pairs):
+            k2, v2 = info_pairs[i + 1]
+        else:
+            k2, v2 = "", ""
+        info_cells.append([para(k1, 8, "#6b7280"), para(v1, 9),
+                           para(k2, 8, "#6b7280"), para(v2, 9)])
+    info_tbl = Table(info_cells, colWidths=[24 * mm, 118 * mm, 24 * mm, 101 * mm])
+    info_tbl.setStyle(TableStyle([
+        ("BACKGROUND", (0, 0), (0, -1), colors.HexColor("#f8fafc")),
+        ("BACKGROUND", (2, 0), (2, -1), colors.HexColor("#f8fafc")),
+        ("GRID", (0, 0), (-1, -1), 0.4, colors.HexColor("#e5e7eb")),
+        ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+        ("TOPPADDING", (0, 0), (-1, -1), 5), ("BOTTOMPADDING", (0, 0), (-1, -1), 5),
+        ("LEFTPADDING", (0, 0), (-1, -1), 7), ("RIGHTPADDING", (0, 0), (-1, -1), 7),
+    ]))
+
+    s = report.get("summary") if isinstance(report.get("summary"), dict) else {}
+    summary_text = (
+        f"共 {s.get('total', 0)} 块　·　疑似空房 {s.get('empty', 0)}　·　"
+        f"有人居住 {s.get('occupied', 0)}　·　数据不足 {s.get('insufficient', 0)}　·　"
+        f"读取失败 {s.get('failed', 0)}")
+
+    result_color = {
+        "疑似空房": ("#b45309", "#fffbeb"),
+        "有人居住": ("#15803d", "#f0fdf4"),
+        "数据不足": ("#6b7280", "#f3f4f6"),
+        "读取失败": ("#b91c1c", "#fef2f2"),
+    }
+    table_data = [[para("户号 / 房号", 8.5, "#374151"),
+                   para("结果", 8.5, "#374151"),
+                   para("判定理由", 8.5, "#374151"),
+                   para("成功读数", 8.5, "#374151")]]
+    row_styles = []
+    for idx, row in enumerate(report.get("rows") or [], start=1):
+        result = str(row.get("result") or "-")
+        fg, bg = result_color.get(result, ("#374151", "#ffffff"))
+        uid_html = (
+            f'{esc(row.get("uid") or "-")}<br/>'
+            f'<font size="7.5" color="#6b7280">{esc(row.get("room") or "")}</font>')
+        table_data.append([
+            para(uid_html, 8.5, markup=True),
+            para(result, 8.5, fg),
+            para(row.get("reason") or "", 8),
+            para(row.get("success", 0), 8.5),
+        ])
+        if idx % 2 == 0:
+            row_styles.append(("BACKGROUND", (0, idx), (-1, idx), colors.HexColor("#fafafa")))
+        row_styles.append(("BACKGROUND", (1, idx), (1, idx), colors.HexColor(bg)))
+
+    detail_tbl = Table(
+        table_data,
+        colWidths=[34 * mm, 24 * mm, 181 * mm, 20 * mm],
+        repeatRows=1)
+    detail_tbl.setStyle(TableStyle([
+        ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#eef2ff")),
+        ("GRID", (0, 0), (-1, -1), 0.4, colors.HexColor("#e5e7eb")),
+        ("VALIGN", (0, 0), (-1, -1), "TOP"),
+        ("TOPPADDING", (0, 0), (-1, -1), 4), ("BOTTOMPADDING", (0, 0), (-1, -1), 4),
+        ("LEFTPADDING", (0, 0), (-1, -1), 6), ("RIGHTPADDING", (0, 0), (-1, -1), 6),
+        *row_styles,
+    ]))
+
+    doc_buf = io.BytesIO()
+    doc = SimpleDocTemplate(
+        doc_buf, pagesize=landscape(A4),
+        leftMargin=12 * mm, rightMargin=12 * mm,
+        topMargin=12 * mm, bottomMargin=14 * mm,
+        title=f"空房检测报告 {report.get('id') or ''}")
+    story = [
+        Paragraph(f'<font name="{font_name}" size="16" color="#111827">空房检测报告</font>'),
+        Spacer(1, 3 * mm),
+        info_tbl,
+        Spacer(1, 3 * mm),
+        para(summary_text, 10, "#111827"),
+        Spacer(1, 3 * mm),
+        detail_tbl,
+        Spacer(1, 4 * mm),
+        para(f"报告编号：{report.get('id') or '-'}　生成时间：{_now_iso()}", 7.5, "#9ca3af"),
+    ]
+    doc.build(story)
+    return doc_buf.getvalue()

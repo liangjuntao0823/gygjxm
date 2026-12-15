@@ -885,15 +885,11 @@ def serve(store: mw.Store, engine: mw.Engine) -> int:
         robot.mahjong_tester = admin_mahjong.test
         robot.mahjong_getter = lambda: str((mahjong.config or {}).get("groupId") or "") if mahjong else ""
         robot.house_group_getter = lambda: hub._robot_house_group()
+        robot.house_group_detail_getter = lambda: hub._robot_house_group_detail()
 
-        def _set_house_group(group: str, source: str = "plugin") -> dict:
-            res = hub.set_robot({"houseGroupId": group})
-            return {
-                "ok": bool(res.get("ok")),
-                "groupId": group,
-                "source": source,
-                "houseGroupId": str((res.get("settings") or {}).get("houseGroupId") or group),
-            }
+        def _set_house_group(group: str, source: str = "plugin", name: str = "") -> dict:
+            # 群名随插件抓群一起落库；统一入口负责校验、换群清旧名和更新时间。
+            return hub.set_robot_house_group(group, name=name, source=source)
 
         robot.house_group_setter = _set_house_group
         if mjquery is not None:

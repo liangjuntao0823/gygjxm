@@ -437,11 +437,57 @@ class HubRuntime:
 
     def _robot_house_group(self, doc: dict[str, Any] | None = None) -> str:
         """房源播报群：全局一个，所有房源动态都进这个群，不走用户私聊。"""
+        return self._robot_house_group_detail(doc)["groupId"]
+
+    def _robot_house_group_detail(self, doc: dict[str, Any] | None = None) -> dict[str, Any]:
+        """房源群展示信息。
+
+        groupId 只在 ID 合法（@chatroom 结尾）时返回，供投递路由使用；
+        rawGroupId 保留后台/插件实际填写的原始值，格式不对时后台据此标红，
+        而不是静默当成“未设置”，避免涛以为群已经配好其实发不出去。
+        """
         cfg = self._admin_push(doc).get("robot") or {}
-        group = str(cfg.get("houseGroupId") or cfg.get("defaultGroupId") or "").strip()
-        if group and group.endswith("@chatroom"):
-            return group
-        return ""
+        raw = str(cfg.get("houseGroupId") or cfg.get("defaultGroupId") or "").strip()[:256]
+        valid = bool(raw) and raw.endswith("@chatroom")
+        return {
+            "groupId": raw if valid else "",
+            "rawGroupId": raw,
+            "groupName": str(cfg.get("houseGroupName") or "").strip()[:80],
+            "updatedAt": str(cfg.get("houseGroupUpdatedAt") or ""),
+            "source": str(cfg.get("houseGroupSource") or ""),
+            "valid": valid,
+        }
+
+    def set_robot_house_group(self, group: str, name: str = "",
+                              source: str = "plugin") -> dict[str, Any]:
+        """插件抓群/后台改群的统一写入口：群 ID、群名、更新时间、来源一起落库。"""
+        group = str(group or "").strip()[:256]
+        if not group.endswith("@chatroom"):
+            return {"ok": False, "error": "bad_group_id",
+                    "message": "房源群 ID 必须以 @chatroom 结尾"}
+        name = str(name or "").strip()[:80]
+        source = str(source or "plugin")[:20]
+        now = time.strftime("%Y-%m-%d %H:%M:%S")
+        with self.store.lock:
+            d = self.store.doc()
+            push = self._admin_push(d)
+            cfg = push.setdefault("robot", {})
+            old_id = str(cfg.get("houseGroupId")
+                         or cfg.get("defaultGroupId") or "").strip()
+            cfg["houseGroupId"] = group
+            if name:
+                # 插件抓到群名时以群名为准；同名重复抓取也刷新时间。
+                cfg["houseGroupName"] = name
+            elif old_id != group:
+                # 换了群却没带新群名（典型：后台手工粘贴新 ID），旧群名不能继续挂着。
+                cfg["houseGroupName"] = ""
+            cfg["houseGroupUpdatedAt"] = now
+            cfg["houseGroupSource"] = source
+            cfg["updatedAt"] = now
+            d["adminPush"] = push
+            self.store.save(d)
+        detail = self._robot_house_group_detail()
+        return {"ok": True, "source": source, **detail}
 
     def _robot_route(self, user_token: str, module: str,
                      doc: dict[str, Any] | None = None) -> dict[str, str] | None:
@@ -574,9 +620,11 @@ class HubRuntime:
                     "idem": str(ev.get("idem_key") or ""),
                 })
         stats = {"ok": True, "checked": len(candidates), "fallback": 0,
-                 "claimed": 0, "delivered": 0, "skipped": 0, "failed": 0}
+                 "claimed": 0, "delivered": 0, "skipped": 0, "failed": 0,
+                 "exhausted": 0, "race": 0}
         for c in candidates:
-            item = q.item(c["robot_id"])
+            rid = c["robot_id"]
+            item = q.item(rid)
             if not isinstance(item, dict):
                 stats["skipped"] += 1
                 continue
@@ -585,18 +633,61 @@ class HubRuntime:
                 self._mark_robot_final(c, "delivered")
                 stats["delivered"] += 1
                 continue
-            if st == "claimed":
-                stats["claimed"] += 1
+            if st == "fallback":
+                # 已由兜底流程改走备选，避免重复补发。
+                stats["skipped"] += 1
                 continue
+
+            ready_for_backup = False
             if st == "pending":
                 age = now - float(item.get("ts") or 0)
                 if age <= max(30, int(ttl)):
                     continue
-                q.cancel(c["robot_id"])
-                st = "cancelled"
-            if st not in ("cancelled", "expired"):
+                # CAS 取消：若消息刚好被插件拉成 claimed，cancel 返回 False，
+                # 本轮绝不补发，避免微信、企微双发。
+                if q.cancel(rid, reason="pending_ttl"):
+                    ready_for_backup = True
+                else:
+                    latest = q.item(rid) or {}
+                    if latest.get("status") == "delivered":
+                        self._mark_robot_final(c, "delivered")
+                        stats["delivered"] += 1
+                    else:
+                        stats["race"] += 1
+                    continue
+            elif st == "claimed":
+                exhausted = False
+                try:
+                    exhausted = bool(q.claim_exhausted(item, now=now))
+                except TypeError:
+                    exhausted = bool(q.claim_exhausted(item))
+                if not exhausted:
+                    stats["claimed"] += 1
+                    continue
+                # 领取后长期无 ack 或被反复领取失败：必须 CAS 终结成功才走备选；
+                # 若插件刚好 ack 成 delivered（微信其实已发出），则不补发。
+                if q.cas_finish(rid, ("claimed",), "cancelled",
+                                reason="claim_exhausted"):
+                    stats["exhausted"] += 1
+                    ready_for_backup = True
+                else:
+                    latest = q.item(rid) or {}
+                    if latest.get("status") == "delivered":
+                        self._mark_robot_final(c, "delivered")
+                        stats["delivered"] += 1
+                    else:
+                        stats["race"] += 1
+                    continue
+            elif st in ("cancelled", "expired", "dead"):
+                ready_for_backup = True
+            else:
                 stats["skipped"] += 1
                 continue
+
+            if not ready_for_backup:
+                stats["skipped"] += 1
+                continue
+
             backup = c["backup"]
             if not backup or backup == "robot":
                 self._mark_robot_final(c, "undelivered")
@@ -687,6 +778,7 @@ class HubRuntime:
                 "updatedAt": str(b.get("boundAt") or ucfg.get("updatedAt") or ""),
             })
         ident = self.robot_identity()
+        house = self._robot_house_group_detail(doc)
         return {"ok": True, "enabled": enabled,
                 "online": online, "queue": st,
                 "robotWxId": ident.get("wxid", ""),
@@ -694,13 +786,20 @@ class HubRuntime:
                 "robotName": ident.get("name", ""),
                 "modules": {m: ((cfg.get("modules") or {}).get(m, True) is not False)
                             for m in ROBOT_MODULES},
-                "houseGroupId": self._robot_house_group(),
+                "houseGroupId": house["groupId"],
+                "houseGroupRawId": house["rawGroupId"],
+                "houseGroupName": house["groupName"],
+                "houseGroupUpdatedAt": house["updatedAt"],
+                "houseGroupSource": house["source"],
+                "houseGroupValid": house["valid"],
                 "defaultGroupId": str(cfg.get("defaultGroupId") or ""),
                 "users": robot_users,
                 "bindings": binding_rows,
                 "configuredUsers": sum(1 for u in robot_users if u["bound"]),
                 "boundUsers": sum(1 for u in robot_users if u["bound"]),
-                "houseConfigured": bool(self._robot_house_group()),
+                "houseConfigured": bool(house["groupId"]),
+                # 填了内容但不是合法群 ID：后台要标红，区别于“还没配置”的橙色提示。
+                "houseGroupInvalid": bool(house["rawGroupId"]) and not house["valid"],
                 "updatedAt": str(cfg.get("updatedAt") or ""),
                 "serverTime": time.strftime("%Y-%m-%d %H:%M:%S")}
 
@@ -2483,6 +2582,10 @@ class HubRuntime:
                                     or robot_raw.get("defaultGroupId") or "").strip()[:256],
                 "defaultGroupId": str(robot_raw.get("defaultGroupId")
                                       or robot_raw.get("houseGroupId") or "").strip()[:256],
+                # 插件抓群时一并上报的群名/时间/来源；白名单不显式保留会在后台保存时被洗掉。
+                "houseGroupName": str(robot_raw.get("houseGroupName") or "").strip()[:80],
+                "houseGroupUpdatedAt": str(robot_raw.get("houseGroupUpdatedAt") or "")[:40],
+                "houseGroupSource": str(robot_raw.get("houseGroupSource") or "")[:20],
                 "robotWxId": str(robot_raw.get("robotWxId")
                                   or robot_raw.get("robotAccount") or "").strip()[:80],
                 "robotName": str(robot_raw.get("robotName") or "").strip()[:80],
@@ -2868,7 +2971,20 @@ class HubRuntime:
                 if "enabled" in robot_in:
                     current_robot["enabled"] = bool(robot_in.get("enabled"))
                 if "houseGroupId" in robot_in:
-                    current_robot["houseGroupId"] = str(robot_in.get("houseGroupId") or "").strip()[:256]
+                    new_house_group = str(robot_in.get("houseGroupId") or "").strip()[:256]
+                    old_house_group = str(
+                        current_robot.get("houseGroupId")
+                        or current_robot.get("defaultGroupId") or "").strip()
+                    current_robot["houseGroupId"] = new_house_group
+                    if "houseGroupName" in robot_in:
+                        current_robot["houseGroupName"] = str(
+                            robot_in.get("houseGroupName") or "").strip()[:80]
+                    elif new_house_group != old_house_group:
+                        # 后台手工换成了另一个群 ID，旧群名/抓取时间不能再挂在新 ID 上；
+                        # 等插件在新群重新点「抓取」后会自动补回群名。
+                        current_robot["houseGroupName"] = ""
+                        current_robot["houseGroupSource"] = "admin"
+                        current_robot["houseGroupUpdatedAt"] = time.strftime("%Y-%m-%d %H:%M:%S")
                 if "robotWxId" in robot_in:
                     current_robot["robotWxId"] = str(robot_in.get("robotWxId") or "").strip()[:80]
                 if "robotName" in robot_in:

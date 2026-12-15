@@ -118,24 +118,61 @@ async function removeWechatUser(token){
 }
 
 /* ---------- 微信机器人 ---------- */
+// 群 ID 形如 45349751208@chatroom，后台不展示整串，只取 @ 前最后 6 位方便核对。
+function maskChatroom(id){
+  const s=String(id||'');
+  const head=s.split('@')[0]||'';
+  if(!head)return '----';
+  return head.length>6?head.slice(-6):head;
+}
 async function loadRobot(){
   let d;try{d=await api('/admin/api/push/robot')}catch(e){$('robot-status').innerHTML='<span class="muted">读取失败：'+esc(e.message||e)+'</span>';return}
   if(!d.ok){$('robot-status').innerHTML='<span class="muted">读取失败：'+esc(d.error||'未知错误')+'</span>';return}
   STATE.robot=d;
   const q=d.queue||{};
   $('robot-enabled').checked=d.enabled!==false;
-  $('robot-house-group').value=d.houseGroupId||'';
+  // 非法 ID 时 houseGroupId 为空、原始内容在 houseGroupRawId，输入框要保留错误内容让涛能改。
+  const houseRaw=d.houseGroupRawId||d.houseGroupId||'';
+  $('robot-house-group').value=houseRaw;
+  $('robot-house-group').classList.toggle('invalid',!!d.houseGroupInvalid);
+  const houseMeta=$('robot-house-meta');
+  if(houseMeta){
+    if(d.houseGroupInvalid){
+      houseMeta.innerHTML='<span style="color:var(--red)">当前内容不是合法群 ID（应以 @chatroom 结尾），房源推送发不出去；可在手机房源群点「重新抓取当前群」，或核对后手工修正。</span>';
+    }else if(d.houseConfigured){
+      const tail=maskChatroom(d.houseGroupId);
+      houseMeta.textContent=(d.houseGroupName?`群名：${d.houseGroupName} · `:'')
+        +`群号尾 ${tail}`
+        +(d.houseGroupUpdatedAt?` · 更新于 ${d.houseGroupUpdatedAt}`:'')
+        +(d.houseGroupSource==='plugin'?'（插件抓取）':d.houseGroupSource==='admin'?'（后台修改）':'');
+    }else{
+      houseMeta.textContent='所有房源动态都发到这个群；插件抓群后自动同步，也可在这里手工填。';
+    }
+  }
   if($('robot-wxid'))$('robot-wxid').value=d.robotWxId||'';
   if($('robot-name'))$('robot-name').value=d.robotName||'';
   renderRobotUsers(d.users||[]);
   const online=!!q.online;
   const age=Number(q.pullAgeSec??-1);
   const ageText=age>=0?(age<60?`${age} 秒前`:`${Math.floor(age/60)} 分钟前`):'从未拉取';
+  const houseTail=maskChatroom(d.houseGroupId||houseRaw);
+  let houseTags;
+  if(d.houseGroupInvalid){
+    houseTags='<span class="tag r">房源群 ID 格式错误</span>'
+      +`<span class="tag gray" title="${esc(houseRaw)}">${esc(String(houseRaw).slice(-18))}</span>`;
+  }else if(d.houseConfigured){
+    const houseLabel=d.houseGroupName
+      ? `${d.houseGroupName} · 尾号 ${houseTail}`
+      : `尾号 ${houseTail}`;
+    houseTags='<span class="tag g">房源群已设置</span>'
+      +`<span class="tag gray" title="${esc(d.houseGroupId||'')}">${esc(houseLabel)}</span>`;
+  }else{
+    houseTags='<span class="tag a">房源群未设置</span>';
+  }
   $('robot-status').innerHTML=`<div class="row" style="gap:8px">
     <span class="tag ${d.enabled!==false?'g':'r'}">通道${d.enabled!==false?'开启':'关闭'}</span>
     <span class="tag ${online?'g':'r'}">${online?'在线':'掉线'}</span>
-    <span class="tag ${d.houseConfigured?'g':'a'}">房源群${d.houseConfigured?'已设置':'未设置'}</span>
-    <span class="tag gray">${esc(d.houseGroupId||'未填群 ID')}</span>
+    ${houseTags}
     <span class="tag ${Number(d.boundUsers||0)>0?'g':'a'}">绑定微信 ${Number(d.boundUsers||0)} 人</span>
     <span class="tag ${q.tokenConfigured?'g':'r'}">令牌${q.tokenConfigured?'已配置':'未配置'}</span>
     <span class="tag ${q.pending?'a':'g'}">待拉 ${q.pending||0} 条</span>

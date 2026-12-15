@@ -623,6 +623,11 @@ class RouteTests(unittest.TestCase):
         self.assertIsNone(doc["username"])
         self.assertFalse(doc["mustChange"])
 
+    def test_post_body_is_read_once_and_cached(self) -> None:
+        h = FakeHandler("/admin/api/mahjong/test", {"probe": 1})
+        self.assertEqual(aw._read_body(h), {"probe": 1})
+        self.assertEqual(aw._read_body(h), {"probe": 1})
+
     def test_login_then_meta(self) -> None:
         admin = self._admin()
         h = FakeHandler("/admin/api/login", {"username": "admin", "password": "admin"})
@@ -1141,6 +1146,106 @@ class MeterLibraryAdminTests(unittest.TestCase):
         self.assertEqual(len(pushes["pushes"]), 2)
         rep = self.mc.repush_recharge(recs["rows"][0]["id"])
         self.assertEqual(rep["sent"], 2)
+
+
+class FakeEmptyHouse:
+    def __init__(self) -> None:
+        self.start_kwargs: dict[str, Any] | None = None
+        self.progress_kwargs: dict[str, Any] | None = None
+        self.pdf_calls: list[str] = []
+
+    def status(self, report_limit: int = 10) -> dict[str, Any]:
+        return {"ok": True, "task": None, "reports": [], "settings": {}}
+
+    def start(self, payload: dict[str, Any] | None = None, *,
+              operator: str = "", trigger: str = "manual") -> dict[str, Any]:
+        self.start_kwargs = {"payload": payload, "operator": operator,
+                            "trigger": trigger}
+        return {"ok": True, "task": {"id": "t1"}}
+
+    def pause(self) -> dict[str, Any]:
+        return {"ok": True}
+
+    def resume(self) -> dict[str, Any]:
+        return {"ok": True}
+
+    def stop(self) -> dict[str, Any]:
+        return {"ok": True}
+
+    def save_settings(self, body: dict[str, Any]) -> dict[str, Any]:
+        return {"ok": True, "settings": body}
+
+    def progress(self, **kwargs: Any) -> dict[str, Any]:
+        self.progress_kwargs = kwargs
+        return {"ok": True, "task": None, "counts": {}, "items": []}
+
+    def report(self, rid: str) -> dict[str, Any]:
+        if rid == "missing":
+            return {"ok": False, "error": "report_not_found"}
+        return {"ok": True, "report": {"id": rid, "rows": [], "summary": {}}}
+
+    def report_pdf(self, rid: str) -> bytes | None:
+        self.pdf_calls.append(rid)
+        if rid == "missing":
+            return None
+        return b"%PDF-1.4 fake-bytes"
+
+
+class EmptyHouseRouteTests(unittest.TestCase):
+    def _login(self, empty: FakeEmptyHouse):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        auth = aauth.AdminAuth(tmp.name)
+        admin = type("A", (), {"auth": auth, "sys": None, "empty": empty})()
+        login = FakeHandler("/admin/api/login",
+                            {"username": "admin", "password": "admin"})
+        aw.route_request(login, "POST", "/admin/api/login", admin)
+        self.assertEqual(login.status, 200)
+        cookie = f"admin_session={login.cookies['admin_session']}"
+        return admin, cookie
+
+    def test_start_passes_login_username_as_operator(self) -> None:
+        empty = FakeEmptyHouse()
+        admin, cookie = self._login(empty)
+        h = FakeHandler("/admin/api/meter/empty/start", {"mode": "all"},
+                        cookie=cookie)
+        aw.route_request(h, "POST", "/admin/api/meter/empty/start", admin)
+        self.assertEqual(h.status, 200)
+        self.assertEqual(empty.start_kwargs["operator"], "admin")
+        self.assertEqual(empty.start_kwargs["trigger"], "manual")
+        self.assertEqual(empty.start_kwargs["payload"], {"mode": "all"})
+
+    def test_progress_route(self) -> None:
+        empty = FakeEmptyHouse()
+        admin, cookie = self._login(empty)
+        h = FakeHandler("/admin/api/meter/empty/progress", cookie=cookie)
+        aw.route_request(h, "GET", "/admin/api/meter/empty/progress", admin)
+        self.assertEqual(h.status, 200)
+        self.assertTrue(h.json_body()["ok"])
+        self.assertIn("status_filter", empty.progress_kwargs)
+
+    def test_report_pdf_download_and_json(self) -> None:
+        empty = FakeEmptyHouse()
+        admin, cookie = self._login(empty)
+        pdf_h = FakeHandler("/admin/api/meter/empty/report/r-1/pdf", cookie=cookie)
+        aw.route_request(pdf_h, "GET",
+                         "/admin/api/meter/empty/report/r-1/pdf", admin)
+        self.assertEqual(pdf_h.status, 200)
+        self.assertEqual(pdf_h.sent.get("Content-Type"), "application/pdf")
+        self.assertIn(".pdf", pdf_h.sent.get("Content-Disposition", ""))
+        self.assertTrue(pdf_h.wfile.getvalue().startswith(b"%PDF"))
+
+        missing = FakeHandler("/admin/api/meter/empty/report/missing/pdf",
+                              cookie=cookie)
+        aw.route_request(missing, "GET",
+                         "/admin/api/meter/empty/report/missing/pdf", admin)
+        self.assertEqual(missing.status, 404)
+
+        json_h = FakeHandler("/admin/api/meter/empty/report/r-1", cookie=cookie)
+        aw.route_request(json_h, "GET",
+                         "/admin/api/meter/empty/report/r-1", admin)
+        self.assertEqual(json_h.status, 200)
+        self.assertEqual(json_h.json_body()["report"]["id"], "r-1")
 
 
 if __name__ == "__main__":
