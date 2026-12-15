@@ -787,8 +787,7 @@ static const NSTimeInterval kHeartbeatTTL = 90.0;
         [s addObject:[self textCell:@"诊断说明" get:@selector(checkDetails:)]];
 
         PSSpecifier *footer = [PSSpecifier groupSpecifierWithName:@""];
-        [footer setProperty:@"1.8.7 默认监控微信分身 com.tencent.qy.xin，按容器精确识别 Bundle、列出插件实例；分身未配置时只提示、不误重启。仅在亮屏可操作时自动唤醒/拉起/重启，锁屏或灭屏期间不操作，解锁亮屏后的下一轮自动恢复。所有唤醒、拉起、重启和锁屏跳过记录只保存在本机，不再上报服务器；微信掉线与恢复提醒由机器人原有通知发送。守护每 10 秒写心跳、每 60 秒检测一轮；心跳正常时不探测进程。若换用官方微信，把 com.hb.wxrobot.watchdog.conf 的 TARGET_BUNDLE 改为 com.tencent.xin（或 auto）。"
-                   forKey:PSFooterTextGroupKey];
+        [footer setProperty:@"1.8.12 默认监控微信分身 com.tencent.qy.xin，按容器精确识别 Bundle、列出插件实例；分身未配置时只提示、不误重启。只有在亮屏、且确认微信进程确实不在时才自动拉起；锁屏或灭屏期间一律不操作，解锁亮屏后的下一轮自动恢复；进程还在、只是心跳变慢时不杀也不抢前台。所有检查与动作都记成中文说明，本机存一份，同时静默上传服务端日志便于排查，不推送、不打扰；微信掉线与恢复提醒仍由机器人原有通知发送。守护每 10 秒写心跳、每 60 秒检测一轮；心跳正常时不探测进程，正常时每 30 分钟留一条在岗记录。若换用官方微信，把 com.hb.wxrobot.watchdog.conf 的 TARGET_BUNDLE 改为 com.tencent.xin（或 auto）。"forKey:PSFooterTextGroupKey];
         [s addObject:footer];
 
         _specifiers = s;
