@@ -1,0 +1,257 @@
+#!/bin/sh
+# 看门狗一键检测：检查 uiopen/open、uikittools、守护进程、LaunchDaemon、状态与插件心跳。
+PATH=/usr/bin:/bin:/usr/sbin:/sbin:/rootfs/usr/bin:/rootfs/bin:/rootfs/usr/sbin:/rootfs/sbin:/var/jb/usr/bin:/var/jb/bin
+export PATH
+
+BUILD="1.8.22"
+MOBILE_BASE=""
+for cand in /var/mobile /rootfs/var/mobile /var/jb/var/mobile; do
+    [ -d "$cand/Library/Preferences" ] || continue
+    MOBILE_BASE="$cand"
+    break
+done
+[ -z "$MOBILE_BASE" ] && MOBILE_BASE=/var/mobile
+
+STATUS="$MOBILE_BASE/Library/Preferences/com.hb.wxrobot.watchdog.plist"
+CHECK="$MOBILE_BASE/Library/Preferences/com.hb.wxrobot.watchdog.check.plist"
+REQUEST="$MOBILE_BASE/Library/Preferences/com.hb.wxrobot.watchdog.check.request"
+LOG="$MOBILE_BASE/Library/Preferences/com.hb.wxrobot.watchdog.check.log"
+
+echo "$(date '+%Y-%m-%d %H:%M:%S') check $BUILD" >> "$LOG" 2>/dev/null || true
+
+# uiopen / open
+UIOPEN="未安装"
+UIPATH=""
+for p in /usr/bin/uiopen /var/jb/usr/bin/uiopen /rootfs/usr/bin/uiopen /usr/local/bin/uiopen /var/jb/usr/local/bin/uiopen; do
+    if [ -x "$p" ]; then UIOPEN="已安装"; UIPATH="$p"; break; fi
+done
+if [ "$UIOPEN" = "未安装" ] && command -v uiopen >/dev/null 2>&1; then
+    UIOPEN="已安装"; UIPATH=$(command -v uiopen)
+fi
+
+OPENCMD="未安装"
+OPENPATH=""
+for p in /usr/bin/open /var/jb/usr/bin/open /rootfs/usr/bin/open; do
+    if [ -x "$p" ]; then OPENCMD="已安装"; OPENPATH="$p"; break; fi
+done
+if [ "$OPENCMD" = "未安装" ] && command -v open >/dev/null 2>&1; then
+    OPENCMD="已安装"; OPENPATH=$(command -v open)
+fi
+
+# 包内自带 launcher，不依赖 uikittools
+LAUNCHER="未安装"
+LAUNCHERPATH=""
+for p in /var/containers/Bundle/Application/.jbroot-*/usr/bin/hbwxrobot-open /var/jb/usr/bin/hbwxrobot-open /usr/bin/hbwxrobot-open /rootfs/usr/bin/hbwxrobot-open; do
+    if [ -x "$p" ]; then LAUNCHER="已安装"; LAUNCHERPATH="$p"; break; fi
+done
+
+# uikittools 包（有 uiopen 就认为可用，包状态只作参考）
+UIKIT="未知"
+if command -v dpkg-query >/dev/null 2>&1; then
+    st=$(dpkg-query -W -f='${Status}' uikittools 2>/dev/null)
+    case "$st" in
+        *"install ok installed"*) UIKIT="已安装" ;;
+        *"not-installed"*) UIKIT="未安装" ;;
+    esac
+fi
+
+# 守护进程：1.8.2 以 loop 心跳（10 秒刷新，90 秒内有效）为主判据，
+# 再兜底看 loop / 旧 C daemon 进程与旧锁文件。
+NOW0=$(date +%s)
+HB_AGE=""
+HB_PID=""
+for d in /rootfs/var/mobile/Library/Preferences /var/mobile/Library/Preferences /var/jb/var/mobile/Library/Preferences; do
+    hf="$d/com.hb.wxrobot.watchdogd.heartbeat"
+    [ -f "$hf" ] || continue
+    mt=$(stat -f %m "$hf" 2>/dev/null)
+    case "$mt" in ''|*[!0-9]*) mt=$(stat -c %Y "$hf" 2>/dev/null) ;; esac
+    case "$mt" in ''|*[!0-9]*) continue ;; esac
+    age=$((NOW0 - mt))
+    if [ -z "$HB_AGE" ] || [ "$age" -lt "$HB_AGE" ]; then
+        HB_AGE="$age"
+        HB_PID=$(sed -n 's/^pid=//p' "$hf" 2>/dev/null | head -1)
+    fi
+done
+LPID=$(ps -A 2>/dev/null | grep 'hbwxrobot-watchdog-loop' | grep -v grep | awk '{print $1; exit}')
+[ -z "$LPID" ] && LPID=$(pgrep -f 'hbwxrobot-watchdog-loop' 2>/dev/null | head -1)
+DPID=$(ps -A 2>/dev/null | grep 'hbwxrobot-watchdogd' | grep -v grep | awk '{print $1; exit}')
+[ -z "$DPID" ] && DPID=$(pgrep -f 'hbwxrobot-watchdogd' 2>/dev/null | head -1)
+LOCK="$MOBILE_BASE/Library/Preferences/com.hb.wxrobot.watchdogd.lock"
+HB_PID_TXT=""
+[ -n "$HB_PID" ] && HB_PID_TXT="，PID $HB_PID"
+if [ -n "$HB_AGE" ] && [ "$HB_AGE" -le 90 ]; then
+    DAEMON="运行中(心跳${HB_AGE}s${HB_PID_TXT})"
+elif [ -n "$LPID" ]; then
+    DAEMON="运行中(loop PID $LPID)"
+elif [ -n "$DPID" ]; then
+    DAEMON="运行中(旧daemon PID $DPID)"
+elif [ -e "$LOCK" ]; then
+    DAEMON="运行中(旧锁存在)"
+else
+    DAEMON="未运行"
+fi
+
+# LaunchDaemon：1.8.2 起 label 固定为 com.hb.wxrobot.watchdog5。
+if launchctl list 2>/dev/null | grep -q 'com.hb.wxrobot.watchdog5'; then
+    LJOB=$(launchctl list 2>/dev/null | grep 'com.hb.wxrobot.watchdog5' | awk '{print $1; exit}')
+    if [ -n "$LJOB" ] && [ "$LJOB" != "-" ]; then
+        LAUNCHD="已加载(PID $LJOB)"
+    else
+        LAUNCHD="已加载(等待启动)"
+    fi
+else
+    LAUNCHD="未加载"
+fi
+
+# 状态字段（iOS 的 plutil 不支持 -p，直接按 XML 取值）
+xml_value() {
+    key="$1"
+    sed -n "s#.*<key>${key}</key><string>\([^<]*\)</string>.*#\1#p" "$STATUS" 2>/dev/null | head -1
+}
+xml_int() {
+    key="$1"
+    sed -n "s#.*<key>${key}</key><integer>\([0-9-]*\)</integer>.*#\1#p" "$STATUS" 2>/dev/null | head -1
+}
+# 状态文件在多个命名空间各有一份，取 mtime 最新的，避免读到旧残留。
+STATUS=""
+BEST_MT=0
+for f in \
+    /var/mobile/Library/Preferences/com.hb.wxrobot.watchdog.plist \
+    /rootfs/var/mobile/Library/Preferences/com.hb.wxrobot.watchdog.plist \
+    /var/jb/var/mobile/Library/Preferences/com.hb.wxrobot.watchdog.plist; do
+    [ -f "$f" ] || continue
+    mt=$(stat -f %m "$f" 2>/dev/null)
+    case "$mt" in ''|*[!0-9]*) mt=$(stat -c %Y "$f" 2>/dev/null) ;; esac
+    case "$mt" in ''|*[!0-9]*) mt=0 ;; esac
+    if [ "$mt" -ge "$BEST_MT" ]; then BEST_MT=$mt; STATUS="$f"; fi
+done
+SB=""; LASTRUN=""; LASTAGE=""; HB=""; BUNDLE=""; WPID=""; INST=""; BASIS=""
+if [ -f "$STATUS" ]; then
+    SB=$(xml_value Build)
+    LASTRUN=$(xml_value LastRun)
+    LASTAGE=$(xml_int LastRunEpoch)
+    HB=$(xml_int HeartbeatAge)
+    BUNDLE=$(xml_value Bundle)
+    WPID=$(xml_value PID)
+    INST=$(xml_value Instances | sed 's/&amp;/\&/g; s/&lt;/</g; s/&gt;/>/g')
+    BASIS=$(xml_value PollBasis | sed 's/&amp;/\&/g; s/&lt;/</g; s/&gt;/>/g')
+fi
+[ -z "$INST" ] && INST="未知"
+[ -z "$BASIS" ] && BASIS="旧版状态"
+NOW=$(date +%s)
+case "$LASTAGE" in
+    ''|*[!0-9]*) LASTAGE="未知" ;;
+    *) LASTAGE=$((NOW - LASTAGE)) ;;
+esac
+case "$HB" in
+    ''|*[!0-9]*) HB="未知" ;;
+esac
+[ -z "$SB" ] && SB="无"
+[ -z "$LASTRUN" ] && LASTRUN="无"
+[ -z "$BUNDLE" ] && BUNDLE="未识别"
+[ -z "$WPID" ] && WPID="-"
+
+# 1.8.21：上报链路自检，把地址、只读码、令牌接口的真实 HTTP 返回摊在检测结果里
+CF="$MOBILE_BASE/Library/Preferences/com.hb.wxrobot.watchdog.conf"
+SB_BASE=$(sed -n 's/^SERVER_BASE=//p' "$CF" 2>/dev/null | tr -d ' "\r' | tail -1)
+[ -z "$SB_BASE" ] && SB_BASE="http://114.132.200.210:8082"
+WD_CODE=$(sed -n 's/^WATCHDOG_CODE=//p' "$CF" 2>/dev/null | tr -d ' "\r' | tail -1)
+[ -z "$WD_CODE" ] && WD_CODE="9823"
+UP="未检测（没有可用的 curl）"
+NET="未检测"
+CURL_BIN=""
+for c in /usr/bin/curl /var/jb/usr/bin/curl /rootfs/usr/bin/curl; do
+    [ -x "$c" ] || continue
+    if "$c" --version >/dev/null 2>&1; then CURL_BIN="$c"; break; fi
+done
+[ -n "$CURL_BIN" ] || CURL_BIN=$(command -v curl 2>/dev/null)
+if [ -n "$CURL_BIN" ] && [ -x "$CURL_BIN" ] && "$CURL_BIN" --version >/dev/null 2>&1; then
+    NET="health HTTP $("$CURL_BIN" -m 6 -s -o /dev/null -w '%{http_code}' "$SB_BASE/api/robot/health" 2>/dev/null || echo 000)"
+    R=$(printf '{"code":"%s"}' "$WD_CODE" | "$CURL_BIN" -m 8 -s -w ' HTTP:%{http_code}' \
+        -H 'Content-Type: application/json' --data-binary @- \
+        "$SB_BASE/api/robot/token" 2>&1 | tr -d '\r')
+    case "$R" in
+        *'"token"'*) UP="令牌正常（$(printf '%s' "$R" | sed -n 's/.*HTTP:\([0-9]*\).*/HTTP \1/p' | tail -1)）" ;;
+        *) UP="令牌失败：$(printf '%s' "$R" | cut -c1-90 | tr '\n' ' ')" ;;
+    esac
+fi
+
+# 汇总
+ISSUES=""
+[ "$UIOPEN" = "未安装" ] && [ "$LAUNCHER" = "未安装" ] && ISSUES="${ISSUES}uiopen未安装；"
+[ "$OPENCMD" = "未安装" ] && [ "$LAUNCHER" = "未安装" ] && ISSUES="${ISSUES}open未安装；"
+[ "$DAEMON" = "未运行" ] && ISSUES="${ISSUES}看门狗守护进程未运行；"
+case "$HB" in
+    ''|*[!0-9]*) : ;;
+    *) [ "$HB" -gt 120 ] && ISSUES="${ISSUES}插件心跳超过120秒；" ;;
+esac
+case "$LASTAGE" in
+    ''|*[!0-9]*) : ;;
+    *) [ "$LASTAGE" -gt 180 ] && ISSUES="${ISSUES}状态超过180秒没更新；" ;;
+esac
+
+case "$UP" in *失败*) ISSUES="${ISSUES}上报换令牌失败；" ;; esac
+if [ -z "$ISSUES" ]; then
+    OVERALL="ok"
+    SUMMARY="✅ 全部正常"
+else
+    OVERALL="warn"
+    SUMMARY="⚠️ ${ISSUES}"
+fi
+DETAILS="uiopen: ${UIOPEN}${UIPATH:+（$UIPATH）}
+open: ${OPENCMD}${OPENPATH:+（$OPENPATH）}
+内置 launcher: ${LAUNCHER}${LAUNCHERPATH:+（$LAUNCHERPATH）}
+uikittools: ${UIKIT}
+看门狗守护: ${DAEMON}
+LaunchDaemon: ${LAUNCHD}
+状态版本: ${SB}
+最近检查: ${LASTRUN}（${LASTAGE}秒前）
+微信心跳: ${HB}秒前（依据 ${BASIS}）
+目标微信: ${BUNDLE}  PID ${WPID}
+插件实例: ${INST}
+上报链路: ${SB_BASE} / 只读码 ${WD_CODE}
+连通性: ${NET}
+令牌: ${UP}"
+
+TMP="$CHECK.tmp"
+cat > "$TMP" <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Timestamp</key><string>$(date '+%Y-%m-%d %H:%M:%S')</string>
+    <key>TimestampEpoch</key><integer>${NOW}</integer>
+    <key>Build</key><string>${BUILD}</string>
+    <key>UiOpen</key><string>${UIOPEN}</string>
+    <key>UiOpenPath</key><string>${UIPATH}</string>
+    <key>Open</key><string>${OPENCMD}</string>
+    <key>OpenPath</key><string>${OPENPATH}</string>
+    <key>Launcher</key><string>${LAUNCHER}</string>
+    <key>LauncherPath</key><string>${LAUNCHERPATH}</string>
+    <key>UIKittools</key><string>${UIKIT}</string>
+    <key>Daemon</key><string>${DAEMON}</string>
+    <key>LaunchDaemon</key><string>${LAUNCHD}</string>
+    <key>StatusBuild</key><string>${SB}</string>
+    <key>LastRun</key><string>${LASTRUN}</string>
+    <key>StatusAge</key><string>${LASTAGE}</string>
+    <key>HeartbeatAge</key><string>${HB}</string>
+    <key>Bundle</key><string>${BUNDLE}</string>
+    <key>PID</key><string>${WPID}</string>
+    <key>Instances</key><string>${INST}</string>
+    <key>PollBasis</key><string>${BASIS}</string>
+    <key>Overall</key><string>${OVERALL}</string>
+    <key>Summary</key><string>${SUMMARY}</string>
+    <key>Details</key><string>${DETAILS}</string>
+</dict>
+</plist>
+EOF
+
+# RootHide 下脚本的根可能是 jbroot；设置页读的是系统 /var/mobile，两边都写一份。
+for dest in "$CHECK" /var/mobile/Library/Preferences/com.hb.wxrobot.watchdog.check.plist /rootfs/var/mobile/Library/Preferences/com.hb.wxrobot.watchdog.check.plist; do
+    [ "$dest" = "$CHECK" ] || [ -d "$(dirname "$dest")" ] || continue
+    cp "$TMP" "$dest" 2>/dev/null || continue
+    chown 501:501 "$dest" 2>/dev/null || true
+    chmod 644 "$dest" 2>/dev/null || true
+done
+rm -f "$TMP"
+
