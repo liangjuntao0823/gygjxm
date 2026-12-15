@@ -424,7 +424,8 @@ def route_request(handler: Any, method: str, path: str, admin: Any) -> bool:
             rid = raw[:-4].strip("/")
             try:
                 pdf_bytes = empty.report_pdf(rid)
-            except RuntimeError as exc:
+            except (RuntimeError, ImportError) as exc:
+                # reportlab 未安装时 build_report_pdf 抛 ImportError，统一转成可读的 503。
                 _send_json(handler, 503, {
                     "ok": False, "error": "pdf_unavailable", "detail": str(exc)})
                 return True
@@ -725,6 +726,78 @@ def route_request(handler: Any, method: str, path: str, admin: Any) -> bool:
             _audit_record(admin, username, "update", "机器人指令",
                           "恢复默认：" + (str(body.get("id") or "全部")))
         _send_json(handler, 200 if res.get("ok") else 400, res)
+        return True
+
+    # ---- 机器人云端配置（插件/看门狗下发口径）----
+    if path == PREFIX + "/api/robot/cloud-config" and method == "GET":
+        robot_obj = getattr(admin, "robot", None)
+        cs = getattr(robot_obj, "config_store", None) if robot_obj is not None else None
+        if cs is None:
+            _send_json(handler, 503, {"ok": False, "error": "config_unavailable"})
+            return True
+        _send_json(handler, 200, cs.device_config())
+        return True
+    if path == PREFIX + "/api/robot/cloud-config" and method == "POST":
+        robot_obj = getattr(admin, "robot", None)
+        cs = getattr(robot_obj, "config_store", None) if robot_obj is not None else None
+        if cs is None:
+            _send_json(handler, 503, {"ok": False, "error": "config_unavailable"})
+            return True
+        body = _read_body(handler)
+        patch = body.get("config") if isinstance(body.get("config"), dict) else body
+        try:
+            res = cs.admin_update(patch or {}, by=username)
+        except ValueError as exc:
+            _send_json(handler, 400, {"ok": False, "error": str(exc)})
+            return True
+        if res.get("ok"):
+            _audit_record(admin, username, "update", "机器人云端配置",
+                          "更新机器人/看门狗下发配置 v" + str(res.get("configVersion")))
+        _send_json(handler, 200 if res.get("ok") else 400, res)
+        return True
+
+    # ---- 机器人/看门狗上报日志查询（默认脱敏落盘）----
+    if path == PREFIX + "/api/robot/logs" and method == "GET":
+        robot_obj = getattr(admin, "robot", None)
+        ls = getattr(robot_obj, "log_store", None) if robot_obj is not None else None
+        if ls is None:
+            _send_json(handler, 503, {"ok": False, "error": "log_unavailable"})
+            return True
+        q = urllib.parse.parse_qs(urllib.parse.urlparse(handler.path).query)
+
+        def _q(name: str) -> str:
+            return str((q.get(name) or [""])[0]).strip()
+
+        try:
+            limit = int(_q("limit") or "200")
+        except ValueError:
+            limit = 200
+        res = ls.query(date=_q("date"), device=_q("device"), source=_q("source"),
+                       level=_q("level"), event=_q("event"),
+                       keyword=_q("q") or _q("keyword"), limit=limit)
+        _send_json(handler, 200, res)
+        return True
+
+    # ---- 机器人队列最近记录（后台“投递记录 → 机器人队列”用）----
+    if path == PREFIX + "/api/robot/queue" and method == "GET":
+        robot_obj = getattr(admin, "robot", None)
+        if robot_obj is None or not hasattr(robot_obj, "snapshot"):
+            _send_json(handler, 503, {"ok": False, "error": "queue_unavailable"})
+            return True
+        q = urllib.parse.parse_qs(urllib.parse.urlparse(handler.path).query)
+        try:
+            limit = int((q.get("limit") or ["50"])[0])
+        except ValueError:
+            limit = 50
+        try:
+            items = robot_obj.snapshot(limit)
+            _send_json(handler, 200, {"ok": True, "items": items,
+                                      "total": len(items),
+                                      "lastPullAt": str(getattr(robot_obj, "last_pull_at", "") or
+                                                        (robot_obj.doc.get("lastPullAt") if hasattr(robot_obj, "doc") else "") or "")})
+        except Exception as exc:  # 只影响展示，不影响收发
+            _send_json(handler, 503, {"ok": False, "error": "queue_error",
+                                      "message": str(exc)[:80]})
         return True
 
     # ---- 服务器文件管理（只读）----

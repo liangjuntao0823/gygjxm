@@ -1332,6 +1332,8 @@ tbody td .subtitle{font-size:9.5px;color:var(--faint);margin-top:2px}
                   <div class="field"><label>单批上报条数（1-200）</label><input id="rc-batch" type="number" min="1" max="200"></div>
                   <div class="field"><label>最多隔多少秒上报（5-600）</label><input id="rc-flush" type="number" min="5" max="600"></div>
                   <div class="field"><label>失败退避（只读）</label><input id="rc-backoff" readonly style="opacity:.7"></div>
+                  <div class="field"><label>临时详细日志：设备 ID（逗号分隔）</label><input id="rc-debug-devices" placeholder="例如 ios_771da409177e，留空=关闭" maxlength="600"><div class="subtitle" style="margin-top:6px">只对列出的设备额外上报 debug 明细，其他设备不受影响</div></div>
+                  <div class="field"><label>临时详细日志到期时间</label><input id="rc-debug-until" placeholder="2026-12-16 12:00:00" maxlength="40"><div class="subtitle" style="margin-top:6px">到点自动失效；留空则不远期关闭，建议填。</div></div>
                 </div>
                 <div class="form-grid">
                   <div class="field"><label class="chk" style="height:36px;border:1px solid var(--line);border-radius:9px;padding:0 10px"><input type="checkbox" id="rc-log-upload"> 允许插件上报日志</label></div>
@@ -1342,7 +1344,7 @@ tbody td .subtitle{font-size:9.5px;color:var(--faint);margin-top:2px}
                   <div class="field"><label class="chk" style="height:36px;border:1px solid var(--line);border-radius:9px;padding:0 10px"><input type="checkbox" id="rc-feat-nick"> 昵称/机型/版本上报</label></div>
                   <div class="field"><label class="chk" style="height:36px;border:1px solid var(--line);border-radius:9px;padding:0 10px"><input type="checkbox" id="rc-feat-serial"> 发送串行化（防并发重入）</label></div>
                 </div>
-                <div class="row"><button class="btn primary sm" id="rc-save">保存云端配置</button><span id="rc-msg" class="subtitle"></span></div>
+                <div class="row"><button class="btn primary sm" id="rc-cloud-save">保存云端配置</button><span id="rc-msg" class="subtitle"></span></div>
                 <div class="divider"></div>
                 <div class="row" style="gap:8px;flex-wrap:wrap">
                   <select id="rl-source" style="max-width:130px"><option value="">全部来源</option><option value="plugin">机器人插件</option><option value="watchdog">看门狗</option></select>
@@ -1350,6 +1352,7 @@ tbody td .subtitle{font-size:9.5px;color:var(--faint);margin-top:2px}
                   <input id="rl-q" placeholder="搜事件/内容关键词，如 send_fail、掉线" style="max-width:240px">
                   <input id="rl-date" type="date" style="max-width:160px">
                   <button class="btn ghost sm" id="rl-search">查询日志</button>
+                  <button class="btn ghost sm" id="rl-export">导出 CSV</button>
                   <span id="rl-count" class="subtitle"></span>
                 </div>
                 <div class="table-wrap" style="margin-top:8px;max-height:360px;overflow:auto"><table id="robot-logs"><thead><tr><th>时间</th><th>来源/设备</th><th>级别</th><th>事件</th><th>内容</th></tr></thead><tbody><tr><td colspan="5" class="muted">展开后点“查询日志”。需插件/看门狗升级到支持上报的版本。</td></tr></tbody></table></div>
@@ -1387,6 +1390,14 @@ tbody td .subtitle{font-size:9.5px;color:var(--faint);margin-top:2px}
           <div class="card">
             <div class="table-wrap"><table id="subs-deliveries"><thead><tr><th>时间</th><th>用户</th><th>板块</th><th>标题</th><th>失败原因</th><th>结果</th><th>通道</th><th>操作</th></tr></thead><tbody></tbody></table></div>
             <p class="subtitle" id="subs-delivery-summary" style="margin-top:8px"></p>
+          </div>
+          <div class="card" style="margin-top:14px">
+            <div class="card-head">
+              <div class="card-title"><b>机器人队列最近记录</b><span>手机插件领取/发送/被备选接管的原始记录；只有这里能看出“领取几次、为什么没发出去”</span></div>
+              <div class="page-actions"><button class="btn ghost sm" id="rq-refresh">刷新</button></div>
+            </div>
+            <div class="table-wrap" style="margin-top:10px"><table id="robot-queue"><thead><tr><th>时间</th><th>标题</th><th>状态</th><th>领取次数</th><th>失败原因</th><th>目标</th></tr></thead><tbody><tr><td colspan="6" class="muted">点“刷新”读取最近 50 条</td></tr></tbody></table></div>
+            <p class="subtitle" id="rq-summary" style="margin-top:8px"></p>
           </div>
         </section>
 
@@ -1828,7 +1839,7 @@ function activateTab(tab,params={},fromHash=false){
     case 'push':loadPush();loadWeCom();break;
     case 'subs':loadSubscriptions();break;
     case 'notify':loadPushSettings();break;
-    case 'deliveries':loadDeliveries();break;
+    case 'deliveries':loadDeliveries();loadRobotQueue();break;
     case 'robotcmd':loadRobotCommands();break;
     case 'sys':loadSys();break;
     case 'files':loadFiles();break;
@@ -3994,6 +4005,9 @@ async function loadCloudConfig(){
     $('rc-feat-nick').checked=(d.features||{}).nickReport!==false;
     $('rc-feat-serial').checked=(d.features||{}).serialSend!==false;
     $('rc-backoff').value=((d.backoffSec||[]).join(' / '))+' 秒';
+    const dbg=(d.debug||{});
+    rcSet('rc-debug-devices',(dbg.devices||[]).join(', '));
+    rcSet('rc-debug-until',dbg.until||'');
     if(msg)msg.textContent='';
     rcLoaded=true;
   }catch(e){if(msg)msg.textContent='读取失败：'+(e.message||e);}
@@ -4008,7 +4022,9 @@ async function saveCloudConfig(){
     watchdog:{uploadLogs:$('rc-wd-upload').checked,alertPush:$('rc-wd-alert').checked,
               screenOffRelaunch:$('rc-wd-screen').checked},
     features:{groupCard:$('rc-feat-card').checked,nickReport:$('rc-feat-nick').checked,
-              serialSend:$('rc-feat-serial').checked}
+              serialSend:$('rc-feat-serial').checked},
+    debug:{devices:String($('rc-debug-devices').value||'').split(/[,\s]+/).filter(Boolean),
+           until:String($('rc-debug-until').value||'').trim()}
   }};
   try{
     const d=await api('/admin/api/robot/cloud-config',{method:'POST',body:JSON.stringify(body)});
@@ -4073,6 +4089,7 @@ async function loadRobotLogs(){
     const d=await api('/admin/api/robot/logs?'+p.toString());
     if(!d||!d.ok)throw new Error((d&&d.error)||'查询失败');
     if(cnt)cnt.textContent='共 '+d.count+' 条（上限300，默认近7天）';
+    STATE.robotLogs=d.items||[];
     const tb=$('robot-logs').querySelector('tbody');
     if(!d.items||!d.items.length){tb.innerHTML='<tr><td colspan="5" class="muted">没有匹配日志</td></tr>';return;}
     tb.innerHTML=d.items.map(function(r){
@@ -4084,11 +4101,73 @@ async function loadRobotLogs(){
     }).join('');
   }catch(e){if(cnt)cnt.textContent='查询失败：'+(e.message||e);}
 }
+/* ---------- 机器人队列最近记录 + 日志导出 ---------- */
+let RQ_ITEMS=[];
+function rqChip(s,reason,finish){
+  const st=String(s||''),fr=String(finish||'');
+  if(st==='delivered')return '<span class="chip green"><span class="dot"></span>已送达</span>';
+  if(st==='claimed')return '<span class="chip blue"><span class="dot"></span>已领取中，待发送</span>';
+  if(st==='pending'||st==='queued')return '<span class="chip amber"><span class="dot"></span>待领取</span>';
+  if(st==='cancelled'){
+    if(fr.indexOf('no_target')===0||fr.indexOf('invalid_target')===0)
+      return '<span class="chip red"><span class="dot"></span>永久失败</span>';
+    return '<span class="chip amber"><span class="dot"></span>已转备选（超时未送达）</span>';
+  }
+  return '<span class="chip">'+esc(st||'—')+'</span>';
+}
+async function loadRobotQueue(){
+  const tb=$('robot-queue');if(!tb)return;
+  const sm=$('rq-summary');
+  try{
+    const d=await api('/admin/api/robot/queue?limit=50');
+    if(!d||!d.ok)throw new Error((d&&d.error)||'读取失败');
+    RQ_ITEMS=d.items||[];
+    const body=tb.querySelector('tbody');
+    if(!RQ_ITEMS.length){body.innerHTML='<tr><td colspan="6" class="muted">队列为空</td></tr>';}
+    else body.innerHTML=RQ_ITEMS.map(function(r){
+      const why=[r.lastError,r.finishReason].filter(Boolean).join(' / ')||'—';
+      return '<tr><td style="white-space:nowrap">'+esc(subsDeliveryTime(r.at||r.claimedAt||r.deliveredAt||r.finishedAt))+'</td>'+
+        '<td>'+esc(r.title||'—')+'</td>'+
+        '<td>'+rqChip(r.status,r.lastError,r.finishReason)+'</td>'+
+        '<td>'+esc(String(r.claimCount||0))+'</td>'+
+        '<td class="muted">'+esc(why)+'</td>'+
+        '<td class="muted">'+esc(r.target||'—')+'</td></tr>';
+    }).join('');
+    if(sm){
+      const pending=RQ_ITEMS.filter(r=>r.status==='pending'||r.status==='queued').length;
+      const claimed=RQ_ITEMS.filter(r=>r.status==='claimed').length;
+      sm.textContent='最近 50 条：待领取 '+pending+'、领取中 '+claimed+'；最近一次手机拉取 '+(d.lastPullAt||'—')+'。';
+    }
+  }catch(e){
+    const body=tb.querySelector('tbody');
+    if(body)body.innerHTML='<tr><td colspan="6" class="muted">读取失败：'+esc(e.message||'')+'</td></tr>';
+  }
+}
+function exportRobotLogs(){
+  const rows=STATE.robotLogs||[];
+  if(!rows.length){toast('先点“查询日志”，有结果再导出',true);return;}
+  const head=['时间','来源','设备','版本','级别','事件','内容'];
+  const q=function(v){const t=String(v==null?'':v).replace(/"/g,'""');return '"'+t+'"';};
+  const lines=[head.map(q).join(',')].concat(rows.map(function(r){
+    return [r.recvAt||r.ts||'',r.source||'',r.device||'',r.appVersion||'',r.level||'',
+            rlEventName(r),String(r.msg||'')+(r.ctx?(' '+String(r.ctx)):'')].map(q).join(',');
+  }));
+  const blob=new Blob(['\ufeff'+lines.join('\r\n')],{type:'text/csv;charset=utf-8'});
+  const a=document.createElement('a');
+  a.href=URL.createObjectURL(blob);
+  a.download='机器人日志_'+(new Date().toISOString().slice(0,10))+'.csv';
+  document.body.appendChild(a);a.click();
+  setTimeout(function(){URL.revokeObjectURL(a.href);a.remove();},1200);
+  toast('已导出 '+rows.length+' 条');
+}
+
 (function(){
   const box=$('robot-cloud-box');
   if(box)box.addEventListener('toggle',function(){if(box.open&&!rcLoaded)loadCloudConfig();});
-  const sv=$('rc-save');if(sv)sv.onclick=saveCloudConfig;
+  const sv=$('rc-cloud-save');if(sv)sv.onclick=saveCloudConfig;
   const se=$('rl-search');if(se)se.onclick=loadRobotLogs;
+  const ex=$('rl-export');if(ex)ex.onclick=exportRobotLogs;
+  const rq=$('rq-refresh');if(rq)rq.onclick=loadRobotQueue;
 })();
 $('robot-save').onclick=saveRobot;
 $('robot-test').onclick=testRobotAdmin;

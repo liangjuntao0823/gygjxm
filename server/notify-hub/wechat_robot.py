@@ -306,6 +306,34 @@ class RobotQueue:
         except Exception:
             log.exception("记录插件自身信息失败")
 
+    def snapshot(self, limit: int = 50) -> list[dict[str, Any]]:
+        """后台“机器人队列最近记录”用：按 id 倒序返回摘要，正文只留前 40 字。"""
+        lim = max(1, min(200, int(limit or 50)))
+        out: list[dict[str, Any]] = []
+        with self.lock:
+            items = list(self.doc.get("items") or [])
+            items.sort(key=lambda x: int(x.get("id") or 0), reverse=True)
+            for it in items[:lim]:
+                raw = str(it.get("text") or it.get("title") or it.get("body") or "")
+                title = raw.replace("\n", " ")[:40]
+                out.append({
+                    "id": int(it.get("id") or 0),
+                    "status": str(it.get("status") or ""),
+                    "channel": str(it.get("channel") or ""),
+                    "module": str(it.get("module") or ""),
+                    "title": title,
+                    "target": str(it.get("target") or "")[-12:],
+                    "claimCount": int(it.get("claim_count") or 0),
+                    "failCount": int(it.get("fail_count") or 0),
+                    "lastError": str(it.get("last_error") or "")[:60],
+                    "at": str(it.get("at") or it.get("created_at") or ""),
+                    "claimedAt": str(it.get("claimed_at") or ""),
+                    "deliveredAt": str(it.get("delivered_at") or ""),
+                    "finishedAt": str(it.get("finished_at") or ""),
+                    "finishReason": str(it.get("finish_reason") or "")[:60],
+                })
+        return out
+
     def pull(self, since: int = 0, limit: int = 20, client_ip: str = "") -> list[dict[str, Any]]:
         limit = max(0, min(int(limit or 20), 50))
         with self.lock:
