@@ -1,0 +1,163 @@
+#!/bin/sh
+# 1.8.3：修复 launchd 启动链。
+#  - 不再用带双引号的版本 grep 动态选 jbroot（引号被 launchd 的 sh 吃掉导致必败）；
+#  - launchd 直接前台跑纯 shell hbwxrobot-watchdog-loop（while 常驻 + 10s 心跳）；
+#  - 安装末尾自检心跳/日志/launchctl 状态并写入安装日志，页面可直接看到结果；
+#  - 不再用 root 后台 & 拉起会 double-fork 的 C daemon（父进程立即退出、制造假 pid）。
+PATH=/usr/bin:/bin:/usr/sbin:/sbin
+export PATH
+
+PREF_R=/rootfs/var/mobile/Library/Preferences
+PREF_J=/var/mobile/Library/Preferences
+LOG_R="$PREF_R/com.hb.wxrobot.watchdog.install.log"
+LOG_J="$PREF_J/com.hb.wxrobot.watchdog.install.log"
+
+log() {
+    mkdir -p "$PREF_R" 2>/dev/null || true
+    mkdir -p "$PREF_J" 2>/dev/null || true
+    line="$(date '+%Y-%m-%d %H:%M:%S') $1"
+    echo "$line" >> "$LOG_R" 2>/dev/null || true
+    echo "$line" >> "$LOG_J" 2>/dev/null || true
+}
+
+log "postinst 1.8.20 begin"
+
+LCTL=/bin/launchctl
+[ -x "$LCTL" ] || LCTL=/usr/bin/launchctl
+
+# jbroot 仅用于清理旧文件/复制 rootfs 副本；找不到也不阻断（包文件已由 dpkg 就位）。
+JB=""
+for d in /var/containers/Bundle/Application/.jbroot-*; do
+    [ -d "$d/usr/bin" ] || continue
+    JB="$d"
+    break
+done
+[ -n "$JB" ] && log "jbroot=$JB" || log "未枚举到 .jbroot（继续用相对路径）"
+
+# 脚本权限
+chmod 755 /usr/bin/hbwxrobot-watchdog \
+          /usr/bin/hbwxrobot-watchdog-loop \
+          /usr/bin/hbwxrobot-watchdog-check \
+          /usr/bin/hbwxrobot-open 2>/dev/null || true
+chown root:wheel /usr/bin/hbwxrobot-watchdog* /usr/bin/hbwxrobot-open /usr/bin/hbwxrobot-report 2>/dev/null || true
+
+# 踢掉所有历史 label（watchdog / watchdog1~5），避免旧任务跑旧脚本。
+for L in watchdog watchdog1 watchdog2 watchdog3 watchdog4 watchdog5; do
+    "$LCTL" bootout "system/com.hb.wxrobot.$L" >> "$LOG_R" 2>&1 || true
+    "$LCTL" unload "/Library/LaunchDaemons/com.hb.wxrobot.$L.plist" >> "$LOG_R" 2>&1 || true
+done
+for L in watchdog watchdog1 watchdog2 watchdog3 watchdog4; do
+    rm -f "/Library/LaunchDaemons/com.hb.wxrobot.$L.plist" 2>/dev/null || true
+    rm -f "/rootfs/Library/LaunchDaemons/com.hb.wxrobot.$L.plist" 2>/dev/null || true
+    [ -n "$JB" ] && rm -f "$JB/Library/LaunchDaemons/com.hb.wxrobot.$L.plist" 2>/dev/null || true
+done
+log "旧 label 已清理"
+
+# 清掉上一版残留的循环进程与运行锁，避免双实例互相干扰。
+for pid in $(pgrep -f 'hbwxrobot-watchdog-loop' 2>/dev/null); do
+    kill -9 "$pid" 2>/dev/null || true
+done
+rm -rf "$PREF_R/com.hb.wxrobot.watchdog.run.lock" \
+       "$PREF_J/com.hb.wxrobot.watchdog.run.lock" 2>/dev/null || true
+log "残留循环与运行锁已清理"
+
+# 1.8.19：清掉设置页不认识的记录类型（startup/screen_off/upload_fail 会让“查看全部记录”崩），
+# 并把条数收到 20 条以内；同时清掉启动标记，保证本版首次运行必跑一次自证并上报。
+for d in "$PREF_R" "$PREF_J"; do
+    ACT="$d/com.hb.wxrobot.watchdog.actions.jsonl"
+    if [ -s "$ACT" ]; then
+        grep -E '"action":"(relaunch|alive_ok|alive_skip)"' "$ACT" 2>/dev/null | tail -n 20 > "$ACT.tmp" 2>/dev/null
+        if [ -s "$ACT.tmp" ]; then
+            mv "$ACT.tmp" "$ACT" 2>/dev/null || rm -f "$ACT.tmp" 2>/dev/null
+            chown 501:501 "$ACT" 2>/dev/null || true
+            chmod 644 "$ACT" 2>/dev/null || true
+            log "actions[$d] 已清理为 $(wc -l < "$ACT" 2>/dev/null) 条"
+        else
+            rm -f "$ACT.tmp" "$ACT" 2>/dev/null || true
+            log "actions[$d] 全是设置页不认的记录，已整份删除"
+        fi
+    fi
+    rm -f "$d/.hbwxrobot-wd.started" 2>/dev/null || true
+done
+
+# 1.8.4：默认监控微信分身 com.tencent.qy.xin；已手动改过 TARGET_BUNDLE 则保留。
+for d in "$PREF_R" "$PREF_J"; do
+    mkdir -p "$d" 2>/dev/null || continue
+    cf="$d/com.hb.wxrobot.watchdog.conf"
+    if [ -f "$cf" ] && grep -q '^TARGET_BUNDLE=' "$cf" 2>/dev/null; then
+        log "conf[$d] 保留: $(grep '^TARGET_BUNDLE=' "$cf" 2>/dev/null | head -1)"
+    else
+        echo "TARGET_BUNDLE=com.tencent.qy.xin" > "$cf" 2>/dev/null || true
+        chown 501:501 "$cf" 2>/dev/null || true
+        chmod 644 "$cf" 2>/dev/null || true
+        log "conf[$d] 写入默认 TARGET_BUNDLE=com.tencent.qy.xin"
+    fi
+done
+
+# 1.8.20：把上报用的服务器地址与只读码写进 conf（缺省才写，改过就保留），
+# 免得脚本只能靠从插件 plist 里猜地址。
+for d in "$PREF_R" "$PREF_J"; do
+    cf="$d/com.hb.wxrobot.watchdog.conf"
+    [ -f "$cf" ] || continue
+    grep -q '^SERVER_BASE=' "$cf" 2>/dev/null || echo "SERVER_BASE=http://114.132.200.210:8082" >> "$cf"
+    grep -q '^WATCHDOG_CODE=' "$cf" 2>/dev/null || echo "WATCHDOG_CODE=9823" >> "$cf"
+    chown 501:501 "$cf" 2>/dev/null || true
+    chmod 644 "$cf" 2>/dev/null || true
+    log "conf[$d] 上报地址/只读码已确保存在"
+done
+
+PLIST_REL=/Library/LaunchDaemons/com.hb.wxrobot.watchdog5.plist
+chmod 644 "$PLIST_REL" 2>/dev/null || true
+chown root:wheel "$PLIST_REL" 2>/dev/null || true
+
+# 复制到真实系统根，保证重启后 launchd 开机扫描也能加载。
+if mkdir -p /rootfs/Library/LaunchDaemons 2>/dev/null; then
+    if cp "$PLIST_REL" /rootfs/Library/LaunchDaemons/com.hb.wxrobot.watchdog5.plist 2>/dev/null; then
+        chmod 644 /rootfs/Library/LaunchDaemons/com.hb.wxrobot.watchdog5.plist 2>/dev/null || true
+        chown root:wheel /rootfs/Library/LaunchDaemons/com.hb.wxrobot.watchdog5.plist 2>/dev/null || true
+        log "rootfs plist 复制成功"
+    else
+        log "rootfs plist 复制失败（仅影响重启自启）"
+    fi
+else
+    log "rootfs LaunchDaemons 不可写（仅影响重启自启）"
+fi
+
+# 加载并启动（jbroot 相对路径；1.8.1 已验证此路径形式 launchctl 能识别）。
+if [ -x "$LCTL" ]; then
+    OUT=$("$LCTL" load -w "$PLIST_REL" 2>&1)
+    RC=$?
+    log "launchctl load rc=$RC out=$OUT"
+    "$LCTL" start com.hb.wxrobot.watchdog5 >> "$LOG_R" 2>&1 || true
+else
+    log "找不到 launchctl"
+fi
+
+# 自检：loop 启动后会立即写心跳与 daemon 日志，等 4 秒取证。
+sleep 4
+log "---- selfcheck ----"
+for d in "$PREF_R" "$PREF_J"; do
+    HB="$d/com.hb.wxrobot.watchdogd.heartbeat"
+    if [ -f "$HB" ]; then
+        log "heartbeat[$d]: $(tr '\n' ' ' < "$HB" 2>/dev/null)"
+    else
+        log "heartbeat[$d]: 缺失"
+    fi
+    DL="$d/com.hb.wxrobot.watchdogd.log"
+    if [ -f "$DL" ]; then
+        log "daemonlog[$d] tail: $(tail -3 "$DL" 2>/dev/null | tr '\n' ' | ')"
+    else
+        log "daemonlog[$d]: 无"
+    fi
+done
+if [ -x "$LCTL" ]; then
+    "$LCTL" print system/com.hb.wxrobot.watchdog5 2>&1 \
+        | grep -E 'state =|pid =|last exit code|path =|program =' | head -10 \
+        | while IFS= read -r line; do log "launchd: $line"; done
+fi
+log "postinst 1.8.8 done"
+
+# 1.8.8：从 1.8.6/1.8.7 异常 bundle 回退时，结束驻留/崩溃的设置进程，下次重新加载。
+killall -9 Preferences 2>/dev/null || true
+
+exit 0
