@@ -53,6 +53,28 @@ def _short(name: Any, limit: int = 12) -> str:
     return text[:limit] if text else "—"
 
 
+def _sender_name(value: Any) -> str:
+    """群成员展示名；插件可能上报“备注(昵称)”，@ 文案只取一个名字。"""
+    text = str(value or "").replace("\u200b", "").strip()
+    text = text.lstrip("@").splitlines()[0].strip() if text else ""
+    if "(" in text:
+        text = text.split("(", 1)[0].strip()
+    elif "（" in text:
+        text = text.split("（", 1)[0].strip()
+    return text[:32]
+
+
+def _strip_group_sender_prefix(text: str) -> tuple[str, str]:
+    """旧版插件可能把群消息原始前缀 `wxid:\\n正文` 一起转发。"""
+    match = re.match(
+        r"^\s*([A-Za-z0-9][A-Za-z0-9_\-]{5,})(?::|：)[ \t]*\r?\n([\s\S]+)$",
+        text,
+    )
+    if not match:
+        return "", text
+    return match.group(1), match.group(2).strip()
+
+
 def _to_sec(value: Any) -> int:
     ts = _num(value)
     if ts >= 10_000_000_000:
@@ -490,9 +512,13 @@ class MahjongQuery:
             lines.append(f"【观察器】{'开启' if getattr(self.watcher, 'config', {}).get('enabled') else '关闭'}")
         return "\n".join(lines)
 
-    def answer(self, text: str, admin: bool = False, group_id: str = "") -> dict[str, Any]:
+    def answer(self, text: str, admin: bool = False, group_id: str = "",
+               sender_id: str = "", sender_name: str = "") -> dict[str, Any]:
         # 微信 @ 文本可能带零宽字符或没有分隔空格，不能整段吞掉后面的指令。
         raw = str(text or "").replace("\u200b", "").replace("\u2005", " ")
+        prefix_sender, raw = _strip_group_sender_prefix(raw)
+        sender_id = str(sender_id or prefix_sender or "").strip()
+        sender_name = _sender_name(sender_name)
         raw = re.sub(r"@(?:微信推送机器人|公寓管家|机器人)", " ", raw)
         raw = re.sub(r"@[^\s:：]{1,32}[\s:：]+", " ", raw)
         if raw.startswith("@"):
@@ -524,8 +550,18 @@ class MahjongQuery:
             if configured_group and current_group and current_group != configured_group:
                 return {"ok": True, "reply": "", "ignored": True}
             fortune = draw_fortune()
-            return {"ok": True, "reply": fortune["reply"],
-                    "command": cid, "fortuneIndex": fortune["index"]}
+            reply = str(fortune["reply"])
+            if sender_name:
+                first_line, rest = reply.split("\n", 1)
+                reply = f"@{sender_name} {first_line}\n{rest}"
+            return {
+                "ok": True,
+                "reply": reply,
+                "command": cid,
+                "fortuneIndex": fortune["index"],
+                "mentionWxid": sender_id if sender_name and sender_id else "",
+                "mentionName": sender_name,
+            }
         if cid == "group.today_overview":
             return {"ok": True, "reply": self._admin_overview(include_watcher=False),
                     "command": cid}

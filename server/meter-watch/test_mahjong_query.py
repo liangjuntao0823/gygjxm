@@ -138,9 +138,10 @@ class MahjongQueryTests(unittest.TestCase):
             self.assertEqual(d.get("command"), "group.fortune", text)
             self.assertTrue(d.get("ok"))
             reply = d.get("reply") or ""
-            self.assertIn("麻将发财签", reply)
+            self.assertIn("你抽到了第", reply)
             self.assertIn("签文：", reply)
             self.assertIn("解签：", reply)
+            self.assertNotIn("祝各位牌友", reply)
             self.assertGreaterEqual(d.get("fortuneIndex"), 1)
             self.assertLessEqual(d.get("fortuneIndex"), len(mf.FORTUNES))
 
@@ -149,7 +150,28 @@ class MahjongQueryTests(unittest.TestCase):
         self.assertTrue(self.q.answer("抽签", group_id="other@chatroom")["ignored"])
         d = self.q.answer("抽签", group_id="mj@chatroom")
         self.assertEqual(d.get("command"), "group.fortune")
-        self.assertIn("麻将发财签", d.get("reply") or "")
+        self.assertIn("你抽到了第", d.get("reply") or "")
+
+    def test_fortune_reply_mentions_only_requester(self):
+        d = self.q.answer("抽签", group_id="mj@chatroom",
+                          sender_id="wxid_tao", sender_name="梁涛")
+        reply = d.get("reply") or ""
+        self.assertTrue(reply.startswith("@梁涛 你抽到了第"))
+        self.assertNotIn("祝各位牌友", reply)
+        self.assertEqual(d.get("mentionWxid"), "wxid_tao")
+        self.assertEqual(d.get("mentionName"), "梁涛")
+
+    def test_fortune_strips_legacy_group_sender_prefix(self):
+        d = self.q.answer("wxid_tao:\n@机器人 抽签", group_id="mj@chatroom",
+                          sender_name="梁涛")
+        self.assertEqual(d.get("command"), "group.fortune")
+        self.assertTrue((d.get("reply") or "").startswith("@梁涛 你抽到了第"))
+        self.assertEqual(d.get("mentionWxid"), "wxid_tao")
+
+    def test_fortune_without_sender_name_uses_direct_opening(self):
+        d = self.q.answer("抽签")
+        self.assertTrue((d.get("reply") or "").startswith("你抽到了第"))
+        self.assertEqual(d.get("mentionName"), "")
 
     def test_fortune_alias_can_be_disabled(self):
         with tempfile.TemporaryDirectory() as home:

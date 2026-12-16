@@ -1262,10 +1262,13 @@ def route_request(handler: Any, method: str, path: str, queue: RobotQueue) -> bo
             return send(400, {"ok": False, "error": "bad_json"})
         group = str(body.get("groupId") or "").strip()
         text = str(body.get("text") or "").strip()
+        sender_id = str(body.get("senderWxid") or body.get("fromWxid") or "").strip()
+        sender_name = str(body.get("senderName") or body.get("wxName") or "").strip()
         if not group.endswith("@chatroom") or not text:
             return send(400, {"ok": False, "error": "bad_query"})
         try:
-            res = query_handler(text, group_id=group)
+            res = query_handler(text, group_id=group,
+                                sender_id=sender_id, sender_name=sender_name)
         except Exception as exc:
             log.exception("麻将群查询失败 text=%r", text[:40])
             return send(500, {"ok": False, "error": "query_failed",

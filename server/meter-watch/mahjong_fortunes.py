@@ -94,9 +94,8 @@ def draw_fortune() -> dict[str, str | int]:
         "poem": poem,
         "meaning": meaning,
         "reply": (
-            f"🎋 麻将发财签 · 第{index + 1:02d}签「{title}」\n"
+            f"你抽到了第{index + 1:02d}签「{title}」\n"
             f"签文：{poem}\n"
-            f"解签：{meaning}\n"
-            "祝各位牌友手气长虹，开心相聚、好运常伴。"
+            f"解签：{meaning}"
         ),
     }

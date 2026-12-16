@@ -285,17 +285,18 @@ class RobotRouteTest(unittest.TestCase):
     def test_mahjong_group_query_route(self):
         calls = []
 
-        def query_handler(text, group_id=""):
-            calls.append((text, group_id))
+        def query_handler(text, group_id="", sender_id="", sender_name=""):
+            calls.append((text, group_id, sender_id, sender_name))
             return {"ok": True, "reply": "【战绩】" + text}
 
         self.q.mahjong_query = query_handler
         h = FakeHandler("/api/robot/mahjong/query", token="test-token",
-                        body={"groupId": "123@chatroom", "text": "战绩"})
+                        body={"groupId": "123@chatroom", "text": "战绩",
+                              "senderWxid": "wxid_tao", "senderName": "梁涛"})
         self.assertTrue(wr.route_request(h, "POST", "/api/robot/mahjong/query", self.q))
         self.assertEqual(h.code, 200)
         self.assertIn("【战绩】战绩", h.sent["reply"])
-        self.assertEqual(calls, [("战绩", "123@chatroom")])
+        self.assertEqual(calls, [("战绩", "123@chatroom", "wxid_tao", "梁涛")])
 
         h = FakeHandler("/api/robot/mahjong/query", token="test-token",
                         body={"groupId": "wxid_tao", "text": "战绩"})
