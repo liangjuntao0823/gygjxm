@@ -22,6 +22,154 @@ final class CancellationFlag: @unchecked Sendable {
     }
 }
 
+/// 房源媒体诊断日志：只记录本机处理阶段、耗时和错误码，不记录 Token/密码。
+/// 同时写入 App 原有「设置 → 操作日志」，测试时可直接按“媒体诊断”筛选。
+enum MediaTrace {
+    private static let lock = NSLock()
+    private static var activeMediaCount = 0
+
+    static func beginMediaActivity() {
+        lock.lock(); activeMediaCount += 1; lock.unlock()
+    }
+
+    static func endMediaActivity() {
+        lock.lock(); activeMediaCount = max(0, activeMediaCount - 1); lock.unlock()
+    }
+
+    static var hasActiveMediaActivity: Bool {
+        lock.lock(); defer { lock.unlock() }
+        return activeMediaCount > 0
+    }
+
+    @MainActor
+    static func lifecycle(_ phase: String) {
+        guard hasActiveMediaActivity else { return }
+        let remaining = UIApplication.shared.backgroundTimeRemaining
+        let remainingText = remaining.isFinite ? String(format: "%.0f秒", remaining) : "无限/未知"
+        event("App生命周期", detail: "\(phase)，后台剩余时间=\(remainingText)")
+    }
+
+    @MainActor
+    static func beginBackgroundTask(name: String) -> MediaBackgroundTask {
+        let task = MediaBackgroundTask(name: name)
+        event("申请短时后台任务", detail: name)
+        return task
+    }
+
+    static func event(_ stage: String, result: String = "进行中", detail: String = "") {
+        let message = detail.isEmpty ? stage : "\(stage)｜\(detail)"
+        print("[MediaTrace] \(result) \(message)")
+        BackupLogStore.log(category: "媒体诊断",
+                           action: stage,
+                           result: result,
+                           detail: String(message.prefix(500)))
+    }
+
+    static func duration(_ start: Date) -> String {
+        String(format: "%.1f秒", Date().timeIntervalSince(start))
+    }
+}
+
+@MainActor
+final class MediaBackgroundTask {
+    private let lock = NSLock()
+    private var identifier: UIBackgroundTaskIdentifier = .invalid
+    private let name: String
+
+    init(name: String) {
+        self.name = name
+        identifier = UIApplication.shared.beginBackgroundTask(withName: name) { [weak self] in
+            self?.finish(reason: "系统分配的后台时间到期")
+        }
+    }
+
+    func finish(reason: String = "任务结束") {
+        lock.lock()
+        let current = identifier
+        identifier = .invalid
+        lock.unlock()
+        guard current != .invalid else { return }
+        let remaining = UIApplication.shared.backgroundTimeRemaining
+        MediaTrace.event("短时后台任务结束", detail: "\(reason)，剩余\(remaining.isFinite ? String(format: "%.0f秒", remaining) : "未知")")
+        UIApplication.shared.endBackgroundTask(current)
+    }
+}
+
+enum MediaProcessingError: LocalizedError {
+    case timeout(seconds: Int, stage: String)
+    case transcodeFailed(stage: String, detail: String)
+
+    var errorDescription: String? {
+        switch self {
+        case .timeout(let seconds, let stage):
+            return "视频\(stage)超过 \(seconds) 秒无结果，已取消并保留本地文件，请重试"
+        case .transcodeFailed(let stage, let detail):
+            return "视频\(stage)失败：\(detail)"
+        }
+    }
+}
+
+/// 媒体处理看门狗：调用层到点立即把上传队列切到失败/兜底，不被不响应取消的系统编码线程永久挂住。
+/// 注意：AVFoundation 若阻塞在系统 finishWriting，Task 取消只能发协作取消信号，不能强杀系统线程。
+enum MediaProcessingWatchdog {
+    private final class ResumeBox<T> {
+        private let lock = NSLock()
+        private var continuation: CheckedContinuation<T, Error>?
+        private var finished = false
+
+        init(_ continuation: CheckedContinuation<T, Error>) {
+            self.continuation = continuation
+        }
+
+        func succeed(_ value: T) {
+            take()?.resume(returning: value)
+        }
+
+        func fail(_ error: Error) {
+            take()?.resume(throwing: error)
+        }
+
+        private func take() -> CheckedContinuation<T, Error>? {
+            lock.lock()
+            defer { lock.unlock() }
+            guard !finished else { return nil }
+            finished = true
+            let value = continuation
+            continuation = nil
+            return value
+        }
+    }
+
+    static func run<T>(seconds: Int,
+                       stage: String,
+                       operation: @escaping () async -> T?) async throws -> T {
+        let start = Date()
+        return try await withCheckedThrowingContinuation { continuation in
+            let box = ResumeBox<T>(continuation)
+
+            let work = Task {
+                let value = await operation()
+                if let value {
+                    box.succeed(value)
+                } else {
+                    let detail = "耗时\(MediaTrace.duration(start))，未生成可用文件"
+                    MediaTrace.event(stage, result: "失败", detail: detail)
+                    box.fail(MediaProcessingError.transcodeFailed(stage: stage, detail: detail))
+                }
+            }
+
+            Task {
+                try? await Task.sleep(nanoseconds: UInt64(seconds) * 1_000_000_000)
+                work.cancel()
+                let error = MediaProcessingError.timeout(seconds: seconds, stage: stage)
+                MediaTrace.event(stage, result: "超时/取消",
+                                 detail: "耗时\(MediaTrace.duration(start))，\(error.localizedDescription)")
+                box.fail(error)
+            }
+        }
+    }
+}
+
 // MARK: - v2.52 上传超时与看门狗
 
 
@@ -40,11 +188,16 @@ enum MediaOptimizer {
     // MARK: - 视频转码入口
 
     static func compressedVideoData(from url: URL, onProgress: ((Double) -> Void)? = nil) async -> Data? {
+        let startedAt = Date()
+        MediaTrace.event("手动转码开始", detail: url.lastPathComponent)
         let asset = AVURLAsset(url: url)
         let temp = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mp4")
         defer { try? FileManager.default.removeItem(at: temp) }
 
-        guard let videoTrack = (try? await asset.loadTracks(withMediaType: .video))?.first else { return nil }
+        guard let videoTrack = (try? await asset.loadTracks(withMediaType: .video))?.first else {
+            MediaTrace.event("手动转码失败", result: "失败", detail: "无法读取视频轨道，耗时\(MediaTrace.duration(startedAt))")
+            return nil
+        }
         let naturalSize = (try? await videoTrack.load(.naturalSize)) ?? CGSize(width: 1280, height: 720)
         let transform = (try? await videoTrack.load(.preferredTransform)) ?? .identity
         let duration = (try? await asset.load(.duration)) ?? CMTime(value: 1, timescale: 1)
@@ -91,7 +244,10 @@ enum MediaOptimizer {
         ]
 
         guard let writer = try? AVAssetWriter(outputURL: temp, fileType: .mp4),
-              let reader = try? AVAssetReader(asset: asset) else { return nil }
+              let reader = try? AVAssetReader(asset: asset) else {
+            MediaTrace.event("手动转码失败", result: "失败", detail: "无法创建 reader/writer，耗时\(MediaTrace.duration(startedAt))")
+            return nil
+        }
         // 上传的是临时 mp4，不需要为网络播放做 faststart 二次搬运。
         // 打开它会让 finishWriting 在 97% 后长时间静默重写 moov，任务看起来像卡死。
         writer.shouldOptimizeForNetworkUse = false
@@ -150,7 +306,12 @@ enum MediaOptimizer {
             }
         }
 
-        guard writer.startWriting(), reader.startReading() else { return nil }
+        guard writer.startWriting(), reader.startReading() else {
+            MediaTrace.event("手动转码失败", result: "失败",
+                             detail: "startWriting/startReading 失败：writer=\(writer.error?.localizedDescription ?? "-") reader=\(reader.error?.localizedDescription ?? "-")")
+            return nil
+        }
+        MediaTrace.event("手动转码编码中", detail: "\(outW)x\(outH)，约\(videoBitrate/1000)kbps")
         writer.startSession(atSourceTime: .zero)
 
         let ciContext = CIContext(options: [.cacheIntermediates: false])
@@ -225,6 +386,7 @@ enum MediaOptimizer {
                 if ok, writer.status == .writing {
                     // 帧已经全部读完；AVAssetWriter 的 finishWriting 没有进度回调。
                     // 用负值明确告诉 UI 进入“收尾中”不确定阶段，不能继续假装 97% 在走。
+                    MediaTrace.event("手动转码封装收尾", detail: "帧读取完成，等待 finishWriting")
                     onProgress?(-1)
                     let assetEnd = CMTimeGetSeconds(duration)
                     let endTime = CMTime(seconds: max(safeTrackStart + safeTrackDuration,
@@ -233,10 +395,19 @@ enum MediaOptimizer {
                     writer.endSession(atSourceTime: endTime)
                     writer.finishWriting {
                         let completed = writer.status == .completed
-                        if completed { onProgress?(1.0) }
+                        if completed {
+                            MediaTrace.event("手动转码完成", result: "成功",
+                                             detail: "总耗时\(MediaTrace.duration(startedAt))")
+                            onProgress?(1.0)
+                        } else {
+                            MediaTrace.event("手动转码收尾失败", result: "失败",
+                                             detail: writer.error?.localizedDescription ?? "status=\(writer.status.rawValue)")
+                        }
                         cont.resume(returning: completed)
                     }
                 } else {
+                    MediaTrace.event("手动转码编码中断", result: "失败",
+                                     detail: "ok=\(ok), writer=\(writer.error?.localizedDescription ?? "-"), reader=\(reader.error?.localizedDescription ?? "-")")
                     writer.cancelWriting()
                     reader.cancelReading()
                     cont.resume(returning: false)
@@ -246,27 +417,52 @@ enum MediaOptimizer {
         } onCancel: {
             cancelFlag.cancel()
         }
-        guard finished, let data = try? Data(contentsOf: temp) else { return nil }
+        guard finished, let data = try? Data(contentsOf: temp) else {
+            MediaTrace.event("手动转码结果读取失败", result: "失败",
+                             detail: "finished=\(finished)，耗时\(MediaTrace.duration(startedAt))")
+            return nil
+        }
+        MediaTrace.event("手动转码结果可用", result: "成功",
+                         detail: "\(data.count / 1_000_000)MB，耗时\(MediaTrace.duration(startedAt))")
         return data
     }
 
     static func uploadVideoData(from url: URL, compress: Bool, onProgress: ((Double) -> Void)? = nil) async -> Data? {
+        let startedAt = Date()
         if !compress, url.pathExtension.lowercased() == "mp4" {
+            MediaTrace.event("视频跳过处理", detail: "压缩关闭且已是 mp4，直接上传原文件")
             onProgress?(1.0)
             return try? Data(contentsOf: url)
         }
         if compress {
+            MediaTrace.event("视频压缩入口", detail: "压缩开关开启，先手动编码")
             if let data = await compressedVideoData(from: url, onProgress: onProgress) {
+                MediaTrace.event("视频压缩收口", result: "成功", detail: "手动编码，总耗时\(MediaTrace.duration(startedAt))")
                 return data
             }
-            if Task.isCancelled { return nil }
+            if Task.isCancelled {
+                MediaTrace.event("视频压缩收口", result: "取消", detail: "手动编码后任务已取消")
+                return nil
+            }
+            MediaTrace.event("视频压缩降级", result: "进行中", detail: "改用系统 720P 导出")
             if let data = await exportedCompressedVideoData(from: url, onProgress: onProgress) {
+                MediaTrace.event("视频压缩收口", result: "成功", detail: "系统720P导出，总耗时\(MediaTrace.duration(startedAt))")
                 return data
             }
             if Task.isCancelled { return nil }
-            return await mp4ContainerData(from: url, onProgress: onProgress)
+            MediaTrace.event("视频压缩降级", result: "进行中", detail: "系统压缩失败，仅尝试 MP4 兼容封装")
+            let data = await mp4ContainerData(from: url, onProgress: onProgress)
+            if data == nil {
+                MediaTrace.event("视频压缩收口", result: "失败", detail: "所有转码/封装均失败，耗时\(MediaTrace.duration(startedAt))")
+            }
+            return data
         }
-        return await mp4ContainerData(from: url, onProgress: onProgress)
+        MediaTrace.event("视频封装入口", detail: "压缩关闭，仅做 MP4 兼容封装")
+        let data = await mp4ContainerData(from: url, onProgress: onProgress)
+        if data == nil {
+            MediaTrace.event("视频封装收口", result: "失败", detail: "耗时\(MediaTrace.duration(startedAt))")
+        }
+        return data
     }
 
     /// v2.60 兜底：手动 AVAssetReader/Writer 对部分 HEVC/可变帧率素材不稳时，回到旧版系统导出预设。

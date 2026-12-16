@@ -236,9 +236,13 @@ struct AgentToolApp: App {
                 }
                 .onChange(of: scenePhase) { _, phase in
                     if phase == .active {
+                        MediaTrace.lifecycle("回到前台/Active")
                         HouseAutoSyncCoordinator.shared.start()
                         HouseAutoSyncCoordinator.shared.syncNowIfPossible()
+                    } else if phase == .inactive {
+                        MediaTrace.lifecycle("进入 Inactive")
                     } else {
+                        MediaTrace.lifecycle("进入后台/Background")
                         HouseAutoSyncCoordinator.shared.stop()
                     }
                 }

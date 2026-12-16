@@ -936,13 +936,21 @@ final class HouseRemoteClient {
         let ext = (fileName as NSString).pathExtension.lowercased()
         if kind == "video" {
             let container = MediaNaming.videoExtension(for: data)
-            // 只补转真正的 QuickTime 原片；已是 mp4 容器（含本地 .mov 名但内容已压成 mp4）不重复转码。
-            if container == "mov" {
-                if let mp4 = await MediaOptimizer.optimizedVideoDataForUpload(
-                    from: data, compress: shareCompressionEnabled,
-                    onProgress: onTranscodeProgress) {
+            let shouldCompress = shareCompressionEnabled
+            // 压缩开关开启时，即使已是 MP4 也要按码率/分辨率重新压缩；关闭时仅把 QuickTime 封装成 MP4。
+            if shouldCompress || container == "mov" {
+                do {
+                    let mp4 = try await MediaProcessingWatchdog.run(seconds: 240, stage: "压缩/封装") {
+                        await MediaOptimizer.optimizedVideoDataForUpload(
+                            from: data, compress: shouldCompress,
+                            onProgress: onTranscodeProgress)
+                    }
                     uploadData = mp4
                     uploadName = (uploadName as NSString).deletingPathExtension + ".mp4"
+                } catch {
+                    if container == "mov" { throw error }
+                    MediaTrace.event("视频处理降级", result: "原片兜底",
+                                     detail: "已是 MP4，保留原字节继续上传：\(error.localizedDescription)")
                 }
             }
         } else if ["jpg", "jpeg"].contains(ext), data.count > 2_500_000 {
@@ -1009,28 +1017,47 @@ final class HouseRemoteClient {
         let ext = (fileName as NSString).pathExtension.lowercased()
         let attrs = try? FileManager.default.attributesOfItem(atPath: fileURL.path)
         let size = (attrs?[.size] as? NSNumber)?.intValue ?? 0
+        if kind == "video" {
+            MediaTrace.beginMediaActivity()
+        }
+        let backgroundTask = kind == "video" ? MediaTrace.beginBackgroundTask(name: "house-video-upload") : nil
+        defer {
+            if kind == "video" { MediaTrace.endMediaActivity() }
+            backgroundTask?.finish()
+        }
 
         if kind == "video" {
-            // 只有容器确实是 QuickTime 才需要整段读入转码；已是 mp4 的本地 .mov 直接流式上传。
+            let startedAt = Date()
             let container = MediaNaming.videoExtension(forFile: fileURL)
-            if container == "mov" {
-                guard let data = try? Data(contentsOf: fileURL),
-                      let mp4 = await MediaOptimizer.optimizedVideoDataForUpload(
-                        from: data, compress: shareCompressionEnabled,
-                        onProgress: onTranscodeProgress) else {
-                    // 转码失败时退回旧路径，保证“能传上去”优先于内存优化。
-                    return try await uploadMedia(roomKey: roomKey, fileName: fileName,
-                                                 kind: kind, data: Data(contentsOf: fileURL),
-                                                 houseUid: houseUid,
-                                                 onTranscodeProgress: onTranscodeProgress,
-                                                 onUploadProgress: onUploadProgress)
+            let shouldCompress = shareCompressionEnabled
+            MediaTrace.event("视频上传入口", detail: "container=\(container), compress=\(shouldCompress), size=\(size / 1_000_000)MB")
+            // 不再先整段读入 Data；AVURLAsset 可直接读文件。压缩开启时 MP4 高码率片也处理。
+            if shouldCompress || container == "mov" {
+                do {
+                    let mp4 = try await MediaProcessingWatchdog.run(seconds: 240, stage: "压缩/封装") {
+                        await MediaOptimizer.optimizedVideoDataForUpload(
+                            from: fileURL, compress: shouldCompress,
+                            onProgress: onTranscodeProgress)
+                    }
+                    let tmp = FileManager.default.temporaryDirectory
+                        .appendingPathComponent(UUID().uuidString + ".mp4")
+                    try mp4.write(to: tmp, options: .atomic)
+                    tempURL = tmp
+                    uploadURL = tmp
+                    uploadName = (uploadName as NSString).deletingPathExtension + ".mp4"
+                    MediaTrace.event("视频处理完成", result: "成功",
+                                     detail: "产物\(mp4.count / 1_000_000)MB，耗时\(MediaTrace.duration(startedAt))")
+                } catch {
+                    if container == "mov" {
+                        MediaTrace.event("视频处理放弃", result: "失败",
+                                         detail: "QuickTime 不能伪装为 MP4，保留本地文件：\(error.localizedDescription)")
+                        throw error
+                    }
+                    MediaTrace.event("视频处理降级", result: "原片兜底",
+                                     detail: "已是 MP4，保留原文件直传：\(error.localizedDescription)")
                 }
-                let tmp = FileManager.default.temporaryDirectory
-                    .appendingPathComponent(UUID().uuidString + ".mp4")
-                try mp4.write(to: tmp)
-                tempURL = tmp
-                uploadURL = tmp
-                uploadName = (uploadName as NSString).deletingPathExtension + ".mp4"
+            } else {
+                MediaTrace.event("视频跳过压缩", detail: "压缩关闭且容器为 MP4，直接流式上传")
             }
         } else if ["jpg", "jpeg"].contains(ext), size > 2_500_000 {
             // 大图需要压缩后再传，回退旧路径；普通照片全部流式。
@@ -1041,7 +1068,7 @@ final class HouseRemoteClient {
                                          onUploadProgress: onUploadProgress)
         }
 
-        // 流式算 SHA-256，避免为算哈希再整文件读一遍。
+        let shaStartedAt = Date()
         var hasher = SHA256()
         let handle = try FileHandle(forReadingFrom: uploadURL)
         defer { try? handle.close() }
@@ -1051,6 +1078,7 @@ final class HouseRemoteClient {
             hasher.update(data: chunk)
         }
         let sha = hasher.finalize().map { String(format: "%02x", $0) }.joined()
+        MediaTrace.event("媒体摘要完成", detail: "SHA256 耗时\(MediaTrace.duration(shaStartedAt))，开始建连上传")
 
         let path = "/api/house/media/\(encodedRoomKey(roomKey))"
         guard let base = URL(string: endpoint),
@@ -1074,9 +1102,13 @@ final class HouseRemoteClient {
             req.setValue("Bearer \(t)", forHTTPHeaderField: "Authorization")
         }
         let progressDelegate = MediaUploadProgressDelegate(onProgress: onUploadProgress)
+        let networkStartedAt = Date()
+        MediaTrace.event("上传请求发出", detail: "原始\(size / 1_000_000)MB，超时300秒")
         let (respData, resp) = try await URLSession.shared.upload(for: req, fromFile: uploadURL,
                                                                   delegate: progressDelegate)
+        MediaTrace.event("服务器响应返回", detail: "网络等待\(MediaTrace.duration(networkStartedAt))")
         guard let http = resp as? HTTPURLResponse else {
+            MediaTrace.event("上传响应无效", result: "失败", detail: "耗时\(MediaTrace.duration(networkStartedAt))")
             throw HouseAPIError(message: "媒体上传失败（服务器响应无效）")
         }
         if http.statusCode == 403 {
