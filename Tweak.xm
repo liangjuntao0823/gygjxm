@@ -42,7 +42,9 @@ static NSString *const kRechargePending = @"rechargePending";
 static NSString *const kLastRecharge = @"lastRecharge";
 // 已发送成功但 ack 上报失败的消息 id，落盘后下次联网补报，避免服务端误判未送达。
 static NSString *const kPendingAcks = @"pendingAcks";
-static NSString *const kVersion    = @"0.5.12";
+static NSString *const kVersion    = @"0.5.15";
+// 0.5.14：功能开关（云端 features.*）读取；未下发时一律按开启，保证旧后台行为不变。
+static BOOL HBFeatureOn(NSString *name);
 // 同一条消息连续发送失败多少次后，本地游标先跳过，避免永久堵住后面的消息；
 // 不 ack，服务端超时后会转企微备选通道。
 static const NSInteger kMaxSendFailsBeforeSkip = 20;
@@ -99,6 +101,9 @@ static NSString *HBLogPath(void) {
 // 本版全部复用插件既有机制：主线程 NSTimer（与 pollTimer 同款）、[NSURLSession sharedSession]、
 // 每次现建 NSDateFormatter（与 HBLog 同款），启动时机放在机器人核心 start，不在加载期跑。
 
+static NSString *HBSelfNickCached(void);
+static NSString *HBSelfUsrCached(void);
+
 static NSString *const kHBDeviceID = @"deviceID";
 static NSString *const kHBCloudCfg = @"cloudConfigV1";
 
@@ -123,6 +128,7 @@ static NSString *HBCloudStamp(void) {
 + (instancetype)shared;
 - (void)start;
 - (void)logLine:(NSString *)line;
+- (void)logTelemetry:(NSString *)event ctx:(NSDictionary *)ctx level:(NSString *)level;
 - (void)tick;
 @end
 
@@ -268,6 +274,51 @@ static NSString *HBCloudStamp(void) {
     return @"";
 }
 
+// 0.5.14：临时详细日志——只有后台把本机 deviceId 列进 debug.devices、
+// 且当前时间未过 debug.until 时才额外上报 debug 明细。
+- (BOOL)debugForDevice {
+    @try {
+        id devs = [self cfgPath:@"debug.devices"];
+        if (![devs isKindOfClass:[NSArray class]] || ![(NSArray *)devs count]) return NO;
+        NSString *until = [self cfgPath:@"debug.until"];
+        if ([until isKindOfClass:[NSString class]] && until.length) {
+            NSDateFormatter *f = [[NSDateFormatter alloc] init];
+            f.dateFormat = @"yyyy-MM-dd HH:mm:ss";
+            NSDate *d = [f dateFromString:until];
+            if (d && [[NSDate date] compare:d] != NSOrderedAscending) return NO;
+        }
+        return [(NSArray *)devs containsObject:[self deviceID]];
+    } @catch (__unused NSException *e) { return NO; }
+}
+
+- (void)logDebug:(NSString *)msg {
+    if (!self.started || self.disabled || !msg.length) return;
+    @try {
+        if (![self boolPath:@"log.upload" def:YES]) return;
+        NSDictionary *e = @{@"ts": HBCloudStamp(), @"level": @"debug",
+                            @"event": @"plugin_debug", @"msg": msg};
+        [self.lock lock];
+        if (self.events.count < 300) [self.events addObject:e];
+        [self.lock unlock];
+    } @catch (__unused NSException *e) { }
+}
+
+// 0.5.15：结构化状态埋点（服务端按白名单裁剪 ctx，未知字段丢弃）。
+- (void)logTelemetry:(NSString *)event ctx:(NSDictionary *)ctx level:(NSString *)level {
+    if (!self.started || self.disabled || !event.length) return;
+    @try {
+        if (![self boolPath:@"log.upload" def:YES]) return;
+        NSMutableDictionary *e = [NSMutableDictionary dictionary];
+        e[@"ts"] = HBCloudStamp();
+        e[@"level"] = level.length ? level : @"info";
+        e[@"event"] = event;
+        if ([ctx isKindOfClass:[NSDictionary class]] && ctx.count) e[@"ctx"] = ctx;
+        [self.lock lock];
+        if (self.events.count < 300) [self.events addObject:e];
+        [self.lock unlock];
+    } @catch (__unused NSException *e) { }
+}
+
 - (void)fetchConfig {
     if (!self.started || self.disabled) return;
     NSString *base = [self apiBase];
@@ -326,7 +377,7 @@ static NSString *HBCloudStamp(void) {
             @"model": [self hwMachine],
             @"appVersion": kVersion,
             @"osVersion": [self osVersionText],
-            @"wxName": @"",
+            @"wxName": HBSelfNickCached() ?: @"",
             @"events": batchEvents
         };
         NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:
@@ -352,6 +403,29 @@ static NSString *HBCloudStamp(void) {
 }
 
 @end
+
+#pragma mark - 轻量状态埋点（0.5.15）
+
+// 当前前后台状态，直接用 UIApplication 口径，避免自己维护状态漂移。
+static NSString *HBAppStateText(void) {
+    @try {
+        switch ([[UIApplication sharedApplication] applicationState]) {
+            case UIApplicationStateActive:   return @"fg";
+            case UIApplicationStateInactive: return @"inactive";
+            case UIApplicationStateBackground: return @"bg";
+            default: break;
+        }
+    } @catch (__unused NSException *e) {}
+    return @"?";
+}
+
+static BOOL HBFeatureOn(NSString *name) {
+    @try {
+        id v = [[HBCloud shared] cfgPath:[@"features." stringByAppendingString:name]];
+        if (v) return [v boolValue];
+    } @catch (__unused NSException *e) { }
+    return YES;
+}
 
 static __attribute__((unused)) void HBCloudIngest(NSString *line) {
     @try {
@@ -673,6 +747,28 @@ static NSString *HBSelfNick(void) {
     return nil;
 }
 
+// 0.5.13：机器人自身昵称/微信号只读一次并缓存，供日志与拉取队列上报后台使用。
+// 必须在主线程调用（微信联系人服务非线程安全）；取不到就返回空，不影响收发。
+static NSString *HBSelfNickCached(void) {
+    static NSString *cache = nil;
+    if (cache.length) return cache;
+    @try {
+        NSString *n = HBSelfNick();
+        if (n.length) cache = n;
+    } @catch (__unused NSException *e) { }
+    return cache ?: @"";
+}
+
+static NSString *HBSelfUsrCached(void) {
+    static NSString *cache = nil;
+    if (cache.length) return cache;
+    @try {
+        NSString *u = HBSelfUsr();
+        if (u.length) cache = u;
+    } @catch (__unused NSException *e) { }
+    return cache ?: @"";
+}
+
 static NSArray<NSString *> *HBSelfNames(void) {
     NSMutableArray *names = [NSMutableArray array];
     for (NSString *v in @[HBSelfUsr() ?: @"", HBSelfNick() ?: @"",
@@ -736,9 +832,24 @@ static NSString *HBGroupTail(NSString *groupID) {
 // 下行发送连续失败的退避秒数：第 1 次 15 秒，第 2 次 1 分钟，之后 5 分钟。
 // 微信在锁屏/后台被系统挂起时短重试只会空转刷日志，拉长间隔等它恢复更稳。
 static NSTimeInterval HBSendBackoff(NSInteger fails) {
-    if (fails <= 1) return 15;
-    if (fails == 2) return 60;
-    return 300;
+    // 0.5.13：秒数由服务端配置中心下发（backoffSec），后台一处就能改，不用重新出包。
+    NSInteger idx = (fails <= 1) ? 0 : (fails == 2 ? 1 : 2);
+    double preset[3] = {15, 60, 300};
+    double v = preset[idx];
+    @try {
+        id cfg = nil;
+#if HB_CLOUD_ON
+        cfg = [HBDef() dictionaryForKey:kHBCloudCfg];
+#endif
+        if ([cfg isKindOfClass:[NSDictionary class]]) {
+            id arr = [cfg valueForKey:@"backoffSec"];
+            if ([arr isKindOfClass:[NSArray class]] && [(NSArray *)arr count] > (NSUInteger)idx) {
+                double c = [[(NSArray *)arr objectAtIndex:idx] doubleValue];
+                if (c >= 5 && c <= 3600) v = c;
+            }
+        }
+    } @catch (__unused NSException *e) { }
+    return v;
 }
 
 // 发送调用成功 ≠ 消息真的进了微信。
@@ -879,11 +990,17 @@ static NSData *HBSilenceWAV(void) {
     return d;
 }
 
+// 埋点函数定义在保活类之后，这里先声明，供保活类内部调用。
+static void HBTel(NSString *event, NSString *level, NSDictionary *ctx);
+static void HBTelForce(NSString *event, NSDictionary *ctx);
+
 @interface HBKeepAlive : NSObject
 @property (nonatomic, strong) AVAudioPlayer *player;
 @property (nonatomic, strong) NSTimer *timer;
 @property (nonatomic, assign) UIBackgroundTaskIdentifier task;
 @property (nonatomic, assign) BOOL observing;
+// 0.5.15：上次记录的“静音音频是否在播”，只在翻转时上报，避免刷日志。
+@property (nonatomic, assign) BOOL lastPlaying;
 @end
 
 @implementation HBKeepAlive
@@ -931,7 +1048,9 @@ static NSData *HBSilenceWAV(void) {
     dispatch_async(dispatch_get_main_queue(), ^{
         // 锁屏、来电、其他 App 抢音频后，audio session 会被系统停掉；
         // 光调 player play 不够，必须重新激活 session，否则后台静默播放会断。
-        [[AVAudioSession sharedInstance] setActive:YES error:nil];
+        NSError *actErr = nil;
+        [[AVAudioSession sharedInstance] setActive:YES error:&actErr];
+        if (actErr) HBTel(@"ka_session_fail", @"warn", @{@"code": @(actErr.code)});
         if (self.task != UIBackgroundTaskInvalid) {
             [[UIApplication sharedApplication] endBackgroundTask:self.task];
             self.task = UIBackgroundTaskInvalid;
@@ -939,12 +1058,22 @@ static NSData *HBSilenceWAV(void) {
         self.task = [[UIApplication sharedApplication]
                      beginBackgroundTaskWithName:@"HBWxRobotKeepAlive"
                      expirationHandler:^{
+            HBTel(@"bg_expire", @"warn", nil);
             if (self.task != UIBackgroundTaskInvalid) {
                 [[UIApplication sharedApplication] endBackgroundTask:self.task];
                 self.task = UIBackgroundTaskInvalid;
             }
         }];
-        if (!self.player.isPlaying) [self.player play];
+        BOOL wasPlaying = self.lastPlaying;
+        BOOL playOk = YES;
+        if (!self.player.isPlaying) playOk = [self.player play];
+        BOOL nowPlaying = self.player.isPlaying;
+        if (nowPlaying != wasPlaying) {
+            self.lastPlaying = nowPlaying;
+            HBTelForce(@"ka_state", @{@"playing": @(nowPlaying ? 1 : 0)});
+        } else if (!playOk) {
+            HBTel(@"ka_play_fail", @"warn", nil);
+        }
     });
 }
 
@@ -977,6 +1106,39 @@ static NSData *HBSilenceWAV(void) {
 }
 @end
 
+// 上报自身上下文：后台剩余时间、保活音乐是否真的在播、距上次拉取成功多久。
+static NSDictionary *HBTelCtx(void) {
+    NSMutableDictionary *d = [NSMutableDictionary dictionary];
+    @try { d[@"state"] = HBAppStateText(); } @catch (__unused NSException *e) {}
+    @try {
+        NSTimeInterval rem = [[UIApplication sharedApplication] backgroundTimeRemaining];
+        if (rem > 0 && rem < 1e9) d[@"bgRemain"] = @((NSInteger)rem);
+    } @catch (__unused NSException *e) {}
+    @try { d[@"kaPlaying"] = @([HBKeepAlive shared].player.isPlaying ? 1 : 0); }
+    @catch (__unused NSException *e) {}
+    return d;
+}
+
+// 常规事件（info）只发给后台登记过的调试设备；warn/error 一律上报，保证异常不丢。
+static void HBTel(NSString *event, NSString *level, NSDictionary *ctx) {
+    @try {
+        BOOL anomaly = ![level isEqualToString:@"info"] && ![level isEqualToString:@"debug"];
+        if (!anomaly && ![[HBCloud shared] debugForDevice]) return;
+        NSMutableDictionary *d = [NSMutableDictionary dictionaryWithDictionary:HBTelCtx()];
+        if ([ctx isKindOfClass:[NSDictionary class]]) [d addEntriesFromDictionary:ctx];
+        [[HBCloud shared] logTelemetry:event ctx:d level:level];
+    } @catch (__unused NSException *e) {}
+}
+
+// 前后台切换、保活状态翻转这类关键节点，少数几条始终上报，不受调试开关限制。
+static void HBTelForce(NSString *event, NSDictionary *ctx) {
+    @try {
+        NSMutableDictionary *d = [NSMutableDictionary dictionaryWithDictionary:HBTelCtx()];
+        if ([ctx isKindOfClass:[NSDictionary class]]) [d addEntriesFromDictionary:ctx];
+        [[HBCloud shared] logTelemetry:event ctx:d level:@"info"];
+    } @catch (__unused NSException *e) {}
+}
+
 #pragma mark - 轮询核心
 
 static void HBFetchToken(NSString *base, NSString *code, void (^done)(NSString *token, NSString *error));
@@ -988,6 +1150,9 @@ static void HBBindHTTP(NSString *method, NSString *path, NSDictionary *body,
 @property (nonatomic, strong) NSTimer *pollTimer;
 @property (nonatomic, strong) NSTimer *watchdog;
 @property (nonatomic, assign) BOOL polling;
+// 0.5.15：上次拉取成功时刻 / 心跳计数，用于上报“多久没成功过”和锁屏存活曲线。
+@property (nonatomic, assign) NSTimeInterval lastPollOkAt;
+@property (nonatomic, assign) NSInteger hbTicks;
 @property (nonatomic, assign) BOOL consuming;
 @property (nonatomic, assign) BOOL enrolling;
 @property (nonatomic, assign) NSTimeInterval lastEnrollAt;
@@ -1057,6 +1222,9 @@ static void HBBindHTTP(NSString *method, NSString *path, NSDictionary *body,
                 [self watchdogTick];
             }];
         }
+        // 0.5.13：先在主线程把自身昵称/微信号读进缓存，之后任何线程只读缓存，不碰微信服务。
+        (void)HBSelfNickCached();
+        (void)HBSelfUsrCached();
         // 云端配置/日志上报在微信启动完成后才起（主线程 NSTimer），加载期不跑。
         [[HBCloud shared] start];
         [self refreshRuntime];
@@ -1078,9 +1246,11 @@ static void HBBindHTTP(NSString *method, NSString *path, NSDictionary *body,
 
 - (void)onBackground:(NSNotification *)n {
     if ([self enabled] && HBBool(kKeepAlive, YES)) [HBKeepAlive.shared start];
+    HBTelForce(@"app_bg", nil);
 }
 - (void)onForeground:(NSNotification *)n {
     if ([self enabled] && HBBool(kKeepAlive, YES)) [HBKeepAlive.shared start];
+    HBTelForce(@"app_fg", nil);
     // 回到前台先清掉失败退避，立刻补拉一次，把后台没落库的那条补上。
     self.retryNotBefore = 0;
     [self poll];
@@ -1095,6 +1265,16 @@ static void HBBindHTTP(NSString *method, NSString *path, NSDictionary *body,
     if ([self enabled] && age > 120) {
         HBLog(@"看门狗：轮询超过 %.0f 秒没动，重启轮询", age);
         [self poll];
+    }
+    self.hbTicks += 1;
+    if (self.hbTicks % 10 == 0) {
+        NSDictionary *last = [HBDef() objectForKey:kLastPoll];
+        NSTimeInterval pollAge = last ? -[(NSDate *)last timeIntervalSinceNow] : -1;
+        HBTelForce(@"hb", @{@"pollAge": @((NSInteger)pollAge),
+                            @"lastOkAge": @(self.lastPollOkAt > 0
+                                            ? (NSInteger)([NSDate timeIntervalSinceReferenceDate] - self.lastPollOkAt) : -1),
+                            @"retry": @((NSInteger)(self.retryNotBefore > 0
+                                                    ? MAX(0.0, self.retryNotBefore - [[NSDate date] timeIntervalSince1970]) : 0.0))});
     }
     [HBKeepAlive.shared renew];
     [self flushAcks];
@@ -1191,10 +1371,22 @@ static void HBBindHTTP(NSString *method, NSString *path, NSDictionary *body,
 - (void)poll {
     // polling=YES 表示请求在飞；consuming=YES 表示上一批还在逐条发送。
     // 两者任一为真都不再拉取，否则同一批会因游标未推进而被重复消费（双发根因）。
-    if (self.polling || self.consuming) return;
+    // 0.5.14：serialSend 关掉时退回旧行为（不再拦“上一批未发完”），默认仍开。
+    if (self.polling || (self.consuming && HBFeatureOn(@"serialSend"))) return;
     if (![self enabled]) return;
     if (self.retryNotBefore > 0 &&
         [[NSDate date] timeIntervalSince1970] < self.retryNotBefore) return;
+
+    // 0.5.14：轮询间隔由云端 pollIntervalSec 下发（2–60 秒），后台改完下一轮生效。
+    // 定时器仍是 3 秒心跳，这里只做节流，不重建 NSTimer，避免引入新的生命周期问题。
+    {
+        NSInteger psec = 3;
+        @try { psec = [[HBCloud shared] intPath:@"pollIntervalSec" def:3]; } @catch (__unused NSException *e) {}
+        psec = MAX(2, MIN(60, psec));
+        id lastPoll = [HBDef() objectForKey:kLastPoll];
+        if ([lastPoll isKindOfClass:[NSDate class]] &&
+            -[(NSDate *)lastPoll timeIntervalSinceNow] < (NSTimeInterval)psec - 0.05) return;
+    }
 
     NSString *base = HBStr(kBaseURL);
     NSString *token = HBStr(kToken);
@@ -1211,12 +1403,21 @@ static void HBBindHTTP(NSString *method, NSString *path, NSDictionary *body,
     }
 
     self.polling = YES;
+    NSTimeInterval hbPollT0 = [NSDate timeIntervalSinceReferenceDate];
+    HBTel(@"poll_start", @"debug", @{@"since": @((NSInteger)self.lastId)});
     [HBDef() setObject:[NSDate date] forKey:kLastPoll];
     // 外部看门狗靠这个 plist 的修改时间判断插件还活着，必须每次落盘。
     [HBDef() synchronize];
     NSString *urlStr = [base stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
     if ([urlStr hasSuffix:@"/"]) urlStr = [urlStr substringToIndex:urlStr.length - 1];
-    urlStr = [NSString stringWithFormat:@"%@/api/robot/pull?since=%ld&limit=20", urlStr, (long)self.lastId];
+    NSString *selfUsr = HBSelfUsrCached() ?: @"";
+    NSString *selfNick = HBFeatureOn(@"nickReport") ? (HBSelfNickCached() ?: @"") : @"";
+    urlStr = [NSString stringWithFormat:@"%@/api/robot/pull?since=%ld&limit=20&self=%@&wxName=%@",
+              urlStr, (long)self.lastId,
+              [selfUsr stringByAddingPercentEncodingWithAllowedCharacters:
+               [NSCharacterSet URLQueryAllowedCharacterSet]] ?: @"",
+              [selfNick stringByAddingPercentEncodingWithAllowedCharacters:
+               [NSCharacterSet URLQueryAllowedCharacterSet]] ?: @""];
 
     NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:[NSURL URLWithString:urlStr]];
     req.timeoutInterval = 10;
@@ -1228,14 +1429,26 @@ static void HBBindHTTP(NSString *method, NSString *path, NSDictionary *body,
         typeof(self) self2 = weakSelf;
         if (!self2) return;
         self2.polling = NO;
-        if (err) { [self2 fail:[@"拉取失败：" stringByAppendingString:err.localizedDescription]]; return; }
+        double hbCostMs = ([NSDate timeIntervalSinceReferenceDate] - hbPollT0) * 1000.0;
+        if (err) {
+            // 断网、超时、连接被系统掐掉都走这里：与“心跳还在跳”一起看就能区分挂起还是断网。
+            HBTel(@"poll_fail", @"warn", @{@"costMs": @((NSInteger)hbCostMs),
+                                           @"timeout": @([err code] == NSURLErrorTimedOut ? 1 : 0),
+                                           @"code": @([err code]),
+                                           @"since": @((NSInteger)self2.lastId)});
+            [self2 fail:[@"拉取失败：" stringByAppendingString:err.localizedDescription]]; return;
+        }
         NSInteger code = [(NSHTTPURLResponse *)resp statusCode];
         if (code == 401) {
+            HBTel(@"poll_fail", @"warn", @{@"costMs": @((NSInteger)hbCostMs), @"http": @401});
             [self2 fail:@"拉取 HTTP 401，令牌已失效，正在自动换新"];
             [self2 recoverTokenIfPossible];
             return;
         }
-        if (code != 200) { [self2 fail:[NSString stringWithFormat:@"拉取 HTTP %ld", (long)code]]; return; }
+        if (code != 200) {
+            HBTel(@"poll_fail", @"warn", @{@"costMs": @((NSInteger)hbCostMs), @"http": @(code)});
+            [self2 fail:[NSString stringWithFormat:@"拉取 HTTP %ld", (long)code]]; return;
+        }
         NSError *jsonErr = nil;
         id obj = data.length ? [NSJSONSerialization JSONObjectWithData:data options:0 error:&jsonErr] : nil;
         if (![obj isKindOfClass:[NSDictionary class]]) {
@@ -1243,7 +1456,20 @@ static void HBBindHTTP(NSString *method, NSString *path, NSDictionary *body,
             return;
         }
         NSArray *items = obj[@"items"];
+        {
+            NSTimeInterval nowOk = [NSDate timeIntervalSinceReferenceDate];
+            NSInteger gapSec = (self2.lastPollOkAt > 0)
+                ? (NSInteger)(nowOk - self2.lastPollOkAt) : -1;
+            HBTel(@"poll_ok", @"debug", @{@"costMs": @((NSInteger)hbCostMs),
+                                          @"gapSec": @(gapSec),
+                                          @"items": @([items isKindOfClass:[NSArray class]] ? items.count : 0),
+                                          @"since": @((NSInteger)self2.lastId)});
+            self2.lastPollOkAt = nowOk;
+        }
         if (![items isKindOfClass:[NSArray class]] || items.count == 0) {
+            if ([[HBCloud shared] debugForDevice])
+                [[HBCloud shared] logDebug:[NSString stringWithFormat:
+                    @"拉取成功，本轮无新消息（since=%ld）", (long)self2.lastId]];
             self2.lastError = @"";
             HBSetStr(kLastError, @"");
             // 没有新消息时也顺手补报之前失败的 ack。
@@ -1316,7 +1542,11 @@ static void HBBindHTTP(NSString *method, NSString *path, NSDictionary *body,
         BOOL ok = HBSendLongText(target, text);
         if (!ok) {
             // 微信在后台/锁屏时可能只收下消息但不落库；不 ack，并把原因回传服务器。
-            NSInteger fails = [self.sendFails[@(ident)] integerValue] + 1;
+            NSInteger localFails = [self.sendFails[@(ident)] integerValue] + 1;
+            NSInteger serverFails = 0;
+            id sf = it[@"fail_count"];
+            if ([sf isKindOfClass:[NSNumber class]]) serverFails = [sf integerValue];
+            NSInteger fails = MAX(localFails, serverFails + 1);
             self.sendFails[@(ident)] = @(fails);
             NSTimeInterval backoff = HBSendBackoff(fails);
             self.retryNotBefore = [[NSDate date] timeIntervalSince1970] + backoff;
@@ -2256,6 +2486,11 @@ static UILabel *HBLabel(NSString *text, UIFont *font, UIColor *color) {
         return;
     }
     NSString *tail = HBGroupTail(g);
+    if (!HBFeatureOn(@"groupCard")) {
+        self.houseSummaryLabel.text = @"云端已关闭群设置卡片，请手填群 ID";
+        self.houseSummaryLabel.textColor = [UIColor secondaryLabelColor];
+        return;
+    }
     if (self.houseGroupName.length) {
         self.houseSummaryLabel.text = [NSString stringWithFormat:@"%@\n群号尾 %@",
                                        self.houseGroupName, tail];
