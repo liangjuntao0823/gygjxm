@@ -312,7 +312,15 @@ static NSString *HBCloudStamp(void) {
         e[@"ts"] = HBCloudStamp();
         e[@"level"] = level.length ? level : @"info";
         e[@"event"] = event;
-        if ([ctx isKindOfClass:[NSDictionary class]] && ctx.count) e[@"ctx"] = ctx;
+        // 服务端按“事件根字段白名单”过滤，ctx 必须摊平进事件体，不能嵌套。
+        if ([ctx isKindOfClass:[NSDictionary class]]) {
+            for (NSString *k in ctx) {
+                if ([k isEqualToString:@"ts"] || [k isEqualToString:@"level"] ||
+                    [k isEqualToString:@"event"] || [k isEqualToString:@"msg"]) continue;
+                id v = ctx[k];
+                if ([v isKindOfClass:[NSNumber class]] || [v isKindOfClass:[NSString class]]) e[k] = v;
+            }
+        }
         [self.lock lock];
         if (self.events.count < 300) [self.events addObject:e];
         [self.lock unlock];
@@ -1434,19 +1442,19 @@ static void HBBindHTTP(NSString *method, NSString *path, NSDictionary *body,
             // 断网、超时、连接被系统掐掉都走这里：与“心跳还在跳”一起看就能区分挂起还是断网。
             HBTel(@"poll_fail", @"warn", @{@"costMs": @((NSInteger)hbCostMs),
                                            @"timeout": @([err code] == NSURLErrorTimedOut ? 1 : 0),
-                                           @"code": @([err code]),
+                                           @"errcode": @([err code]),
                                            @"since": @((NSInteger)self2.lastId)});
             [self2 fail:[@"拉取失败：" stringByAppendingString:err.localizedDescription]]; return;
         }
         NSInteger code = [(NSHTTPURLResponse *)resp statusCode];
         if (code == 401) {
-            HBTel(@"poll_fail", @"warn", @{@"costMs": @((NSInteger)hbCostMs), @"http": @401});
+            HBTel(@"poll_fail", @"warn", @{@"costMs": @((NSInteger)hbCostMs), @"httpcode": @401});
             [self2 fail:@"拉取 HTTP 401，令牌已失效，正在自动换新"];
             [self2 recoverTokenIfPossible];
             return;
         }
         if (code != 200) {
-            HBTel(@"poll_fail", @"warn", @{@"costMs": @((NSInteger)hbCostMs), @"http": @(code)});
+            HBTel(@"poll_fail", @"warn", @{@"costMs": @((NSInteger)hbCostMs), @"httpcode": @(code)});
             [self2 fail:[NSString stringWithFormat:@"拉取 HTTP %ld", (long)code]]; return;
         }
         NSError *jsonErr = nil;
