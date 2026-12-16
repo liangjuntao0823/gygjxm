@@ -44,9 +44,13 @@ enum MediaTrace {
     @MainActor
     static func lifecycle(_ phase: String) {
         guard hasActiveMediaActivity else { return }
+        #if APP_EXTENSION
+        event("App生命周期", detail: "\(phase)，分享扩展不读取 UIApplication 后台时间")
+        #else
         let remaining = UIApplication.shared.backgroundTimeRemaining
         let remainingText = remaining.isFinite ? String(format: "%.0f秒", remaining) : "无限/未知"
         event("App生命周期", detail: "\(phase)，后台剩余时间=\(remainingText)")
+        #endif
     }
 
     @MainActor
@@ -72,18 +76,21 @@ enum MediaTrace {
 
 @MainActor
 final class MediaBackgroundTask {
+    #if !APP_EXTENSION
     private let lock = NSLock()
     private var identifier: UIBackgroundTaskIdentifier = .invalid
-    private let name: String
+    #endif
 
     init(name: String) {
-        self.name = name
+        #if !APP_EXTENSION
         identifier = UIApplication.shared.beginBackgroundTask(withName: name) { [weak self] in
             self?.finish(reason: "系统分配的后台时间到期")
         }
+        #endif
     }
 
     func finish(reason: String = "任务结束") {
+        #if !APP_EXTENSION
         lock.lock()
         let current = identifier
         identifier = .invalid
@@ -92,6 +99,7 @@ final class MediaBackgroundTask {
         let remaining = UIApplication.shared.backgroundTimeRemaining
         MediaTrace.event("短时后台任务结束", detail: "\(reason)，剩余\(remaining.isFinite ? String(format: "%.0f秒", remaining) : "未知")")
         UIApplication.shared.endBackgroundTask(current)
+        #endif
     }
 }
 
