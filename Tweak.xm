@@ -907,7 +907,7 @@ static BOOL HBWaitMessageAccepted(id wrap, NSString *toUsr, NSTimeInterval timeo
     return NO;
 }
 
-static BOOL HBSendText(NSString *toUsr, NSString *text) {
+static BOOL HBSendTextWithAt(NSString *toUsr, NSString *text, NSString *atWxid) {
     if (toUsr.length == 0 || text.length == 0) return NO;
     // 群聊 @chatroom 走群发；普通 wxid 走好友私聊（绑定通知/个人数据推送）。
     if (!([toUsr hasSuffix:@"@chatroom"] || [toUsr hasPrefix:@"wxid_"] ||
@@ -924,6 +924,10 @@ static BOOL HBSendText(NSString *toUsr, NSString *text) {
     HBSet(wrap, @"m_uiCreateTime", @((unsigned int)[[NSDate date] timeIntervalSince1970]));
     NSString *me = HBSelfUsr();
     if (me.length) HBSet(wrap, @"m_nsFromUsr", me);
+    if (atWxid.length && [toUsr hasSuffix:@"@chatroom"]) {
+        // 正文里的 @昵称 负责显示，at 列表尽量让微信生成真正的群成员提醒。
+        HBSet(wrap, @"m_nsAtUserList", @[atWxid]);
+    }
 
     id mgr = HBMessageMgr();
     if (!mgr) { HBLog(@"拿不到 CMessageMgr"); return NO; }
@@ -950,11 +954,15 @@ static BOOL HBSendText(NSString *toUsr, NSString *text) {
     return NO;
 }
 
+static BOOL HBSendText(NSString *toUsr, NSString *text) {
+    return HBSendTextWithAt(toUsr, text, nil);
+}
+
 // 微信单条文本太长会在客户端截断；按行切成多条发完，保证最后一段不丢。
-static BOOL HBSendLongText(NSString *toUsr, NSString *text) {
+static BOOL HBSendLongTextWithAt(NSString *toUsr, NSString *text, NSString *atWxid) {
     if (!toUsr.length || !text.length) return NO;
     const NSUInteger maxLen = 900;
-    if (text.length <= maxLen) return HBSendText(toUsr, text);
+    if (text.length <= maxLen) return HBSendTextWithAt(toUsr, text, atWxid);
     NSUInteger pos = 0, total = text.length;
     while (pos < total) {
         NSUInteger remain = total - pos;
@@ -969,11 +977,18 @@ static BOOL HBSendLongText(NSString *toUsr, NSString *text) {
         }
         if (len == 0) break;
         NSString *chunk = [text substringWithRange:NSMakeRange(pos, len)];
-        if (!HBSendText(toUsr, chunk)) return NO;
+        BOOL ok = (pos == 0 && atWxid.length)
+            ? HBSendTextWithAt(toUsr, chunk, atWxid)
+            : HBSendText(toUsr, chunk);
+        if (!ok) return NO;
         pos += len;
         if (pos < total) usleep(700 * 1000);
     }
     return YES;
+}
+
+static BOOL HBSendLongText(NSString *toUsr, NSString *text) {
+    return HBSendLongTextWithAt(toUsr, text, nil);
 }
 
 #pragma mark - 后台保活（静音音频 + background task 续期）
@@ -3263,10 +3278,64 @@ static BOOL HBAtListHas(id atList, NSString *needle) {
     return NO;
 }
 
+static NSString *HBFirstLine(NSString *text) {
+    if (![text isKindOfClass:[NSString class]] || !text.length) return @"";
+    NSRange nl = [text rangeOfString:@"\n"];
+    NSString *line = nl.location == NSNotFound ? text : [text substringToIndex:nl.location];
+    return [line stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+}
+
+// 群消息发送者优先取消息对象字段；旧版微信没有公开字段时，再解析 “wxid:\n正文” 前缀。
+static NSString *HBGroupSenderWxid(NSString *group, NSString *content, id wrap) {
+    if (wrap) {
+        for (NSString *key in @[@"m_nsFromChatroomUsr", @"m_nsChatroomUsr",
+                                @"m_nsRealChatUsr", @"m_nsSenderUsr"]) {
+            @try {
+                id v = [wrap valueForKey:key];
+                if ([v isKindOfClass:[NSString class]] && [(NSString *)v length] &&
+                    ![(NSString *)v isEqualToString:group] &&
+                    ![(NSString *)v hasSuffix:@"@chatroom"]) {
+                    return [(NSString *)v stringByTrimmingCharactersInSet:
+                            [NSCharacterSet whitespaceAndNewlineCharacterSet]];
+                }
+            } @catch (__unused NSException *e) { }
+        }
+    }
+    NSString *first = HBFirstLine(content);
+    NSRange colon = [first rangeOfString:@":"];
+    if (colon.location == NSNotFound) colon = [first rangeOfString:@"："];
+    if (colon.location >= 3 && colon.location <= 64) {
+        NSString *sid = [first substringToIndex:colon.location];
+        NSCharacterSet *allowed = [NSCharacterSet characterSetWithCharactersInString:
+                                   @"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-"];
+        if (sid.length && ![sid isEqualToString:group] &&
+            [[sid stringByTrimmingCharactersInSet:allowed] length] == 0) {
+            return sid;
+        }
+    }
+    return nil;
+}
+
+static NSString *HBGroupSenderName(NSString *senderWxid, id wrap) {
+    (void)wrap;
+    NSString *contact = HBContactName(senderWxid);
+    if (!contact.length) return nil;
+    // HBContactName 可能返回“备注(昵称)”；群里 @ 文案只放一个展示名。
+    for (NSString *open in @[@"(", @"（"]) {
+        NSRange p = [contact rangeOfString:open];
+        if (p.location > 0) {
+            return HBFirstLine([contact substringToIndex:p.location]);
+        }
+    }
+    return HBFirstLine(contact);
+}
+
 static BOOL HBGroupQuery(NSString *group, NSString *content, id wrap) {
     if (![group isKindOfClass:[NSString class]] || ![group hasSuffix:@"@chatroom"]) return NO;
     if (![content isKindOfClass:[NSString class]] || !content.length || content.length > 160) return NO;
 
+    NSString *senderWxid = HBGroupSenderWxid(group, content, wrap) ?: @"";
+    NSString *senderName = HBGroupSenderName(senderWxid, wrap) ?: @"";
     id atList = nil;
     @try { atList = [wrap valueForKey:@"m_nsAtUserList"]; } @catch (__unused NSException *e) { }
     NSArray<NSString *> *names = HBSelfNames();
@@ -3290,21 +3359,30 @@ static BOOL HBGroupQuery(NSString *group, NSString *content, id wrap) {
     static NSMutableDictionary *lastAt = nil;
     static dispatch_once_t onceToken;
     dispatch_once(&onceToken, ^{ lastAt = [NSMutableDictionary dictionary]; });
-    NSString *key = [NSString stringWithFormat:@"%@|%@", group, content];
+    NSString *key = [NSString stringWithFormat:@"%@|%@|%@", group, senderWxid, content];
     NSDate *prev = lastAt[key];
     if (prev && [[NSDate date] timeIntervalSinceDate:prev] < 3.0) return YES;
     if (lastAt.count > 80) [lastAt removeAllObjects];
     lastAt[key] = [NSDate date];
 
-    HBBindHTTP(@"POST", @"/api/robot/mahjong/query",
-               @{@"groupId": group, @"text": content},
+    NSMutableDictionary *queryBody = [@{@"groupId": group, @"text": content} mutableCopy];
+    if (senderWxid.length) queryBody[@"senderWxid"] = senderWxid;
+    if (senderName.length) queryBody[@"senderName"] = senderName;
+    HBBindHTTP(@"POST", @"/api/robot/mahjong/query", queryBody,
                ^(NSDictionary *obj, NSString *error) {
         if (error) {
             HBLog(@"麻将群查询失败：%@", error);
             return;
         }
         NSString *reply = obj[@"reply"];
-        if ([reply isKindOfClass:[NSString class]] && reply.length) HBSendLongText(group, reply);
+        if (![reply isKindOfClass:[NSString class]] || !reply.length) return;
+        NSString *atWxid = obj[@"mentionWxid"];
+        if (![atWxid isKindOfClass:[NSString class]] || !atWxid.length) atWxid = senderWxid;
+        if (atWxid.length && [reply hasPrefix:@"@"]) {
+            HBSendLongTextWithAt(group, reply, atWxid);
+        } else {
+            HBSendLongText(group, reply);
+        }
     });
     return YES;
 }
