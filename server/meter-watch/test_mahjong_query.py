@@ -10,6 +10,7 @@ import unittest
 from pathlib import Path
 
 import mahjong_query as mq
+import mahjong_fortunes as mf
 from robot_commands import RobotCommandStore
 from test_mahjong_watch import match_record
 
@@ -117,6 +118,47 @@ class MahjongQueryTests(unittest.TestCase):
             self.assertIn("今日麻将", q.answer("今日统计")["reply"])
             self.assertIn("查房 819036", q.answer("看房 819036")["reply"])
             self.assertTrue(q.answer("今日汇总")["ignored"])
+    def test_fortune_library_has_60_unique_positive_signs(self):
+        self.assertGreaterEqual(len(mf.FORTUNES), 60)
+        titles = [item[0] for item in mf.FORTUNES]
+        poems = [item[1] for item in mf.FORTUNES]
+        meanings = [item[2] for item in mf.FORTUNES]
+        self.assertEqual(len(titles), len(set(titles)))
+        self.assertEqual(len(poems), len(set(poems)))
+        self.assertEqual(len(meanings), len(set(meanings)))
+        forbidden = ("输钱", "亏钱", "破财", "必输", "大败", "点炮", "放炮")
+        for title, poem, meaning in mf.FORTUNES:
+            text = f"{title}{poem}{meaning}"
+            for word in forbidden:
+                self.assertNotIn(word, text)
+
+    def test_draw_fortune_command(self):
+        for text in ("抽签", "求签", "抽个签", "@机器人 抽签", "@机器人：抽签"):
+            d = self.q.answer(text)
+            self.assertEqual(d.get("command"), "group.fortune", text)
+            self.assertTrue(d.get("ok"))
+            reply = d.get("reply") or ""
+            self.assertIn("麻将发财签", reply)
+            self.assertIn("签文：", reply)
+            self.assertIn("解签：", reply)
+            self.assertGreaterEqual(d.get("fortuneIndex"), 1)
+            self.assertLessEqual(d.get("fortuneIndex"), len(mf.FORTUNES))
+
+    def test_fortune_only_responds_in_configured_mahjong_group(self):
+        self.q.watcher = type("FakeMahjong", (), {"config": {"groupId": "mj@chatroom"}})()
+        self.assertTrue(self.q.answer("抽签", group_id="other@chatroom")["ignored"])
+        d = self.q.answer("抽签", group_id="mj@chatroom")
+        self.assertEqual(d.get("command"), "group.fortune")
+        self.assertIn("麻将发财签", d.get("reply") or "")
+
+    def test_fortune_alias_can_be_disabled(self):
+        with tempfile.TemporaryDirectory() as home:
+            RobotCommandStore(home).save({"commands": {
+                "group.fortune": {"enabled": False},
+            }})
+            q = mq.MahjongQuery(Path(self.tmp.name), command_home=home)
+            self.assertTrue(q.answer("抽签")["ignored"])
+
     def test_ignores_unrelated(self):
         self.assertTrue(self.q.answer("今天吃什么")["ignored"])
 

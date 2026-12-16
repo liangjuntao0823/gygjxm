@@ -1172,7 +1172,7 @@ def route_request(handler: Any, method: str, path: str, queue: RobotQueue) -> bo
         if not group.endswith("@chatroom") or not text:
             return send(400, {"ok": False, "error": "bad_query"})
         try:
-            res = query_handler(text)
+            res = query_handler(text, group_id=group)
         except Exception as exc:
             log.exception("麻将群查询失败 text=%r", text[:40])
             return send(500, {"ok": False, "error": "query_failed",

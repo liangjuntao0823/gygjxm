@@ -154,6 +154,8 @@ DEFAULT_COMMANDS: list[dict[str, Any]] = [
           ["查房"], mode="regex_prefix", args_hint="查房 819036", order=7),
     _item("group.latest", "group", "战绩", "看最近一场战绩",
           ["战绩"], mode="contains", order=8),
+    _item("group.fortune", "group", "抽签", "随机抽一张麻将发财签并查看解签",
+          ["抽签", "求签", "抽个签", "发财签"], order=9),
 
     # 插件固定（只展示，不可改）
     _item("plugin.bind", "plugin", "绑定", "插件收到「绑定」后回复绑定链接，用户在链接里填管理员提供的 8 位机器人绑定码",

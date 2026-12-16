@@ -21,6 +21,15 @@ except ImportError:  # 本地按 meter-watch 目录跑测试时，从仓库 serv
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
     from robot_commands import RobotCommandBook
 
+_CURRENT_DIR = Path(__file__).resolve().parent
+if str(_CURRENT_DIR) not in sys.path:
+    sys.path.insert(0, str(_CURRENT_DIR))
+
+try:
+    from mahjong_fortunes import draw_fortune
+except ImportError:  # 兼容从 server/ 根目录按包路径启动
+    from meter_watch.mahjong_fortunes import draw_fortune
+
 
 def _num(value: Any, default: int = 0) -> int:
     try:
@@ -481,7 +490,7 @@ class MahjongQuery:
             lines.append(f"【观察器】{'开启' if getattr(self.watcher, 'config', {}).get('enabled') else '关闭'}")
         return "\n".join(lines)
 
-    def answer(self, text: str, admin: bool = False) -> dict[str, Any]:
+    def answer(self, text: str, admin: bool = False, group_id: str = "") -> dict[str, Any]:
         # 微信 @ 文本可能带零宽字符或没有分隔空格，不能整段吞掉后面的指令。
         raw = str(text or "").replace("\u200b", "").replace("\u2005", " ")
         raw = re.sub(r"@(?:微信推送机器人|公寓管家|机器人)", " ", raw)
@@ -504,6 +513,19 @@ class MahjongQuery:
             return {"ok": True, "reply": "", "ignored": True}
         cid, arg = hit
 
+        if cid == "group.fortune":
+            configured_group = ""
+            if self.watcher is not None:
+                config = getattr(self.watcher, "config", None)
+                if isinstance(config, dict):
+                    configured_group = str(config.get("groupId") or "").strip()
+            current_group = str(group_id or "").strip()
+            # 已配置麻将群时，抽签只在该群响应；未配置时保留可测试性。
+            if configured_group and current_group and current_group != configured_group:
+                return {"ok": True, "reply": "", "ignored": True}
+            fortune = draw_fortune()
+            return {"ok": True, "reply": fortune["reply"],
+                    "command": cid, "fortuneIndex": fortune["index"]}
         if cid == "group.today_overview":
             return {"ok": True, "reply": self._admin_overview(include_watcher=False),
                     "command": cid}
