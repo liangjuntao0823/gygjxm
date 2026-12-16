@@ -59,6 +59,71 @@ def _atomic_write(path: Path, obj: Any) -> None:
     os.replace(tmp, path)
 
 
+class PullDiary:
+    """插件 pull 握手流水，按天 jsonl 落盘、保留 7 天。
+
+    用来区分“锁屏后进程被系统挂起”和“只是网络断开”：
+    - 间隔稳定 ≈ pollIntervalSec：链路正常；
+    - 出现分钟级空洞：插件没来握手，是挂起或断网；
+    - 空洞里插件日志有“拉取失败/超时”：网络问题；
+    - 空洞里插件一条日志都没有：定时器整段停了，属挂起/被杀。
+    """
+
+    def __init__(self, root: str | Path, retain_days: int = 7):
+        self.root = Path(root)
+        self.root.mkdir(parents=True, exist_ok=True)
+        try:
+            self.root.chmod(0o700)
+        except Exception:
+            pass
+        self.retain_days = max(1, int(retain_days))
+        self._lock = threading.Lock()
+        self._day = ""
+        self._fh = None
+        self._last_cleanup = 0.0
+
+    def _open(self, day: str):
+        if self._fh is not None and self._day == day:
+            return
+        try:
+            if self._fh is not None:
+                self._fh.close()
+        except Exception:
+            pass
+        path = self.root / f"pull-{day}.jsonl"
+        self._fh = path.open("a", encoding="utf-8")
+        try:
+            os.chmod(path, 0o600)
+        except Exception:
+            pass
+        self._day = day
+
+    def _cleanup(self, now: float) -> None:
+        if now - self._last_cleanup < 3600:
+            return
+        self._last_cleanup = now
+        cutoff = now - self.retain_days * 86400
+        for p in self.root.glob("pull-*.jsonl"):
+            try:
+                if p.stat().st_mtime < cutoff:
+                    p.unlink()
+            except Exception:
+                pass
+
+    def append(self, entry: dict[str, Any]) -> None:
+        now = time.time()
+        day = time.strftime("%Y-%m-%d", time.localtime(now))
+        with self._lock:
+            try:
+                self._open(day)
+                self._fh.write(json.dumps(entry, ensure_ascii=False) + "\n")
+                self._fh.flush()
+            except Exception:
+                log.exception("握手流水写入失败")
+                return
+            self._cleanup(now)
+
+
 class RobotQueue:
     """线程安全的 JSON 队列；只保留最近 MAX_ITEMS 条。"""
 
@@ -99,6 +164,8 @@ class RobotQueue:
         # 房源播报群解析器：下发测试消息时用服务端配置的房源群补上明确目标，
         # 避免“空目标群”消息在插件端把整轮队列堵死。
         self.group_provider: Any = None
+        # 握手流水：每次插件拉队列追加一行，用于锁屏挂起/断网取证。
+        self.pull_diary: PullDiary | None = None
         self.doc = self._load()
 
     def default_group(self) -> str:
@@ -336,8 +403,10 @@ class RobotQueue:
 
     def pull(self, since: int = 0, limit: int = 20, client_ip: str = "") -> list[dict[str, Any]]:
         limit = max(0, min(int(limit or 20), 50))
+        started = time.time()
         with self.lock:
             now = time.time()
+            prev_ts = float(self.doc.get("lastPullTs") or 0)
             self.doc["lastPullAt"] = _iso(now)
             self.doc["lastPullTs"] = now
             self.doc["lastPullIp"] = str(client_ip or "")
@@ -346,6 +415,7 @@ class RobotQueue:
                 self._save()
                 self._last_pull_persist = now
             out = []
+            backlog = 0
             for it in self.doc["items"]:
                 if int(it.get("id") or 0) <= int(since or 0):
                     continue
@@ -376,8 +446,31 @@ class RobotQueue:
                 out.append(dict(it))
                 if len(out) >= limit:
                     break
+            # 队列剩余在途条数（pending/claimed），配合握手指纹判断是否积压。
+            for it in self.doc["items"]:
+                if it.get("status") in ("pending", "claimed"):
+                    backlog += 1
             if out:
                 self._save()
+            # 握手流水：每次 pull 一行。gapSec 是本次距上次握手的间隔，
+            # 锁屏后出现百秒级 gap 即可定位为插件没来拉（挂起或断网）。
+            try:
+                if self.pull_diary is None:
+                    self.pull_diary = PullDiary(Path(self.path).parent / "robot_pull_logs")
+                self.pull_diary.append({
+                    "ts": _iso(now),
+                    "ip": str(client_ip or ""),
+                    "gapSec": round(now - prev_ts, 1) if prev_ts else -1,
+                    "since": int(since or 0),
+                    "returned": len(out),
+                    "claimed": sum(1 for it in out if it.get("status") == "claimed"),
+                    "backlog": backlog,
+                    "selfUsr": str(self.doc.get("lastSelfUsr") or "")[:40],
+                    "wxName": str(self.doc.get("lastWxName") or "")[:60],
+                    "costMs": int((time.time() - started) * 1000),
+                })
+            except Exception:
+                log.exception("握手流水记录失败")
             return out
 
     def item(self, item_id: int) -> dict[str, Any] | None:
