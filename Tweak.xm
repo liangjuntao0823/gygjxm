@@ -42,7 +42,7 @@ static NSString *const kRechargePending = @"rechargePending";
 static NSString *const kLastRecharge = @"lastRecharge";
 // 已发送成功但 ack 上报失败的消息 id，落盘后下次联网补报，避免服务端误判未送达。
 static NSString *const kPendingAcks = @"pendingAcks";
-static NSString *const kVersion    = @"0.5.15";
+static NSString *const kVersion    = @"0.5.16";
 // 0.5.14：功能开关（云端 features.*）读取；未下发时一律按开启，保证旧后台行为不变。
 static BOOL HBFeatureOn(NSString *name);
 // 同一条消息连续发送失败多少次后，本地游标先跳过，避免永久堵住后面的消息；
@@ -1124,6 +1124,8 @@ static NSDictionary *HBTelCtx(void) {
     } @catch (__unused NSException *e) {}
     @try { d[@"kaPlaying"] = @([HBKeepAlive shared].player.isPlaying ? 1 : 0); }
     @catch (__unused NSException *e) {}
+    @try { d[@"protected"] = @([[UIApplication sharedApplication] isProtectedDataAvailable] ? 1 : 0); }
+    @catch (__unused NSException *e) {}
     return d;
 }
 
@@ -1145,6 +1147,60 @@ static void HBTelForce(NSString *event, NSDictionary *ctx) {
         if ([ctx isKindOfClass:[NSDictionary class]]) [d addEntriesFromDictionary:ctx];
         [[HBCloud shared] logTelemetry:event ctx:d level:@"info"];
     } @catch (__unused NSException *e) {}
+}
+
+#pragma mark - 系统级锁屏探针（0.5.16）
+
+// 越狱/音频保活场景下，App 可能不进后台，UIApplication 状态无法代表锁屏。
+// 这里直接听 SpringBoard 的 Darwin 锁屏广播 + 失去焦点 + 数据保护不可用，
+// 三类信号互相印证；全部只上报事件，不做任何拉起/杀进程动作。
+static void HBDarwinLockCallback(CFNotificationCenterRef center, void *observer,
+                                 CFNotificationName name, const void *object,
+                                 CFDictionaryRef userInfo) {
+    @autoreleasepool {
+        @try {
+            NSString *n = (__bridge NSString *)name;
+            HBTelForce(@"sys_lock", @{@"darwin": n.length ? n : @"unknown"});
+        } @catch (__unused NSException *e) {}
+    }
+}
+
+static void HBLockMonitorStart(void) {
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        @try {
+            NSNotificationCenter *nc = [NSNotificationCenter defaultCenter];
+            [nc addObserverForName:UIApplicationWillResignActiveNotification object:nil
+                             queue:[NSOperationQueue mainQueue]
+                        usingBlock:^(__unused NSNotification *n) {
+                HBTelForce(@"app_resign", nil);
+            }];
+            [nc addObserverForName:UIApplicationProtectedDataWillBecomeUnavailable
+                            object:nil queue:[NSOperationQueue mainQueue]
+                        usingBlock:^(__unused NSNotification *n) {
+                HBTelForce(@"protected_lock", nil);
+            }];
+            [nc addObserverForName:UIApplicationProtectedDataDidBecomeAvailable
+                            object:nil queue:[NSOperationQueue mainQueue]
+                        usingBlock:^(__unused NSNotification *n) {
+                HBTelForce(@"protected_unlock", nil);
+            }];
+
+            CFNotificationCenterRef dc = CFNotificationCenterGetDarwinNotifyCenter();
+            if (dc) {
+                CFNotificationCenterAddObserver(dc, NULL, HBDarwinLockCallback,
+                    CFSTR("com.apple.springboard.lockstate"), NULL,
+                    CFNotificationSuspensionBehaviorDeliverImmediately);
+                CFNotificationCenterAddObserver(dc, NULL, HBDarwinLockCallback,
+                    CFSTR("com.apple.springboard.lockcomplete"), NULL,
+                    CFNotificationSuspensionBehaviorDeliverImmediately);
+                CFNotificationCenterAddObserver(dc, NULL, HBDarwinLockCallback,
+                    CFSTR("com.apple.springboard.unlock"), NULL,
+                    CFNotificationSuspensionBehaviorDeliverImmediately);
+            }
+            HBTelForce(@"lock_monitor_on", nil);
+        } @catch (__unused NSException *e) {}
+    });
 }
 
 #pragma mark - 轮询核心
@@ -1235,6 +1291,7 @@ static void HBBindHTTP(NSString *method, NSString *path, NSDictionary *body,
         (void)HBSelfUsrCached();
         // 云端配置/日志上报在微信启动完成后才起（主线程 NSTimer），加载期不跑。
         [[HBCloud shared] start];
+        HBLockMonitorStart();
         [self refreshRuntime];
         HBLog(@"机器人核心启动，enabled=%d lastId=%ld", (int)[self enabled], (long)self.lastId);
     });
