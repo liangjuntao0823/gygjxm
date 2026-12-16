@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import json
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -55,6 +56,32 @@ class MahjongQueryTests(unittest.TestCase):
         d = self.q.answer("今日排行榜")
         self.assertIn("最高分", d["reply"])
         self.assertIn("最高番", d["reply"])
+
+    def test_yesterday_summary_uses_only_yesterday_records(self):
+        d = self.q.answer("昨日战绩")
+        self.assertEqual(d.get("command"), "group.yesterday_summary")
+        self.assertIn("【昨日战绩", d.get("reply") or "")
+        self.assertIn("昨天还没有对局记录", d.get("reply") or "")
+
+        old = json.loads(self.path.read_text(encoding="utf-8").splitlines()[0])
+        yesterday = int(time.time() - 86400)
+        old["data"]["startedAt"] = yesterday
+        old["data"]["endedAt"] = yesterday + 1800
+        old["data"]["names"] = ["昨一", "昨二", "昨三", "昨四"]
+        if old["data"].get("history"):
+            old["data"]["history"][-1]["scores"] = [10, -2, -3, -5]
+        with self.path.open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps(old, ensure_ascii=False) + "\n")
+
+        q = mq.MahjongQuery(Path(self.tmp.name))
+        d = q.answer("@机器人 昨日战绩")
+        reply = d.get("reply") or ""
+        self.assertEqual(d.get("command"), "group.yesterday_summary")
+        self.assertIn(time.strftime("%m-%d", time.localtime(yesterday)), reply)
+        self.assertIn("场次 1 场", reply)
+        self.assertIn("昨一 +10", reply)
+        self.assertNotIn("阿强", reply)
+        self.assertIn("玩家收支汇总", reply)
 
     def test_rounds_by_room_and_single_round(self):
         d = self.q.answer("查局 819036")

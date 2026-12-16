@@ -312,12 +312,13 @@ class MahjongQuery:
             lines.append(f"共 {round_no} 局已记录")
         return "\n".join(lines)
 
-    def _today_records(self) -> list[dict[str, Any]]:
-        """今日场次；同一场在账本里会多次追加快照，按房号+开局时间只留最新一份。"""
-        today = time.strftime("%Y-%m-%d")
+    def _day_records(self, day_offset: int = 0) -> list[dict[str, Any]]:
+        """指定自然日场次；同一场多次追加快照时，按房号+开局时间只留最新一份。"""
+        target_ts = time.time() - max(0, int(day_offset)) * 86400
+        target_day = time.strftime("%Y-%m-%d", time.localtime(target_ts))
         latest: dict[tuple[str, int], tuple[int, dict[str, Any]]] = {}
         for rec in self._records():
-            if _day(_match_time(rec)) != today:
+            if _day(_match_time(rec)) != target_day:
                 continue
             data = rec.get("data") if isinstance(rec.get("data"), dict) else rec
             start = _to_sec(data.get("startedAt") or rec.get("t0") or 0)
@@ -327,6 +328,9 @@ class MahjongQuery:
             if prev is None or updated >= prev[0]:
                 latest[key] = (updated, rec)
         return sorted((v[1] for v in latest.values()), key=_match_time)
+
+    def _today_records(self) -> list[dict[str, Any]]:
+        return self._day_records(0)
 
     def _today_summary(self) -> str:
         records = self._today_records()
@@ -454,19 +458,24 @@ class MahjongQuery:
         return self._summary(rec, f"查房 {code}")
 
     def _admin_overview(self, include_watcher: bool = True,
-                        ranking_only: bool = False) -> str:
+                        ranking_only: bool = False, day_offset: int = 0) -> str:
+        day_offset = max(0, int(day_offset))
         records = self._records()
-        if not records:
+        if day_offset == 0 and not records:
             return "【麻将助手】\n还没有战绩记录。"
-        today = self._today_records()
-        label = time.strftime("%m-%d")
-        if not today:
-            return f"【今日麻将 · {label}】\n今天还没有对局记录。"
+        day_records = self._day_records(day_offset)
+        label_ts = time.time() - day_offset * 86400
+        label = time.strftime("%m-%d", time.localtime(label_ts))
+        day_word = "昨日" if day_offset == 1 else "今日"
+        time_word = "昨天" if day_offset == 1 else "今天"
+        if not day_records:
+            title = f"【{day_word}战绩 · {label}】" if ranking_only else f"【{day_word}麻将 · {label}】"
+            return f"{title}\n{time_word}还没有对局记录。"
 
         players: dict[str, dict[str, Any]] = {}
         blocks: list[str] = []
         rounds = 0
-        for idx, rec in enumerate(today, 1):
+        for idx, rec in enumerate(day_records, 1):
             data = rec.get("data") if isinstance(rec.get("data"), dict) else rec
             hist = data.get("history") if isinstance(data.get("history"), list) else []
             rounds += len(hist)
@@ -486,10 +495,10 @@ class MahjongQuery:
                 p["games"] += 1
                 p["fan"] += float(fans[i] or 0)
 
-        title = f"【今日战绩 · {label}】" if ranking_only else f"【今日麻将 · {label}】"
+        title = f"【{day_word}战绩 · {label}】" if ranking_only else f"【{day_word}麻将 · {label}】"
         lines = [
             title,
-            f"场次 {len(today)} 场，共 {rounds} 小局，参与玩家 {len(players)} 人",
+            f"场次 {len(day_records)} 场，共 {rounds} 小局，参与玩家 {len(players)} 人",
             "",
         ]
         if not ranking_only:
@@ -570,6 +579,11 @@ class MahjongQuery:
         if cid == "group.today_summary":
             return {"ok": True,
                     "reply": self._admin_overview(include_watcher=False, ranking_only=True),
+                    "command": cid}
+        if cid == "group.yesterday_summary":
+            return {"ok": True,
+                    "reply": self._admin_overview(include_watcher=False,
+                                                   ranking_only=True, day_offset=1),
                     "command": cid}
         if cid == "group.today":
             return {"ok": True, "reply": self._today_summary(), "command": cid}
