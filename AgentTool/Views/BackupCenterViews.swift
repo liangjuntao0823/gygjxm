@@ -1124,7 +1124,7 @@ private struct LogDisplayItem: Identifiable {
         return f.string(from: date)
     }
 
-    private static func parseCloudDate(_ t: String) -> Date {
+    fileprivate static func parseCloudDate(_ t: String) -> Date {
         let f = DateFormatter()
         f.dateFormat = "yyyy-MM-dd HH:mm"
         f.locale = Locale(identifier: "en_US_POSIX")
@@ -1294,7 +1294,7 @@ enum MediaLogGrouper {
         let parents = logs.enumerated().filter { $0.element.category != "媒体诊断" }
         for (diagIndex, diag) in logs.enumerated() where diag.category == "媒体诊断" {
             guard let parentIndex = bestParent(forDate: diag.date,
-                                              room: room(of: diag),
+                                              room: roomKey(of: diag),
                                               parents: parents) else { continue }
             grouped[parentIndex, default: []].append(legacyLine(from: diag))
             assignedLegacyIndices.insert(diagIndex)
@@ -1319,7 +1319,7 @@ enum MediaLogGrouper {
         let start = date.addingTimeInterval(-lateBeforeWindow)
         let end = date.addingTimeInterval(afterWindow)
         let legacy = logs
-            .filter { $0.category == "媒体诊断" && $0.date >= start && $0.date <= end && roomCompatible(diagnosticRoom: room(of: $0), parentRoom: room) }
+            .filter { $0.category == "媒体诊断" && $0.date >= start && $0.date <= end && roomCompatible(diagnosticRoom: roomKey(of: $0), parentRoom: room) }
             .map { legacyLine(from: $0) }
         let new = events
             .filter { $0.date >= start && $0.date <= end && roomCompatible(diagnosticRoom: $0.room, parentRoom: room) }
