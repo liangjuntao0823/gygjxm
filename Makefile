@@ -8,7 +8,7 @@ include $(THEOS)/makefiles/common.mk
 
 TWEAK_NAME = HBWxRobot
 HBWxRobot_FILES = Tweak.xm
-HBWxRobot_FRAMEWORKS = Foundation UIKit AVFoundation
+HBWxRobot_FRAMEWORKS = Foundation UIKit AVFoundation Network
 HBWxRobot_CFLAGS = -fobjc-arc
 
 include $(THEOS_MAKE_PATH)/tweak.mk
