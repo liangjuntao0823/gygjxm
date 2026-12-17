@@ -12,6 +12,7 @@ struct BackupLogEntry: Codable, Hashable {
     var checksum: String     // sha1（zip 或 JSON 数据），失败时为空
     var username: String?    // v1.19：操作者用户名（云端/多用户操作显示是谁）
     var room: String?        // v2.47：房号（本机日志卡片与云端一致展示房号行）
+    var diagnosticGroup: String? // v2.0：归属于这条业务日志的媒体诊断会话 ID
 }
 
 enum BackupLogStore {
@@ -26,9 +27,10 @@ enum BackupLogStore {
         return list.sorted { $0.date > $1.date }
     }
 
-    static func log(category: String, action: String, result: String, detail: String = "", checksum: String = "", username: String? = nil, room: String = "", cloud: Bool = false) {
+    static func log(category: String, action: String, result: String, detail: String = "", checksum: String = "", username: String? = nil, room: String = "", diagnosticGroup: String? = nil, cloud: Bool = false) {
         writeLocal(makeEntry(category: category, action: action, result: result, detail: detail,
-                             checksum: checksum, username: username, room: room))
+                             checksum: checksum, username: username, room: room,
+                             diagnosticGroup: diagnosticGroup))
         // 云端区：服务器权威操作日志。
         if cloud {
             CloudOps.log(category: category, action: action, result: result,
@@ -37,9 +39,10 @@ enum BackupLogStore {
     }
 
     /// 分享扩展可靠版：本地留痕同 log()；云端日志走服务器公共日志队列。
-    static func logAwait(category: String, action: String, result: String, detail: String = "", checksum: String = "", username: String? = nil, room: String = "", cloud: Bool = false) async {
+    static func logAwait(category: String, action: String, result: String, detail: String = "", checksum: String = "", username: String? = nil, room: String = "", diagnosticGroup: String? = nil, cloud: Bool = false) async {
         writeLocal(makeEntry(category: category, action: action, result: result, detail: detail,
-                             checksum: checksum, username: username, room: room))
+                             checksum: checksum, username: username, room: room,
+                             diagnosticGroup: diagnosticGroup))
         if cloud {
             await CloudOps.logAwait(category: category, action: action, result: result,
                                    detail: detail, room: room)
@@ -69,10 +72,11 @@ enum BackupLogStore {
             room: room, cloud: cloud)
     }
 
-    private static func makeEntry(category: String, action: String, result: String, detail: String, checksum: String, username: String?, room: String) -> BackupLogEntry {
+    private static func makeEntry(category: String, action: String, result: String, detail: String, checksum: String, username: String?, room: String, diagnosticGroup: String? = nil) -> BackupLogEntry {
         let name = username ?? CloudUser.username
         return BackupLogEntry(date: Date(), category: category, action: action, result: result, detail: detail, checksum: checksum,
-                              username: name.isEmpty ? nil : name, room: room.isEmpty ? nil : room)
+                              username: name.isEmpty ? nil : name, room: room.isEmpty ? nil : room,
+                              diagnosticGroup: diagnosticGroup)
     }
 
     private static func writeLocal(_ entry: BackupLogEntry) {

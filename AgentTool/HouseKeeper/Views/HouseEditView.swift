@@ -1174,6 +1174,7 @@ struct HouseEditView: View {
                                   deferredAddedLedgerID: String? = nil) {
         let taskID = UUID()
         let logRoomKey = target.mediaRoomKey
+        let diagnosticGroupID = MediaDiagnosticBook.beginSession(room: logRoomKey)
         let taskSubject = "\(target.layout) · \(target.price)元 · \(target.landlord)"
         let taskDetail = {
             if let explicitTaskDetail, !explicitTaskDetail.isEmpty { return explicitTaskDetail }
@@ -1196,6 +1197,7 @@ struct HouseEditView: View {
             subject: taskSubject, detail: taskDetail,
             source: mediaSnapshots.isEmpty ? "本机房源编辑" : "本机房源编辑 · 媒体")
         let work = Task {
+            defer { MediaDiagnosticBook.endSession(diagnosticGroupID) }
             // 媒体实体落服务器磁盘：服务器模式下直传服务器 HTTP；
             // 媒体失败不阻塞文本权威同步，未传成功的文件由媒体补传队列后续重试。
             var uploadResult: (success: Int, failed: Int, failedFiles: [String],
@@ -1323,12 +1325,14 @@ struct HouseEditView: View {
                         ? opDetail + "；\(mediaFailed) 个媒体待补传（已挂同步任务中心）"
                         : opDetail
                     BackupLogStore.log(category: "房源", action: opAction, result: result,
-                                       detail: detail, room: remote.roomKey, cloud: true)
+                                       detail: detail, room: remote.roomKey,
+                                       diagnosticGroup: diagnosticGroupID, cloud: true)
                 }
                 if kind == .rename && !oldRoomKey.isEmpty && oldRoomKey != remote.roomKey {
                     BackupLogStore.log(category: "房源", action: "房号迁移", result: "成功",
                                        detail: "房号迁移（\(oldRoomKey) → \(remote.roomKey)）：服务器同一房源行已改号，历史/媒体已迁移",
-                                       room: remote.roomKey, cloud: true)
+                                       room: remote.roomKey, diagnosticGroup: diagnosticGroupID,
+                                       cloud: true)
                 }
                 if let stashID = rollback?.stashID { MediaStore.clearRollbackStash(stashID) }
                 await MainActor.run {
@@ -1370,7 +1374,8 @@ struct HouseEditView: View {
                     }
                     BackupLogStore.log(category: "房源", action: opAction.isEmpty ? "房源同步" : opAction,
                                        result: "冲突", detail: failureDetail,
-                                       room: logRoomKey, cloud: false)
+                                       room: logRoomKey, diagnosticGroup: diagnosticGroupID,
+                                       cloud: false)
                     await MainActor.run {
                         SyncTaskCenter.shared.finish(
                             id: taskID, success: false, failure: failureDetail,
@@ -1386,7 +1391,8 @@ struct HouseEditView: View {
                                    action: opAction.isEmpty ? "房源同步" : opAction,
                                    result: isFieldConflict ? "冲突" : "待同步",
                                    detail: failureDetail,
-                                   room: logRoomKey, cloud: false)
+                                   room: logRoomKey, diagnosticGroup: diagnosticGroupID,
+                                   cloud: false)
                 await MainActor.run {
                     // 失败一律进「待处理」：有 rollback 的可「撤回本次改动」，
                     // 没有 rollback 的也能手动重试；不再静默卡在进行中。

@@ -23,8 +23,90 @@ final class CancellationFlag: @unchecked Sendable {
     }
 }
 
+/// 媒体诊断明细独立存储：不再把每个转码/上传步骤平铺进主操作日志。
+/// 业务日志通过 diagnosticGroup 关联一次保存或重试，点开后再查看这些细节。
+struct MediaDiagnosticEvent: Codable, Identifiable, Hashable {
+    var id: UUID
+    var date: Date
+    var groupID: String
+    var room: String
+    var stage: String
+    var result: String
+    var detail: String
+}
+
+enum MediaDiagnosticBook {
+    private static let key = "mediaDiagnosticEvents.v1"
+    private static let maxEvents = 1200
+    private static let lock = NSLock()
+    private static var activeGroupID: String?
+    private static var activeRoom = ""
+
+    static func beginSession(room: String) -> String {
+        let id = UUID().uuidString
+        lock.lock()
+        activeGroupID = id
+        activeRoom = room
+        lock.unlock()
+        return id
+    }
+
+    static func endSession(_ groupID: String?) {
+        guard let groupID else { return }
+        lock.lock()
+        if activeGroupID == groupID {
+            activeGroupID = nil
+            activeRoom = ""
+        }
+        lock.unlock()
+    }
+
+    static func append(stage: String, result: String, detail: String) {
+        let context = currentContext()
+        let event = MediaDiagnosticEvent(
+            id: UUID(), date: Date(), groupID: context.groupID, room: context.room,
+            stage: stage, result: result, detail: detail)
+        lock.lock()
+        var events = loadLocked()
+        events.insert(event, at: 0)
+        if events.count > maxEvents { events = Array(events.prefix(maxEvents)) }
+        saveLocked(events)
+        lock.unlock()
+    }
+
+    static func all() -> [MediaDiagnosticEvent] {
+        lock.lock()
+        defer { lock.unlock() }
+        return loadLocked()
+    }
+
+    static func events(groupID: String) -> [MediaDiagnosticEvent] {
+        guard !groupID.isEmpty else { return [] }
+        return all().filter { $0.groupID == groupID }
+    }
+
+    private static func currentContext() -> (groupID: String, room: String) {
+        lock.lock()
+        defer { lock.unlock() }
+        return (activeGroupID ?? "", activeRoom)
+    }
+
+    private static func loadLocked() -> [MediaDiagnosticEvent] {
+        guard let data = SharedBridge.defaults.data(forKey: key),
+              let events = try? JSONDecoder().decode([MediaDiagnosticEvent].self, from: data) else {
+            return []
+        }
+        return events
+    }
+
+    private static func saveLocked(_ events: [MediaDiagnosticEvent]) {
+        guard let data = try? JSONEncoder().encode(events) else { return }
+        SharedBridge.defaults.set(data, forKey: key)
+    }
+}
+
 /// 房源媒体诊断日志：只记录本机处理阶段、耗时和错误码，不记录 Token/密码。
-/// 同时写入 App 原有「设置 → 操作日志」，测试时可直接按“媒体诊断”筛选。
+/// 明细进入独立诊断簿，由对应房源操作日志点击展开。
 enum MediaTrace {
     private static let lock = NSLock()
     private static var activeMediaCount = 0
@@ -74,10 +156,9 @@ enum MediaTrace {
     static func event(_ stage: String, result: String = "进行中", detail: String = "") {
         let message = detail.isEmpty ? stage : "\(stage)｜\(detail)"
         print("[MediaTrace] \(result) \(message)")
-        BackupLogStore.log(category: "媒体诊断",
-                           action: stage,
-                           result: result,
-                           detail: String(message.prefix(500)))
+        MediaDiagnosticBook.append(stage: stage,
+                                   result: result,
+                                   detail: String(message.prefix(500)))
     }
 
     static func duration(_ start: Date) -> String {

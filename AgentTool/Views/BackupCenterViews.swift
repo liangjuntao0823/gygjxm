@@ -788,6 +788,7 @@ struct BackupLogsView: View {
     @State private var selectedLocal: Set<Int> = []
     @State private var selectedCloud: Set<Int> = []
     @State private var showClearConfirm = false
+    @State private var selectedDiagnostic: LogDisplayItem?
 
     var body: some View {
         NavigationStack {
@@ -840,6 +841,9 @@ struct BackupLogsView: View {
                 Button("清空", role: .destructive) { performClear() }
                 Button("取消", role: .cancel) {}
             }
+            .sheet(item: $selectedDiagnostic) { item in
+                LogDiagnosticDetailSheet(item: item)
+            }
             .onAppear {
                 Task {
                     await CloudOps.flushPending()
@@ -857,13 +861,20 @@ struct BackupLogsView: View {
             if displayLocal.isEmpty {
                 Text(logs.isEmpty ? "暂无本机操作日志" : "没有匹配的日志").foregroundColor(.secondary)
             } else {
-                ForEach(Array(displayLocal.enumerated()), id: \.offset) { idx, item in
-                    LogDisplayRow(item: item)
-                        .swipeActions(edge: .trailing) {
-                            Button("删除", role: .destructive) {
-                                BackupLogStore.remove(filteredLocal[idx]); reloadLocal()
+                ForEach(displayLocal) { item in
+                    LogDisplayRow(item: item, isEditing: isEditing) {
+                        selectedDiagnostic = item
+                    }
+                    .tag(item.localIndex ?? -1)
+                    .swipeActions(edge: .trailing) {
+                        Button("删除", role: .destructive) {
+                            if let sourceIndex = item.localIndex,
+                               logs.indices.contains(sourceIndex) {
+                                BackupLogStore.remove(logs[sourceIndex])
+                                reloadLocal()
                             }
                         }
+                    }
                 }
             }
         }
@@ -878,13 +889,19 @@ struct BackupLogsView: View {
                 Text(cloudLogs.isEmpty ? (CloudOps.isConfigured ? "暂无云端操作记录" : "未连接到服务器，无法读取云端操作") : "没有匹配的记录")
                     .foregroundColor(.secondary)
             } else {
-                ForEach(Array(displayCloud.enumerated()), id: \.offset) { idx, item in
-                    LogDisplayRow(item: item)
-                        .swipeActions(edge: .trailing) {
-                            Button("删除", role: .destructive) {
-                                CloudOps.delete(filteredCloud[idx]) { loadCloud() }
+                ForEach(displayCloud) { item in
+                    LogDisplayRow(item: item, isEditing: isEditing) {
+                        selectedDiagnostic = item
+                    }
+                    .tag(item.cloudIndex ?? -1)
+                    .swipeActions(edge: .trailing) {
+                        Button("删除", role: .destructive) {
+                            if let cloudIndex = item.cloudIndex,
+                               filteredCloud.indices.contains(cloudIndex) {
+                                CloudOps.delete(filteredCloud[cloudIndex]) { loadCloud() }
                             }
                         }
+                    }
                 }
             }
         }
@@ -899,22 +916,52 @@ struct BackupLogsView: View {
             if filteredMerged.isEmpty {
                 Text("暂无操作记录").foregroundColor(.secondary)
             } else {
-                ForEach(Array(filteredMerged.enumerated()), id: \.offset) { _, item in
-                    LogDisplayRow(item: item)
+                ForEach(filteredMerged) { item in
+                    LogDisplayRow(item: item, isEditing: false) {
+                        selectedDiagnostic = item
+                    }
                 }
             }
         }
         .searchable(text: $searchText, placement: .navigationBarDrawer(displayMode: .always), prompt: "搜索全部日志（动作/详情/操作者/房号）")
     }
 
+    /// 本机诊断明细按原始日志下标归组；主列表不再平铺“媒体诊断”。
+    private var localDiagnosticGroups: [Int: [LogDiagnosticLine]] {
+        MediaLogGrouper.localGroups(logs: logs, events: MediaDiagnosticBook.all())
+    }
+
+    private var visibleLocalIndices: [Int] {
+        let q = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+        return logs.indices.filter { idx in
+            let entry = logs[idx]
+            guard entry.category != "媒体诊断" else { return false }
+            guard !q.isEmpty else { return true }
+            if Self.localEntryMatches(entry, query: q) { return true }
+            return localDiagnosticGroups[idx]?.contains { $0.matches(query: q) } ?? false
+        }
+    }
+
     /// 本机条目转统一卡片模型
     private var displayLocal: [LogDisplayItem] {
-        filteredLocal.enumerated().map { idx, e in LogDisplayItem(local: e, index: idx) }
+        visibleLocalIndices.map { idx in
+            LogDisplayItem(local: logs[idx], index: idx,
+                           diagnosticLines: localDiagnosticGroups[idx] ?? [])
+        }
+    }
+
+    private func cloudDiagnosticLines(room: String, date: Date) -> [LogDiagnosticLine] {
+        MediaLogGrouper.lines(room: room, around: date, logs: logs,
+                              events: MediaDiagnosticBook.all())
     }
 
     /// 云端条目转统一卡片模型
     private var displayCloud: [LogDisplayItem] {
-        filteredCloud.enumerated().map { idx, c in LogDisplayItem(cloud: c, index: idx) }
+        filteredCloud.enumerated().map { idx, c in
+            let date = LogDisplayItem.parseCloudDate(c.t)
+            return LogDisplayItem(cloud: c, index: idx,
+                                  diagnosticLines: cloudDiagnosticLines(room: c.room, date: date))
+        }
     }
 
     /// 全部：本机 + 云端同模型合并，同分钟/同动作/同操作者跨来源去重，按时间倒序
@@ -936,29 +983,33 @@ struct BackupLogsView: View {
             $0.title.localizedCaseInsensitiveContains(q) ||
             $0.detail.localizedCaseInsensitiveContains(q) ||
             $0.user.localizedCaseInsensitiveContains(q) ||
-            $0.room.localizedCaseInsensitiveContains(q)
+            $0.room.localizedCaseInsensitiveContains(q) ||
+            $0.diagnosticLines.contains { $0.matches(query: q) }
         }
     }
 
-    private var filteredLocal: [BackupLogEntry] {
-        let q = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !q.isEmpty else { return logs }
-        return logs.filter { e in
-            e.category.localizedCaseInsensitiveContains(q) ||
-            e.action.localizedCaseInsensitiveContains(q) ||
-            e.detail.localizedCaseInsensitiveContains(q) ||
-            e.result.localizedCaseInsensitiveContains(q) ||
-            (e.username ?? "").localizedCaseInsensitiveContains(q)
-        }
+    private static func localEntryMatches(_ entry: BackupLogEntry, query q: String) -> Bool {
+        entry.category.localizedCaseInsensitiveContains(q) ||
+        entry.action.localizedCaseInsensitiveContains(q) ||
+        entry.detail.localizedCaseInsensitiveContains(q) ||
+        entry.result.localizedCaseInsensitiveContains(q) ||
+        (entry.username ?? "").localizedCaseInsensitiveContains(q) ||
+        (entry.room ?? "").localizedCaseInsensitiveContains(q)
     }
+
     private var filteredCloud: [CloudOpEntry] {
         let q = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !q.isEmpty else { return cloudLogs }
         return cloudLogs.filter { e in
-            e.op.localizedCaseInsensitiveContains(q) ||
-            e.detail.localizedCaseInsensitiveContains(q) ||
-            e.user.localizedCaseInsensitiveContains(q) ||
-            e.room.localizedCaseInsensitiveContains(q)
+            if e.op.localizedCaseInsensitiveContains(q) ||
+                e.detail.localizedCaseInsensitiveContains(q) ||
+                e.user.localizedCaseInsensitiveContains(q) ||
+                e.room.localizedCaseInsensitiveContains(q) {
+                return true
+            }
+            let date = LogDisplayItem.parseCloudDate(e.t)
+            return cloudDiagnosticLines(room: e.room, date: date)
+                .contains { $0.matches(query: q) }
         }
     }
 
@@ -979,7 +1030,7 @@ struct BackupLogsView: View {
     }
     private func deleteSelected() {
         if section == 0 {
-            let entries = selectedLocal.compactMap { i in i < filteredLocal.count ? filteredLocal[i] : nil }
+            let entries = selectedLocal.compactMap { i in logs.indices.contains(i) ? logs[i] : nil }
             for e in entries { BackupLogStore.remove(e) }
             reloadLocal()
         } else {
@@ -995,16 +1046,29 @@ struct BackupLogsView: View {
         if section == 0 { exportLocalLogs() } else { exportCloudLogs() }
     }
     private func exportLocalLogs() {
-        guard !logs.isEmpty else { exportTip = "暂无本机操作日志可导出"; return }
+        let groups = localDiagnosticGroups
+        let parentIndices = logs.indices.filter { logs[$0].category != "媒体诊断" }
+        guard !parentIndices.isEmpty else { exportTip = "暂无本机操作日志可导出"; return }
         let df = DateFormatter(); df.dateFormat = "yyyyMMdd_HHmmss"; df.locale = Locale(identifier: "en_US_POSIX")
+        let timeDF = DateFormatter(); timeDF.dateFormat = "HH:mm:ss"; timeDF.locale = Locale(identifier: "en_US_POSIX")
         let fileName = "操作日志_\(df.string(from: Date())).txt"
-        var lines = ["公寓管家 · 操作日志（本机）", "导出时间：\(Date())", "共 \(logs.count) 条", "------------------"]
-        for entry in logs {
+        var lines = ["公寓管家 · 操作日志（本机）", "导出时间：\(Date())", "共 \(parentIndices.count) 条主日志", "------------------"]
+        for index in parentIndices {
+            let entry = logs[index]
             var line = "[\(entry.date.formatted(date: .numeric, time: .standard))] \(entry.category) / \(entry.action) / \(entry.result)"
             if let name = entry.username, !name.isEmpty { line += " / 操作者：\(name)" }
+            if let room = entry.room, !room.isEmpty { line += " / 房号：\(room)" }
             lines.append(line)
             if !entry.detail.isEmpty { lines.append("   详情：\(entry.detail)") }
             if !entry.checksum.isEmpty { lines.append("   校验和：\(entry.checksum)") }
+            let diagnostics = groups[index] ?? []
+            if !diagnostics.isEmpty {
+                lines.append("   媒体诊断（\(diagnostics.count) 条，按时间正序）：")
+                for diag in diagnostics {
+                    let detail = diag.detail.isEmpty ? "" : "｜\(diag.detail)"
+                    lines.append("      \(timeDF.string(from: diag.date)) [\(diag.result)] \(diag.title)\(detail)")
+                }
+            }
             lines.append("")
         }
         writeExport(fileName: fileName, lines: lines)
@@ -1046,6 +1110,10 @@ private struct LogDisplayItem: Identifiable {
     let date: Date
     let resultBadge: String  // 非成功时标题旁的结果
     let tint: Color
+    let localIndex: Int?
+    let cloudIndex: Int?
+    let diagnosticLines: [LogDiagnosticLine]
+    var diagnosticCount: Int { diagnosticLines.count }
 
     private static let failWords = ["失败", "错误", "异常", "报错", "超时", "中断", "拒绝"]
 
@@ -1072,7 +1140,7 @@ private struct LogDisplayItem: Identifiable {
         return .green
     }
 
-    init(local e: BackupLogEntry, index: Int) {
+    init(local e: BackupLogEntry, index: Int, diagnosticLines: [LogDiagnosticLine] = []) {
         let isFail = Self.failWords.contains { e.result.contains($0) }
         self.id = "local-\(e.date.timeIntervalSince1970)-\(e.action)-\(index)"
         self.title = e.action
@@ -1083,9 +1151,12 @@ private struct LogDisplayItem: Identifiable {
         self.date = e.date
         self.resultBadge = (e.result.isEmpty || e.result == "成功") ? "" : e.result
         self.tint = Self.tintFor(title: e.action, isFail: isFail)
+        self.localIndex = index
+        self.cloudIndex = nil
+        self.diagnosticLines = diagnosticLines
     }
 
-    init(cloud c: CloudOpEntry, index: Int) {
+    init(cloud c: CloudOpEntry, index: Int, diagnosticLines: [LogDiagnosticLine] = []) {
         let p = c.op.components(separatedBy: "·")
         let cat = p.first ?? c.op
         let act = p.count > 1 ? p[1] : cat
@@ -1100,6 +1171,9 @@ private struct LogDisplayItem: Identifiable {
         self.date = Self.parseCloudDate(c.t)
         self.resultBadge = (res.isEmpty || res == "成功") ? "" : res
         self.tint = Self.tintFor(title: act, isFail: isFail)
+        self.localIndex = nil
+        self.cloudIndex = index
+        self.diagnosticLines = diagnosticLines
     }
 }
 
@@ -1107,6 +1181,8 @@ private struct LogDisplayItem: Identifiable {
 
 private struct LogDisplayRow: View {
     let item: LogDisplayItem
+    var isEditing: Bool = false
+    var onOpenDiagnostics: (() -> Void)?
 
     var body: some View {
         HStack(alignment: .top, spacing: 8) {
@@ -1114,7 +1190,6 @@ private struct LogDisplayRow: View {
                 .fill(item.tint)
                 .frame(width: 3)
             VStack(alignment: .leading, spacing: 4) {
-                // 第一行：动作
                 HStack(spacing: 8) {
                     Text(item.title)
                         .font(.subheadline.weight(.semibold))
@@ -1125,25 +1200,246 @@ private struct LogDisplayRow: View {
                     Spacer()
                     Text(item.timeText).font(.caption).foregroundColor(.secondary)
                 }
-                // 第二行：房号
                 if !item.room.isEmpty {
                     Text("房号：\(item.room)")
                         .font(.footnote.weight(.medium))
                         .foregroundColor(.primary)
                 }
-                // 第三行：具体变化
                 if !item.detail.isEmpty {
                     Text(item.detail)
                         .font(.footnote)
                         .foregroundColor(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
-                HStack {
+                HStack(spacing: 8) {
+                    if item.diagnosticCount > 0 {
+                        Button {
+                            onOpenDiagnostics?()
+                        } label: {
+                            HStack(spacing: 3) {
+                                Text("诊断详情 \(item.diagnosticCount) 条")
+                                    .font(.caption2.weight(.medium))
+                                Image(systemName: "chevron.right")
+                                    .font(.system(size: 8, weight: .semibold))
+                            }
+                            .foregroundColor(.blue)
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 3)
+                            .background(Color.blue.opacity(0.08))
+                            .clipShape(Capsule())
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(isEditing)
+                    }
                     Spacer()
                     if !item.user.isEmpty {
                         Text("操作者：\(item.user)").font(.caption2).foregroundColor(.secondary)
                     }
                 }
+            }
+        }
+        .contentShape(Rectangle())
+        .onTapGesture {
+            guard !isEditing, item.diagnosticCount > 0 else { return }
+            onOpenDiagnostics?()
+        }
+    }
+}
+
+// MARK: - 媒体诊断明细归组
+
+struct LogDiagnosticLine: Identifiable, Hashable {
+    let id: String
+    let date: Date
+    let title: String
+    let result: String
+    let detail: String
+
+    var timeText: String {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.dateFormat = "HH:mm:ss"
+        return f.string(from: date)
+    }
+
+    func matches(query q: String) -> Bool {
+        title.localizedCaseInsensitiveContains(q) ||
+        result.localizedCaseInsensitiveContains(q) ||
+        detail.localizedCaseInsensitiveContains(q)
+    }
+}
+
+enum MediaLogGrouper {
+    private static let afterWindow: TimeInterval = 1800
+    private static let lateBeforeWindow: TimeInterval = 1200
+
+    static func localGroups(logs: [BackupLogEntry],
+                           events: [MediaDiagnosticEvent]) -> [Int: [LogDiagnosticLine]] {
+        var grouped: [Int: [LogDiagnosticLine]] = [:]
+        var assignedEventIDs = Set<UUID>()
+        var assignedLegacyIndices = Set<Int>()
+
+        for (index, parent) in logs.enumerated() where parent.category != "媒体诊断" {
+            guard let groupID = parent.diagnosticGroup, !groupID.isEmpty else { continue }
+            let lines = events
+                .filter { $0.groupID == groupID }
+                .sorted { $0.date < $1.date }
+                .map(line(from:))
+            if !lines.isEmpty {
+                grouped[index] = lines
+                events.filter { $0.groupID == groupID }.forEach { assignedEventIDs.insert($0.id) }
+            }
+        }
+
+        let parents = logs.enumerated().filter { $0.element.category != "媒体诊断" }
+        for (diagIndex, diag) in logs.enumerated() where diag.category == "媒体诊断" {
+            guard let parentIndex = bestParent(forDate: diag.date,
+                                              room: room(of: diag),
+                                              parents: parents) else { continue }
+            grouped[parentIndex, default: []].append(legacyLine(from: diag))
+            assignedLegacyIndices.insert(diagIndex)
+        }
+
+        for event in events where !assignedEventIDs.contains(event.id) {
+            guard let parentIndex = bestParent(forDate: event.date,
+                                               room: event.room,
+                                               parents: parents) else { continue }
+            grouped[parentIndex, default: []].append(line(from: event))
+        }
+
+        for key in grouped.keys {
+            grouped[key]?.sort { $0.date < $1.date }
+        }
+        return grouped
+    }
+
+    static func lines(room: String, around date: Date,
+                      logs: [BackupLogEntry],
+                      events: [MediaDiagnosticEvent]) -> [LogDiagnosticLine] {
+        let start = date.addingTimeInterval(-lateBeforeWindow)
+        let end = date.addingTimeInterval(afterWindow)
+        let legacy = logs
+            .filter { $0.category == "媒体诊断" && $0.date >= start && $0.date <= end && roomCompatible(diagnosticRoom: room(of: $0), parentRoom: room) }
+            .map { legacyLine(from: $0) }
+        let new = events
+            .filter { $0.date >= start && $0.date <= end && roomCompatible(diagnosticRoom: $0.room, parentRoom: room) }
+            .map { line(from: $0) }
+        return (legacy + new).sorted { $0.date < $1.date }
+    }
+
+    private static func bestParent(forDate date: Date, room diagnosticRoom: String?,
+                                   parents: [(offset: Int, element: BackupLogEntry)]) -> Int? {
+        var best: (index: Int, score: TimeInterval)?
+        for (index, parent) in parents {
+            if !roomCompatible(diagnosticRoom: diagnosticRoom, parentRoom: parent.room ?? "") { continue }
+            let delta = parent.date.timeIntervalSince(date)
+            guard delta >= -lateBeforeWindow, delta <= afterWindow else { continue }
+            // 同一段重试里，优先选择诊断之后写出的最终成功/失败日志；
+            // 只有迟到的看门狗事件才回挂到前面的父日志。
+            let score = delta >= -2 ? abs(delta) : abs(delta) + 600
+            if best == nil || score < best!.score {
+                best = (index, score)
+            }
+        }
+        return best?.index
+    }
+
+    private static func room(of entry: BackupLogEntry) -> String? {
+        if let room = entry.room, !room.isEmpty { return room }
+        return HouseLedgerMigrator.parseRoomKey(in: entry.detail)
+    }
+
+    private static func roomCompatible(diagnosticRoom: String?, parentRoom: String) -> Bool {
+        let d = diagnosticRoom?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let p = parentRoom.trimmingCharacters(in: .whitespacesAndNewlines)
+        if d.isEmpty || p.isEmpty { return true }
+        return d == p || d.hasPrefix(p) || p.hasPrefix(d)
+    }
+
+    private static func displayDetail(stage: String, detail: String) -> String {
+        let prefix = "\(stage)｜"
+        if detail.hasPrefix(prefix) {
+            return String(detail.dropFirst(prefix.count))
+        }
+        return detail
+    }
+
+    private static func line(from event: MediaDiagnosticEvent) -> LogDiagnosticLine {
+        LogDiagnosticLine(
+            id: "new-\(event.id.uuidString)", date: event.date, title: event.stage,
+            result: event.result,
+            detail: displayDetail(stage: event.stage, detail: event.detail))
+    }
+
+    private static func legacyLine(from entry: BackupLogEntry) -> LogDiagnosticLine {
+        LogDiagnosticLine(
+            id: "legacy-\(entry.date.timeIntervalSince1970)-\(entry.action)-\(entry.detail.hashValue)",
+            date: entry.date, title: entry.action, result: entry.result,
+            detail: displayDetail(stage: entry.action, detail: entry.detail))
+    }
+}
+
+private struct LogDiagnosticDetailSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    let item: LogDisplayItem
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section("业务日志") {
+                    VStack(alignment: .leading, spacing: 5) {
+                        HStack {
+                            Text(item.title).font(.subheadline.weight(.semibold))
+                            if !item.resultBadge.isEmpty {
+                                Text(item.resultBadge).font(.caption2).foregroundColor(.secondary)
+                            }
+                            Spacer()
+                            Text(item.timeText).font(.caption).foregroundColor(.secondary)
+                        }
+                        if !item.room.isEmpty { Text("房号：\(item.room)").font(.footnote) }
+                        if !item.detail.isEmpty {
+                            Text(item.detail).font(.footnote).foregroundColor(.secondary)
+                        }
+                        if !item.user.isEmpty {
+                            Text("操作者：\(item.user)").font(.caption2).foregroundColor(.secondary)
+                        }
+                    }
+                    .padding(.vertical, 2)
+                }
+                Section("媒体处理明细（\(item.diagnosticCount)）") {
+                    if item.diagnosticLines.isEmpty {
+                        Text("暂无详细诊断").foregroundColor(.secondary)
+                    } else {
+                        ForEach(item.diagnosticLines) { line in
+                            VStack(alignment: .leading, spacing: 3) {
+                                HStack(spacing: 7) {
+                                    Text(line.timeText)
+                                        .font(.caption2.monospacedDigit())
+                                        .foregroundColor(.secondary)
+                                    Text(line.title)
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundColor(line.result.contains("失败") || line.result.contains("取消") || line.result.contains("超时") ? .red : .primary)
+                                    Spacer()
+                                    if !line.result.isEmpty, line.result != "进行中" {
+                                        Text(line.result).font(.caption2).foregroundColor(.secondary)
+                                    }
+                                }
+                                if !line.detail.isEmpty {
+                                    Text(line.detail)
+                                        .font(.caption2)
+                                        .foregroundColor(.secondary)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                }
+                            }
+                            .padding(.vertical, 2)
+                        }
+                    }
+                }
+            }
+            .navigationTitle("日志详情")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) { Button("完成") { dismiss() } }
             }
         }
     }

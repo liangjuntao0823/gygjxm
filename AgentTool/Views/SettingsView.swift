@@ -1260,6 +1260,12 @@ struct VersionHistoryView: View {
     @State private var cloudFailed = false
     @State private var didLoadCloud = false
     let versions: [(version: String, date: String, changes: [String])] = [
+        ("v2.0", "2026-12-17", [
+            "正式版 2.0：房源视频上传状态收口，拆分转码、封装、上传、服务器确认、房源与账本写入进度，避免长期停在笼统的 98%。",
+            "新增压缩产物缓存、文件级断点记录、重试前与服务器对账；已上传文件自动跳过，减少整批重传和重复视频。",
+            "操作日志恢复简洁：媒体转码和上传细节默认折叠在对应房源日志的“诊断详情”中，点击后再展开。",
+            "增强前后台、后台剩余时间、转码帧心跳和超时竞争日志，后续如遇异常可直接导出完整时间线定位。",
+        ]),
         ("v1.2-b81", "2026-12-04", [
             "优化：【自动同步进度】自动同步期间黄色横幅改为“正在自动同步 房号 百分比%”，按套逐条显示房号与进度；成功后只保留绿色“已自动同步”横幅；只有自动同步失败或暂停时才保留黄色横幅让用户手动处理",
             "修复：【单房账本重复】状态切换不再由手机预写一条“切换状态”再由服务器写一条“编辑保存”；服务器对只改状态的保存统一记为“切换状态”，单房与批量已租都只留一条记录",
@@ -1811,12 +1817,24 @@ struct VersionHistoryView: View {
             return lhs.version > rhs.version
         }
     }
-    /// 1.1 起：v1.x 正常展开，v2.72 及更早统一折叠到“旧版本更新历史”，设置页不再一屏几十条旧记录。
+    /// 新架构 v1.x 与 2026-12 后的 2.0 正式线正常展开；旧生产版 v2.72 及更早继续折叠。
     var currentVersions: [(version: String, date: String, changes: [String])] {
-        displayVersions.filter { $0.version.hasPrefix("v1.") }
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "yyyy-MM-dd"
+        let newLineCutoff = formatter.date(from: "2026-12-01") ?? .distantPast
+        return displayVersions.filter { item in
+            if item.version.hasPrefix("v1.") { return true }
+            if item.version.hasPrefix("v2."),
+               let date = formatter.date(from: item.date), date >= newLineCutoff {
+                return true
+            }
+            return false
+        }
     }
     var legacyVersions: [(version: String, date: String, changes: [String])] {
-        displayVersions.filter { !$0.version.hasPrefix("v1.") }
+        let currentIDs = Set(currentVersions.map { $0.version })
+        return displayVersions.filter { !currentIDs.contains($0.version) }
     }
     /// v2.31：拉云端更新记录——成功写进页面状态；失败给一行可点的重试提示，不再永远卡在「正在同步」
     private func loadCloud(force: Bool = false) async {

@@ -1128,6 +1128,8 @@ final class TaskRetryPerformer {
         guard let roomKey = item.roomKeys.first else {
             completion(.failure(message: "缺少房号信息，请到这套房编辑页重新操作")); return
         }
+        let diagnosticGroupID = MediaDiagnosticBook.beginSession(room: roomKey)
+        defer { MediaDiagnosticBook.endSession(diagnosticGroupID) }
         let files = item.files ?? []
         let removedRefs = item.rollback?.removed ?? []
         let totalFiles = max(1, files.count + removedRefs.count)
@@ -1315,7 +1317,8 @@ final class TaskRetryPerformer {
                 : HouseMediaLogFormat.retryDetail(fileCount: files.count, ledgerWritten: ledgerWritten)
             BackupLogStore.log(category: "房源", action: action, result: "成功",
                               detail: logDetail,
-                              room: roomKey, cloud: true)
+                              room: roomKey, diagnosticGroup: diagnosticGroupID,
+                              cloud: true)
             completion(.success(note: note))
         } else {
             completion(.failure(message: "还有 \(failures.count) 个媒体没传上，可再点重试"))
