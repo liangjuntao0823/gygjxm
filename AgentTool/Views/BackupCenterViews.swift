@@ -1344,7 +1344,7 @@ enum MediaLogGrouper {
         return best?.index
     }
 
-    private static func room(of entry: BackupLogEntry) -> String? {
+    private static func roomKey(of entry: BackupLogEntry) -> String? {
         if let room = entry.room, !room.isEmpty { return room }
         return HouseLedgerMigrator.parseRoomKey(in: entry.detail)
     }
