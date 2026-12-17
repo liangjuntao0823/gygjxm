@@ -813,7 +813,7 @@ def _robot_backlog_lines(q: dict) -> list[str]:
     return lines
 
 
-def _robot_offline_watch(hub: Any, robot: Any, interval: int = 20,
+def _robot_offline_watch(hub: Any, robot: Any, interval: int = 10,
                          max_cycles: int = 0) -> None:
     """机器人掉线看门狗：走系统通知订阅主/备，不再依赖旧 alertTouser 开关。
 
@@ -846,15 +846,25 @@ def _robot_offline_watch(hub: Any, robot: Any, interval: int = 20,
             except Exception:
                 cfg = {}
             try:
-                ttl = int(cfg.get("unclaimedFallbackSec") or 600)
+                ttl = int(cfg.get("unclaimedFallbackSec") or 20)
             except Exception:
-                ttl = 600
-            ttl = max(60, min(ttl, 3600))
+                ttl = 20
+            ttl = max(20, min(ttl, 3600))
             try:
                 offline_sec = int(cfg.get("offlineAfterSec") or 900)
             except Exception:
                 offline_sec = 900
             offline_sec = max(120, min(offline_sec, 3600))
+            # 阈值启动或被后台修改后在日志留一条实际生效值，避免再出现
+            # “通知文案写 3 分钟、判定却按 15 分钟”的双口径问题。
+            if state.get("logged_threshold") != offline_sec:
+                log.warning("机器人掉线判定阈值已生效：%s 秒（云端 offlineAfterSec）",
+                            offline_sec)
+                state["logged_threshold"] = offline_sec
+            if state.get("logged_ttl") != ttl:
+                log.warning("机器人消息转备选时限已生效：%s 秒（云端 unclaimedFallbackSec）",
+                            ttl)
+                state["logged_ttl"] = ttl
             try:
                 hub.fallback_unclaimed_robot_events(ttl=ttl)
             except Exception:
@@ -1120,6 +1130,12 @@ def serve(store: mw.Store, engine: mw.Engine) -> int:
             import robot_telemetry as rtel
             robot.config_store = rtel.RobotConfigStore(
                 store.home / "robot_cloud_config.json")
+            # config_store 在 serve 前半段才创建，需回填给 hub 的启动期快照，
+            # 否则 hub.robot_cloud_cfg 会一直停留在 None（阈值只能走兜底）。
+            try:
+                hub.robot_cloud_cfg = robot.config_store
+            except Exception:
+                pass
             try:
                 _retain_days = int(
                     robot.config_store.data().get("log", {}).get("retainDays") or 14)

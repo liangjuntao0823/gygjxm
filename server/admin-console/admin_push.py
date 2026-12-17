@@ -1012,6 +1012,9 @@ class PushConsole:
                 if status in ("user_disabled", "not_in_recipients", "module_subscription_disabled",
                               "event_subscription_disabled", "channel_disabled"):
                     result = "skipped"
+                elif robot_final == "delivered" and status in ("", "pending", "claimed", "queued"):
+                    # 兜底：插件已回执但事件还停在排队态的历史记录，按已送达展示。
+                    result = "sent"
                 elif robot_final == "undelivered" or status in ("failed",) and sent == 0:
                     result = "failed"
                 elif status in ("pending", "claimed", "queued"):

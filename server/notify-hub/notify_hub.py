@@ -663,7 +663,8 @@ class HubRuntime:
             ready_for_backup = False
             if st == "pending":
                 age = now - float(item.get("ts") or 0)
-                if age <= max(30, int(ttl)):
+                # 超过 ttl（现网 20 秒）仍没被插件领取：直接取消并转备选。
+                if age <= max(5, int(ttl)):
                     continue
                 # CAS 取消：若消息刚好被插件拉成 claimed，cancel 返回 False，
                 # 本轮绝不补发，避免微信、企微双发。
@@ -679,10 +680,12 @@ class HubRuntime:
                     continue
             elif st == "claimed":
                 exhausted = False
+                # 领取后 ttl 秒内仍未 ack（锁屏挂起、发送失败、ack 丢失）就算耗尽。
                 try:
-                    exhausted = bool(q.claim_exhausted(item, now=now))
+                    exhausted = bool(q.claim_exhausted(item, now=now,
+                                                       deadline_sec=max(20, int(ttl))))
                 except TypeError:
-                    exhausted = bool(q.claim_exhausted(item))
+                    exhausted = bool(q.claim_exhausted(item, now=now))
                 if not exhausted:
                     stats["claimed"] += 1
                     continue
@@ -767,20 +770,34 @@ class HubRuntime:
                     ev["status"] = "fallback"
                 elif state == "undelivered":
                     ev["status"] = "failed"
+                elif state == "delivered":
+                    # 插件已回执：机器人通道就是送达，别让事件停在 queued 被当成“待领取”。
+                    ev["status"] = "sent"
+                    ev["sent"] = max(1, int(ev.get("sent") or 0))
+                    ev["total"] = max(1, int(ev.get("total") or 0))
                 break
             self.store.save(doc)
 
     def _robot_offline_threshold(self, cfg: dict[str, Any] | None = None) -> int:
-        """掉线阈值：优先读后台云端配置，其次推送中心旧配置，最后 900 秒。
+        """掉线阈值（秒），后台可改，安全夹取 120–3600。
 
-        后台可改 2–60 分钟；这里只做 120–3600 秒的安全夹取。
+        取值顺序（每轮动态读，避免拿到启动期的空快照）：
+        1. robot_queue.config_store（机器人云端配置中心，与掉线看门狗同源）；
+        2. 启动期挂载的 robot_cloud_cfg（兼容旧挂载路径）；
+        3. 推送中心 adminPush.robot.offlineAfterSec（旧配置）；
+        4. 全部缺失时兜底 180 秒，与当前后台口径一致。
         """
-        try:
-            if not isinstance(cfg, dict):
-                cfg = (self._admin_push().get("robot") or {})
-        except Exception:
-            cfg = {}
         cands = []
+        # 关键：不能只信 self.robot_cloud_cfg —— 它可能在 config_store 创建之前
+        # 就被一次性挂载成 None（meter_api.serve 的启动顺序），之后不再刷新。
+        # robot_queue 是同一个长生命周期对象，从它身上动态取永远是最新的。
+        try:
+            queue = getattr(self, "robot_queue", None)
+            qstore = getattr(queue, "config_store", None) if queue is not None else None
+            if qstore is not None:
+                cands.append(qstore.data().get("offlineAfterSec"))
+        except Exception:
+            pass
         try:
             cstore = getattr(self, "robot_cloud_cfg", None)
             if cstore is not None:
@@ -788,17 +805,19 @@ class HubRuntime:
         except Exception:
             pass
         try:
+            if not isinstance(cfg, dict):
+                cfg = (self._admin_push().get("robot") or {})
             cands.append((cfg or {}).get("offlineAfterSec"))
         except Exception:
             pass
         for v in cands:
             try:
                 n = int(v)
-            except Exception:
+            except (TypeError, ValueError):
                 continue
             if n > 0:
                 return max(120, min(n, 3600))
-        return 900
+        return 180
 
     def robot_info(self) -> dict[str, Any]:
         q = getattr(self, "robot_queue", None)
@@ -2003,10 +2022,12 @@ class HubRuntime:
             st = q.stats()
         except Exception as exc:
             return False, str(exc)[:120]
+        # 与 robot_info / 掉线看门狗走同一个动态阈值，不再使用 480 秒硬下限
+        # 和 900 秒兜底（否则后台设 180 时，通道预检仍按 8–15 分钟判在线）。
         try:
-            threshold = max(480, min(int(cfg.get("offlineAfterSec") or 900), 3600))
+            threshold = self._robot_offline_threshold(cfg)
         except Exception:
-            threshold = 900
+            threshold = 180
         if not bool(st.get("tokenConfigured")):
             return False, "robot_token_not_configured"
         age = int(st.get("pullAgeSec", -1))

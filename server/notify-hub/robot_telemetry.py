@@ -23,10 +23,21 @@ DEFAULT_DEVICE_CONFIG: dict[str, Any] = {
     "pollIntervalSec": 3,
     # 多少秒没来拉队列算机器人掉线（后台可改，120–3600）
     "offlineAfterSec": 900,
-    # 消息入队后多少秒没人领就撤销并转备选通道（后台可改，60–3600）
-    "unclaimedFallbackSec": 600,
+    # 消息入队后多少秒没人领/没发出去就撤销并转备选通道（后台可改，10–3600）
+    "unclaimedFallbackSec": 20,
     # 发送失败渐进退避（秒）：15s -> 60s -> 300s。
     "backoffSec": [15, 60, 300],
+    # 0.5.19 pull 弱网快速恢复：请求不死等、失败短退避、切网/回前台立即探测。
+    "network": {
+        "timeoutSec": 12,
+        "resourceTimeoutSec": 25,
+        "forceCancelSec": 18,
+        "foregroundCancelSec": 12,
+        "pullBackoffSec": [1, 2, 5, 10],
+        "outageFailCount": 5,
+        "outageAlertSec": 300,
+        "networkChangeKick": True,
+    },
     "log": {
         "level": "info",        # debug / info / warn / error
         "upload": True,         # 是否允许插件批量上报日志
@@ -131,7 +142,26 @@ class RobotConfigStore:
     def __init__(self, path: str | Path):
         self.path = Path(path)
         self.lock = threading.RLock()
+        self._stamp = self._file_stamp()
         self._doc = self._load()
+
+    def _file_stamp(self):
+        """文件指纹（mtime_ns+size）：外部改配置文件后进程内缓存要能感知。"""
+        try:
+            st = self.path.stat()
+            return (st.st_mtime_ns, st.st_size)
+        except Exception:
+            return None
+
+    def _maybe_reload(self) -> None:
+        """配置文件被别的进程改过就重新加载，避免后台改配置不生效（需重启）。"""
+        stamp = self._file_stamp()
+        if stamp is None or stamp == self._stamp:
+            return
+        doc = self._load()
+        if isinstance(doc, dict) and isinstance(doc.get("data"), dict):
+            self._doc = doc
+        self._stamp = stamp
 
     def _load(self) -> dict[str, Any]:
         if self.path.exists():
@@ -208,12 +238,34 @@ class RobotConfigStore:
                             ignored.append(path)
                     else:
                         ignored.append(path)
+                elif spec == "pullbackoff":
+                    if (isinstance(val, list) and 1 <= len(val) <= 6 and
+                            all(isinstance(x, (int, float)) and not isinstance(x, bool)
+                                for x in val)):
+                        nums = [int(x) for x in val]
+                        ordered = all(nums[i] <= nums[i + 1] for i in range(len(nums) - 1))
+                        if ordered and all(1 <= x <= 120 for x in nums):
+                            dst[key] = nums
+                        else:
+                            ignored.append(path)
+                    else:
+                        ignored.append(path)
 
         schema = {
             "pollIntervalSec": ("int", 2, 60),
             "offlineAfterSec": ("int", 120, 3600),
-            "unclaimedFallbackSec": ("int", 60, 3600),
+            "unclaimedFallbackSec": ("int", 10, 3600),
             "backoffSec": "backoff",
+            "network": {
+                "timeoutSec": ("int", 5, 30),
+                "resourceTimeoutSec": ("int", 10, 90),
+                "forceCancelSec": ("int", 8, 90),
+                "foregroundCancelSec": ("int", 6, 60),
+                "pullBackoffSec": "pullbackoff",
+                "outageFailCount": ("int", 2, 30),
+                "outageAlertSec": ("int", 60, 3600),
+                "networkChangeKick": "bool",
+            },
             "log": {
                 "level": "level",
                 "upload": "bool",
@@ -256,6 +308,7 @@ class RobotConfigStore:
 
     def data(self) -> dict[str, Any]:
         with self.lock:
+            self._maybe_reload()
             return self._deep_merge(DEFAULT_DEVICE_CONFIG, self._doc.get("data") or {})
 
     def device_config(self) -> dict[str, Any]:
@@ -269,6 +322,7 @@ class RobotConfigStore:
             raise ValueError("patch_must_be_object")
         clean, ignored = self._validate(patch)
         with self.lock:
+            self._maybe_reload()
             merged = self._deep_merge(self._doc.get("data") or {}, clean)
             self._doc["data"] = merged
             self._doc["version"] = int(self._doc.get("version") or 1) + 1
@@ -289,6 +343,9 @@ class RobotLogStore:
         "status", "reason", "action", "state", "attempt", "claimCount",
         "failCount", "ageSec", "screen", "pid", "version", "build", "source",
         "event", "level", "intervalSec", "backoffSec", "lastPullAgeSec",
+        # 0.5.15 插件轻量状态埋点字段（前后台/保活/拉取耗时/心跳）。
+        "bgRemain", "kaPlaying", "playing", "pollAge", "lastOkAge", "retry",
+        "costMs", "gapSec", "timeout", "code", "http", "items", "since",
     }
 
     def __init__(self, root: str | Path, retain_days: int = 14):
