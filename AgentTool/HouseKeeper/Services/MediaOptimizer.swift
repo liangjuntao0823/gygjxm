@@ -2,6 +2,7 @@ import Foundation
 import UIKit
 import AVFoundation
 import CoreImage
+import CryptoKit
 
 /// 房源媒体上传前的本地压缩/转码工具。
 /// 只做本地处理，不包含任何云端存储 SDK、签名或上传逻辑；
@@ -47,9 +48,19 @@ enum MediaTrace {
         #if APP_EXTENSION
         event("App生命周期", detail: "\(phase)，分享扩展不读取 UIApplication 后台时间")
         #else
-        let remaining = UIApplication.shared.backgroundTimeRemaining
-        let remainingText = remaining.isFinite ? String(format: "%.0f秒", remaining) : "无限/未知"
-        event("App生命周期", detail: "\(phase)，后台剩余时间=\(remainingText)")
+        func remainingText() -> String {
+            let remaining = UIApplication.shared.backgroundTimeRemaining
+            return remaining.isFinite
+                ? String(format: "%.0f秒", remaining)
+                : "系统未给出有限值（前台读取时常见，不代表可无限后台运行）"
+        }
+        event("App生命周期", detail: "\(phase)，后台剩余时间=\(remainingText())")
+        if phase.contains("后台") {
+            Task { @MainActor in
+                try? await Task.sleep(nanoseconds: 500_000_000)
+                event("App后台时间", detail: "进入后台0.5秒后剩余=\(remainingText())")
+            }
+        }
         #endif
     }
 
@@ -133,8 +144,11 @@ enum MediaProcessingWatchdog {
             take()?.resume(returning: value)
         }
 
-        func fail(_ error: Error) {
-            take()?.resume(throwing: error)
+        @discardableResult
+        func fail(_ error: Error) -> Bool {
+            guard let continuation = take() else { return false }
+            continuation.resume(throwing: error)
+            return true
         }
 
         private func take() -> CheckedContinuation<T, Error>? {
@@ -152,6 +166,7 @@ enum MediaProcessingWatchdog {
                        stage: String,
                        operation: @escaping () async -> T?) async throws -> T {
         let start = Date()
+        let watchdogID = UUID().uuidString.prefix(8)
         return try await withCheckedThrowingContinuation { continuation in
             let box = ResumeBox<T>(continuation)
 
@@ -159,20 +174,25 @@ enum MediaProcessingWatchdog {
                 let value = await operation()
                 if let value {
                     box.succeed(value)
-                } else {
-                    let detail = "耗时\(MediaTrace.duration(start))，未生成可用文件"
-                    MediaTrace.event(stage, result: "失败", detail: detail)
-                    box.fail(MediaProcessingError.transcodeFailed(stage: stage, detail: detail))
+                } else if box.fail(MediaProcessingError.transcodeFailed(
+                    stage: stage,
+                    detail: "耗时\(MediaTrace.duration(start))，未生成可用文件")) {
+                    MediaTrace.event(stage, result: "失败",
+                                     detail: "[\(watchdogID)] 耗时\(MediaTrace.duration(start))，未生成可用文件")
                 }
             }
 
             Task {
                 try? await Task.sleep(nanoseconds: UInt64(seconds) * 1_000_000_000)
+                guard !Task.isCancelled else { return }
                 work.cancel()
                 let error = MediaProcessingError.timeout(seconds: seconds, stage: stage)
-                MediaTrace.event(stage, result: "超时/取消",
-                                 detail: "耗时\(MediaTrace.duration(start))，\(error.localizedDescription)")
-                box.fail(error)
+                // 操作可能恰好在超时定时器恢复前完成；ResumeBox 已结束时不能再补打“超时取消”，
+                // 否则后台睡眠导致定时器延迟触发，会给成功任务伪造一条 1188 秒后的失败日志。
+                if box.fail(error) {
+                    MediaTrace.event(stage, result: "超时/取消",
+                                     detail: "[\(watchdogID)] 耗时\(MediaTrace.duration(start))，\(error.localizedDescription)")
+                }
             }
         }
     }
@@ -180,6 +200,48 @@ enum MediaProcessingWatchdog {
 
 // MARK: - v2.52 上传超时与看门狗
 
+
+// MARK: - 视频处理产物缓存
+
+/// 同一源文件、同一压缩参数的产物缓存。重试/补传不再重复编码，也避免每次编码 SHA 不同
+/// 导致服务端生成一串 `-88d525b3` 冗余视频。缓存只放 Caches，系统可清理，丢失后重新编码即可。
+enum MediaProcessedCache {
+    private static let version = "v1-960-1m-h264-aac"
+    private static var directory: URL {
+        let base = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+        let dir = base.appendingPathComponent("house-media-processing", isDirectory: true)
+        if !FileManager.default.fileExists(atPath: dir.path) {
+            try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        }
+        return dir
+    }
+
+    static func fingerprint(fileURL: URL) -> String? {
+        guard let handle = try? FileHandle(forReadingFrom: fileURL) else { return nil }
+        defer { try? handle.close() }
+        var hasher = SHA256()
+        while true {
+            let chunk = try? handle.read(upToCount: 1_048_576)
+            guard let chunk, !chunk.isEmpty else { break }
+            hasher.update(data: chunk)
+        }
+        return hasher.finalize().map { String(format: "%02x", $0) }.joined()
+    }
+
+    static func data(forSource url: URL, compress: Bool) -> Data? {
+        guard let key = fingerprint(fileURL: url) else { return nil }
+        let cacheURL = directory.appendingPathComponent("\(key)-\(compress ? "c" : "p")-\(version).mp4")
+        guard let data = try? Data(contentsOf: cacheURL), !data.isEmpty else { return nil }
+        MediaTrace.event("视频压缩缓存命中", detail: "\(data.count / 1_000_000)MB")
+        return data
+    }
+
+    static func store(_ data: Data, source url: URL, compress: Bool) {
+        guard !data.isEmpty, let key = fingerprint(fileURL: url) else { return }
+        let cacheURL = directory.appendingPathComponent("\(key)-\(compress ? "c" : "p")-\(version).mp4")
+        try? data.write(to: cacheURL, options: .atomic)
+    }
+}
 
 // MARK: - 图片压缩 / 视频转码
 
@@ -332,6 +394,8 @@ enum MediaOptimizer {
             DispatchQueue(label: "media.video.compress").async {
                 var ok = true
                 var lastProgressAt = Date.distantPast
+                var lastHeartbeatAt = Date.distantPast
+                var lastHeartbeatPTS: Double = -1
 
                 func drainAudio() {
                     guard let input = audioInput, let output = audioOutput else { return }
@@ -364,6 +428,17 @@ enum MediaOptimizer {
                     if now.timeIntervalSince(lastProgressAt) >= 0.1 {
                         lastProgressAt = now
                         onProgress?(fraction)
+                    }
+                    if now.timeIntervalSince(lastHeartbeatAt) >= 5 {
+                        let ptsText = pts.isFinite ? String(format: "%.2f", pts) : "nan"
+                        MediaTrace.event(
+                            "手动转码帧心跳",
+                            detail: "PTS=\(ptsText)s，进度=\(Int(fraction * 100))%，" +
+                                    "PTS推进=\(String(format: "%.2f", pts - lastHeartbeatPTS))s，" +
+                                    "reader=\(reader.status.rawValue)，writer=\(writer.status.rawValue)，" +
+                                    "videoReady=\(videoInput.isReadyForMoreMediaData)")
+                        lastHeartbeatAt = now
+                        lastHeartbeatPTS = pts
                     }
                     autoreleasepool {
                         guard let srcBuffer = CMSampleBufferGetImageBuffer(sample),
@@ -567,7 +642,13 @@ enum MediaOptimizer {
     /// 压缩开关开 → 长边 960 / 约 1 Mbps；关 → 原质量转封装，画质不损失。
     static func optimizedVideoDataForUpload(from url: URL, compress: Bool,
                                             onProgress: ((Double) -> Void)? = nil) async -> Data? {
-        await uploadVideoData(from: url, compress: compress, onProgress: onProgress)
+        if let cached = MediaProcessedCache.data(forSource: url, compress: compress) {
+            onProgress?(1.0)
+            return cached
+        }
+        let data = await uploadVideoData(from: url, compress: compress, onProgress: onProgress)
+        if let data { MediaProcessedCache.store(data, source: url, compress: compress) }
+        return data
     }
 
     /// 内存里的视频数据（旧版本已落盘的 .mov 补传路径）先落临时文件，再走同一套转码。

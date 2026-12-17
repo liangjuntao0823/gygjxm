@@ -1280,6 +1280,16 @@ struct HouseEditView: View {
                 }
                 return
             }
+            let mediaFailed = uploadResult?.failed ?? 0
+            await MainActor.run {
+                SyncTaskCenter.shared.advance(
+                    id: taskID,
+                    done: mediaSnapshots.count + removedRefs.count,
+                    total: totalSteps,
+                    note: mediaFailed > 0
+                        ? "媒体阶段结束，正在保存已成功的房源引用…"
+                        : "媒体已全部确认，正在写入房源和账本…")
+            }
             do {
                 // 上传失败的媒体不写进服务器引用；否则服务器账本指向不存在的文件，刷新必 404。
                 let allowedNames: Set<String>? = {
@@ -1287,7 +1297,6 @@ struct HouseEditView: View {
                     let failed = Set(uploadResult.failedFiles)
                     return Set(target.mediaItems.map { $0.fileName }).subtracting(failed)
                 }()
-                let mediaFailed = uploadResult?.failed ?? 0
                 // 纯媒体新增：上传失败就把提前写入的 pending 账本事件摘掉，
                 // 不能让账本先出现“新增视频/图片”，服务器却没有对应媒体。
                 if mediaFailed > 0, let id = deferredAddedLedgerID {
@@ -1514,16 +1523,17 @@ struct HouseEditView: View {
                         let fraction = min(1, Double(sent) / Double(totalBytes))
                         Task { @MainActor in
                             let overall = (Double(idx) + fraction) / Double(total)
+                            let stageLabel = fraction >= 1 ? "服务器确认中…" : "上传中 \(Int(fraction * 100))%"
                             HouseSyncProgress.shared.update(
                                 roomKey: snap.localRoomKey, direction: .upload,
-                                progress: overall, label: "正在上传")
+                                progress: overall, label: stageLabel)
                             if speed > 0 {
                                 HouseSyncProgress.shared.updateSpeed(bytesPerSecond: speed)
                             }
                             if let taskID {
                                 SyncTaskCenter.shared.advance(
                                     id: taskID, done: idx, total: total,
-                                    note: "上传中 \(Int(fraction * 100))%",
+                                    note: fraction >= 1 ? "服务器确认中…" : "上传中 \(Int(fraction * 100))%",
                                     currentFileFraction: fraction)
                                 if speed > 0 {
                                     SyncTaskCenter.shared.updateSpeed(id: taskID, bytesPerSecond: speed)
@@ -1537,6 +1547,13 @@ struct HouseEditView: View {
                 _ = result
                 uploaded.append((old: snap.fileName, new: snap.fileName))
                 HouseMediaUploadQueue.remove(roomKey: snap.roomKey, fileName: snap.fileName)
+                if let taskID {
+                    await MainActor.run {
+                        SyncTaskCenter.shared.advance(
+                            id: taskID, done: idx, total: total,
+                            note: "服务器已确认：\(snap.fileName)", currentFileFraction: 1)
+                    }
+                }
                 success += 1
             } catch {
                 // 手动取消：立即向上抛，不进失败计数、不入补传队列

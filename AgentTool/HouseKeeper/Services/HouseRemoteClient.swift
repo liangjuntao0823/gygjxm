@@ -940,7 +940,7 @@ final class HouseRemoteClient {
             // 压缩开关开启时，即使已是 MP4 也要按码率/分辨率重新压缩；关闭时仅把 QuickTime 封装成 MP4。
             if shouldCompress || container == "mov" {
                 do {
-                    let mp4 = try await MediaProcessingWatchdog.run(seconds: 240, stage: "压缩/封装") {
+                    let mp4 = try await MediaProcessingWatchdog.run(seconds: 600, stage: "压缩/封装") {
                         await MediaOptimizer.optimizedVideoDataForUpload(
                             from: data, compress: shouldCompress,
                             onProgress: onTranscodeProgress)
@@ -948,9 +948,10 @@ final class HouseRemoteClient {
                     uploadData = mp4
                     uploadName = (uploadName as NSString).deletingPathExtension + ".mp4"
                 } catch {
-                    if container == "mov" { throw error }
+                    uploadData = data
+                    uploadName = MediaNaming.remoteName(fileName: fileName, kind: kind)
                     MediaTrace.event("视频处理降级", result: "原片兜底",
-                                     detail: "已是 MP4，保留原字节继续上传：\(error.localizedDescription)")
+                                     detail: "\(container.uppercased()) 压缩/封装超时或失败，保留原文件继续上传：\(error.localizedDescription)")
                 }
             }
         } else if ["jpg", "jpeg"].contains(ext), data.count > 2_500_000 {
@@ -1034,7 +1035,7 @@ final class HouseRemoteClient {
             // 不再先整段读入 Data；AVURLAsset 可直接读文件。压缩开启时 MP4 高码率片也处理。
             if shouldCompress || container == "mov" {
                 do {
-                    let mp4 = try await MediaProcessingWatchdog.run(seconds: 240, stage: "压缩/封装") {
+                    let mp4 = try await MediaProcessingWatchdog.run(seconds: 600, stage: "压缩/封装") {
                         await MediaOptimizer.optimizedVideoDataForUpload(
                             from: fileURL, compress: shouldCompress,
                             onProgress: onTranscodeProgress)
@@ -1048,13 +1049,10 @@ final class HouseRemoteClient {
                     MediaTrace.event("视频处理完成", result: "成功",
                                      detail: "产物\(mp4.count / 1_000_000)MB，耗时\(MediaTrace.duration(startedAt))")
                 } catch {
-                    if container == "mov" {
-                        MediaTrace.event("视频处理放弃", result: "失败",
-                                         detail: "QuickTime 不能伪装为 MP4，保留本地文件：\(error.localizedDescription)")
-                        throw error
-                    }
+                    uploadURL = fileURL
+                    uploadName = MediaNaming.remoteName(fileName: fileName, kind: kind)
                     MediaTrace.event("视频处理降级", result: "原片兜底",
-                                     detail: "已是 MP4，保留原文件直传：\(error.localizedDescription)")
+                                     detail: "\(container.uppercased()) 压缩/封装超时或失败，保留原文件直传：\(error.localizedDescription)")
                 }
             } else {
                 MediaTrace.event("视频跳过压缩", detail: "压缩关闭且容器为 MP4，直接流式上传")

@@ -302,6 +302,17 @@ func begin(id: UUID,
         running[idx].bytesPerSecond = bytesPerSecond
     }
 
+    /// 每完成一个文件立即落断点。旧实现只在“暂停”时保存，失败后点重试会从第 0 个重传。
+    func saveFileCheckpoint(id: UUID, completedKeys: [String], done: Int, total: Int, note: String? = nil) {
+        guard let idx = running.firstIndex(where: { $0.id == id }) else { return }
+        let keys = Array(Set(completedKeys)).sorted()
+        running[idx].checkpoint = SyncTaskCheckpoint(completedKeys: keys)
+        running[idx].done = max(0, min(done, max(1, total)))
+        running[idx].total = max(1, total)
+        if let note { running[idx].note = note }
+        persist()
+    }
+
     func finish(id: UUID, success: Bool, failure: String = "", note: String = "",
                 result: String = "", detail: String? = nil) {
         guard let idx = running.firstIndex(where: { $0.id == id }) else {
@@ -1126,14 +1137,36 @@ final class TaskRetryPerformer {
         }
         var failures: [String] = []
         var missing: [String] = []
+        var uploadedCount = 0
         let progress = HouseSyncProgress.shared
         progress.begin(roomKey: roomKey, direction: .upload, progress: 0, label: "准备重试")
         defer { progress.end() }
         SyncTaskCenter.shared.advance(id: item.id, done: 0, total: totalFiles, note: "准备重试")
         var completedFiles = Set(item.checkpoint?.completedKeys ?? [])
+        // 自动补传可能已经把文件传完并移除队列，但原任务中心记录仍残留。重试前先与本地
+        // 服务器文件名映射/待传队列对账：已有 objectKey 且不在待传队列的文件直接跳过，
+        // 不再把 7 张图和视频原片重新编码、重传一遍。
+        let pendingQueueFiles = Set(
+            HouseMediaUploadQueue.pendingItems()
+                .filter { $0.roomKey == roomKey || $0.localRoomKey == roomKey }
+                .map { $0.fileName }
+        )
+        var skippedUploadCount = 0
         for (index, fileName) in files.enumerated() {
             let fileCheckpoint = "\(roomKey)|\(fileName)"
-            if completedFiles.contains(fileCheckpoint) { continue }
+            let alreadyMapped = HouseMediaNameMap.objectKey(roomKey: roomKey, localFileName: fileName) != nil
+            if completedFiles.contains(fileCheckpoint) || (alreadyMapped && !pendingQueueFiles.contains(fileName)) {
+                completedFiles.insert(fileCheckpoint)
+                skippedUploadCount += 1
+                HouseMediaUploadQueue.remove(roomKey: roomKey, fileName: fileName)
+                SyncTaskCenter.shared.saveFileCheckpoint(
+                    id: item.id,
+                    completedKeys: Array(completedFiles),
+                    done: index + 1,
+                    total: totalFiles,
+                    note: "已在服务器，跳过 \(index + 1)/\(files.count)")
+                continue
+            }
             if pauseIfNeeded(item, completedKeys: completedFiles, done: index, total: totalFiles) { return }
             let ext = (fileName as NSString).pathExtension.lowercased()
             let kind = ["mov", "mp4", "m4v", "avi"].contains(ext) ? "video" : "image"
@@ -1169,24 +1202,37 @@ final class TaskRetryPerformer {
                         guard totalBytes > 0 else { return }
                         let fraction = min(1, Double(sent) / Double(totalBytes))
                         Task { @MainActor in
+                            let label = fraction >= 1 ? "服务器确认中…" : "上传中 \(Int(fraction * 100))%"
                             let overall = (Double(index) + fraction) / Double(totalFiles)
                             progress.update(roomKey: roomKey, direction: .upload,
-                                            progress: overall, label: "上传中…")
+                                            progress: overall, label: label)
                             if speed > 0 { progress.updateSpeed(bytesPerSecond: speed) }
                             SyncTaskCenter.shared.advance(id: item.id, done: index,
                                                           total: totalFiles,
-                                                          note: "上传中 \(Int(fraction * 100))%",
+                                                          note: label,
                                                           currentFileFraction: fraction)
                             if speed > 0 { SyncTaskCenter.shared.updateSpeed(id: item.id, bytesPerSecond: speed) }
                         }
                     })
                 HouseMediaUploadQueue.remove(roomKey: roomKey, fileName: fileName)
                 completedFiles.insert(fileCheckpoint)
-                SyncTaskCenter.shared.advance(id: item.id, done: index + 1, total: totalFiles, note: "已上传 \(index + 1)/\(totalFiles)", currentFileFraction: 1)
+                uploadedCount += 1
+                SyncTaskCenter.shared.saveFileCheckpoint(
+                    id: item.id,
+                    completedKeys: Array(completedFiles),
+                    done: index + 1,
+                    total: totalFiles,
+                    note: "已上传 \(index + 1)/\(files.count)")
                 progress.update(roomKey: roomKey, direction: .upload,
                                 progress: Double(index + 1) / Double(totalFiles), label: "已上传 \(index + 1)/\(totalFiles)")
             } catch {
                 failures.append(fileName)
+                SyncTaskCenter.shared.saveFileCheckpoint(
+                    id: item.id,
+                    completedKeys: Array(completedFiles),
+                    done: index,
+                    total: totalFiles,
+                    note: "第 \(index + 1) 个文件失败：\(fileName)")
             }
         }
         if pauseIfNeeded(item, completedKeys: completedFiles, done: completedFiles.count,
@@ -1229,10 +1275,15 @@ final class TaskRetryPerformer {
                 completion(.failure(message: "有 \(deleteFailures) 个旧媒体没从服务器删掉，点重试继续"))
                 return
             }
+            SyncTaskCenter.shared.advance(
+                id: item.id,
+                done: files.count + deleted,
+                total: totalFiles,
+                note: removedRefs.isEmpty ? "媒体已确认，正在写入房源引用和账本…" : "媒体已确认，正在清理旧媒体并写入房源…")
             // 文件全传上后，按本地记录重推服务器房源（带上媒体引用数组），清单与旧账本镜像不再补写
             var note = (files.isEmpty && removedRefs.isEmpty)
                 ? "已保存到服务器"
-                : "已补传 \(files.count) 个媒体"
+                : "媒体已确认：新传 \(uploadedCount) 个，跳过已在服务器 \(skippedUploadCount) 个"
             if deleted > 0 { note += "，清理旧媒体 \(deleted) 个" }
             var ledgerWritten = false
             if let ctx = houseContext {
@@ -1249,7 +1300,7 @@ final class TaskRetryPerformer {
                         }
                         SyncFailStore.clear(roomKey)
                         ledgerWritten = true
-                        note += files.isEmpty ? "，服务器账本已补上" : "，服务器账本已补上这 \(files.count) 个"
+                        note += uploadedCount == 0 ? "，房源引用和账本已确认" : "，服务器账本已补上这 \(uploadedCount) 个"
                     } catch {
                         completion(.failure(message: "媒体已传上，但账本没写上（\(error.localizedDescription)）；再点一次重试即可"))
                         return
