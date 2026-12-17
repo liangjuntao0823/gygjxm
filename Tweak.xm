@@ -19,6 +19,8 @@
 #import <objc/runtime.h>
 #import <objc/message.h>
 #include <sys/sysctl.h>
+#include <ifaddrs.h>
+#include <net/if.h>
 
 #pragma clang diagnostic ignored "-Wdeprecated-declarations"
 
@@ -42,7 +44,7 @@ static NSString *const kRechargePending = @"rechargePending";
 static NSString *const kLastRecharge = @"lastRecharge";
 // 已发送成功但 ack 上报失败的消息 id，落盘后下次联网补报，避免服务端误判未送达。
 static NSString *const kPendingAcks = @"pendingAcks";
-static NSString *const kVersion    = @"0.5.16";
+static NSString *const kVersion    = @"0.5.18";
 // 0.5.14：功能开关（云端 features.*）读取；未下发时一律按开启，保证旧后台行为不变。
 static BOOL HBFeatureOn(NSString *name);
 // 同一条消息连续发送失败多少次后，本地游标先跳过，避免永久堵住后面的消息；
@@ -1129,9 +1131,36 @@ static void HBTelForce(NSString *event, NSDictionary *ctx);
 }
 @end
 
+// 不引 SystemConfiguration：只看本机已 UP 的接口名，区分 Wi-Fi / 蜂窝 / 其他。
+// 这里不记录 IP、SSID 等身份信息，只保留网络大类，用于判断是不是切网/蜂窝断流。
+static NSString *HBNetworkType(void) {
+    struct ifaddrs *list = NULL;
+    if (getifaddrs(&list) != 0) return @"unknown";
+    BOOL wifi = NO, cellular = NO, other = NO;
+    for (struct ifaddrs *item = list; item != NULL; item = item->ifa_next) {
+        if (!item->ifa_addr || !(item->ifa_flags & IFF_UP) || (item->ifa_flags & IFF_LOOPBACK)) continue;
+        NSString *name = [NSString stringWithUTF8String:item->ifa_name ?: ""];
+        if (!name.length) continue;
+        if ([name hasPrefix:@"pdp_ip"]) cellular = YES;
+        else if ([name isEqualToString:@"en0"] || [name hasPrefix:@"en"]) wifi = YES;
+        else if ([name hasPrefix:@"utun"] || [name hasPrefix:@"ipsec"] || [name hasPrefix:@"ppp"]) other = YES;
+    }
+    freeifaddrs(list);
+    if (cellular) return @"cell";
+    if (wifi) return @"wifi";
+    if (other) return @"vpn";
+    return @"other";
+}
+
+static NSInteger HBDateDiffMs(NSDate *start, NSDate *end) {
+    if (![start isKindOfClass:[NSDate class]] || ![end isKindOfClass:[NSDate class]]) return -1;
+    return (NSInteger)MAX(0, [end timeIntervalSinceDate:start] * 1000.0);
+}
+
 // 上报自身上下文：后台剩余时间、保活音乐是否真的在播、距上次拉取成功多久。
 static NSDictionary *HBTelCtx(void) {
     NSMutableDictionary *d = [NSMutableDictionary dictionary];
+    @try { d[@"net"] = HBNetworkType(); } @catch (__unused NSException *e) {}
     @try { d[@"state"] = HBAppStateText(); } @catch (__unused NSException *e) {}
     @try {
         NSTimeInterval rem = [[UIApplication sharedApplication] backgroundTimeRemaining];
@@ -1224,11 +1253,17 @@ static void HBFetchToken(NSString *base, NSString *code, void (^done)(NSString *
 static void HBBindHTTP(NSString *method, NSString *path, NSDictionary *body,
                        void (^done)(NSDictionary *obj, NSString *error));
 
-@interface HBWxRobotCore : NSObject
+@interface HBWxRobotCore : NSObject <NSURLSessionTaskDelegate>
 @property (nonatomic, strong) NSURLSession *session;
 @property (nonatomic, strong) NSTimer *pollTimer;
 @property (nonatomic, strong) NSTimer *watchdog;
 @property (nonatomic, assign) BOOL polling;
+// 0.5.18：记录在飞 pull 请求。iOS 偶发不触发 10/20 秒超时回调时，看门狗显式 cancel，
+// 避免一个死掉的请求把 polling 永久占住，后续 3 秒轮询全部被入口拦截。
+@property (nonatomic, strong) NSURLSessionDataTask *pullTask;
+@property (nonatomic, assign) NSTimeInterval pullStartedRef;
+@property (nonatomic, assign) NSInteger pullGeneration;
+@property (nonatomic, copy) NSString *lastNetType;
 // 0.5.15：上次拉取成功时刻 / 心跳计数，用于上报“多久没成功过”和锁屏存活曲线。
 @property (nonatomic, assign) NSTimeInterval lastPollOkAt;
 @property (nonatomic, assign) NSInteger hbTicks;
@@ -1261,7 +1296,7 @@ static void HBBindHTTP(NSString *method, NSString *path, NSDictionary *body,
         NSURLSessionConfiguration *cfg = [NSURLSessionConfiguration defaultSessionConfiguration];
         cfg.timeoutIntervalForRequest = 10;
         cfg.timeoutIntervalForResource = 20;
-        _session = [NSURLSession sessionWithConfiguration:cfg];
+        _session = [NSURLSession sessionWithConfiguration:cfg delegate:self delegateQueue:nil];
         _lastId = [[HBDef() objectForKey:kLastID] integerValue];
         NSArray *saved = [HBDef() arrayForKey:kSentIDs];
         _sentIDs = [NSMutableSet setWithCapacity:200];
@@ -1272,6 +1307,7 @@ static void HBBindHTTP(NSString *method, NSString *path, NSDictionary *body,
             if ([v isKindOfClass:[NSNumber class]]) [_pendingAcks addObject:v];
         }
         _sendFails = [NSMutableDictionary dictionary];
+        _lastNetType = HBNetworkType();
     }
     return self;
 }
@@ -1326,12 +1362,30 @@ static void HBBindHTTP(NSString *method, NSString *path, NSDictionary *body,
 
 - (void)onBackground:(NSNotification *)n {
     if ([self enabled] && HBBool(kKeepAlive, YES)) [HBKeepAlive.shared start];
-    HBTelForce(@"app_bg", nil);
+    NSTimeInterval requestAge = self.pullStartedRef > 0
+        ? [NSDate timeIntervalSinceReferenceDate] - self.pullStartedRef : 0;
+    HBTelForce(@"app_bg", @{@"polling": @(self.polling ? 1 : 0),
+                            @"pullAgeMs": @((NSInteger)(requestAge * 1000))});
 }
 - (void)onForeground:(NSNotification *)n {
     if ([self enabled] && HBBool(kKeepAlive, YES)) [HBKeepAlive.shared start];
-    HBTelForce(@"app_fg", nil);
-    // 回到前台先清掉失败退避，立刻补拉一次，把后台没落库的那条补上。
+    NSTimeInterval requestAge = self.pullStartedRef > 0
+        ? [NSDate timeIntervalSinceReferenceDate] - self.pullStartedRef : 0;
+    HBTelForce(@"app_fg", @{@"polling": @(self.polling ? 1 : 0),
+                            @"pullAgeMs": @((NSInteger)(requestAge * 1000)),
+                            @"lastOkAge": @(self.lastPollOkAt > 0
+                                ? (NSInteger)([NSDate timeIntervalSinceReferenceDate] - self.lastPollOkAt) : -1)});
+    // 回到前台先清掉失败退避；若旧请求已卡死超过 20 秒，先作废旧请求再立刻补拉。
+    if (self.polling && requestAge >= 20 && self.pullTask) {
+        HBTelForce(@"poll_foreground_cancel", @{@"ageMs": @((NSInteger)(requestAge * 1000)),
+                                                @"taskId": @(self.pullTask.taskIdentifier)});
+        NSURLSessionDataTask *stuck = self.pullTask;
+        self.pullGeneration += 1;
+        self.polling = NO;
+        self.pullTask = nil;
+        self.pullStartedRef = 0;
+        [stuck cancel];
+    }
     self.retryNotBefore = 0;
     [self poll];
     HBRechargeFlush();
@@ -1340,10 +1394,37 @@ static void HBBindHTTP(NSString *method, NSString *path, NSDictionary *body,
 
 - (void)watchdogTick {
     if (!HBBool(kWatchdog, YES)) return;
+
+    NSString *net = HBNetworkType();
+    if (self.lastNetType.length && ![net isEqualToString:self.lastNetType]) {
+        HBTelForce(@"net_change", @{@"from": self.lastNetType ?: @"unknown", @"to": net});
+    }
+    self.lastNetType = net;
+
     NSDate *last = [HBDef() objectForKey:kLastPoll];
     NSTimeInterval age = last ? -[last timeIntervalSinceNow] : 99999;
-    if ([self enabled] && age > 120) {
+    NSTimeInterval requestAge = self.pullStartedRef > 0
+        ? [NSDate timeIntervalSinceReferenceDate] - self.pullStartedRef : 0;
+    if ([self enabled] && self.polling && self.pullTask && requestAge >= 25) {
+        NSInteger taskId = self.pullTask.taskIdentifier;
+        HBTelForce(@"poll_force_cancel", @{
+            @"ageMs": @((NSInteger)(requestAge * 1000)),
+            @"taskId": @(taskId),
+            @"pollAge": @((NSInteger)age),
+            @"since": @((NSInteger)self.lastId)
+        });
+        NSURLSessionDataTask *stuck = self.pullTask;
+        self.pullGeneration += 1;
+        self.polling = NO;
+        self.pullTask = nil;
+        self.pullStartedRef = 0;
+        [stuck cancel];
+        self.retryNotBefore = 0;
+        [self poll];
+    } else if ([self enabled] && age > 120) {
         HBLog(@"看门狗：轮询超过 %.0f 秒没动，重启轮询", age);
+        HBTelForce(@"poll_watchdog_kick", @{@"pollAge": @((NSInteger)age),
+                                            @"polling": @(self.polling ? 1 : 0)});
         [self poll];
     }
     self.hbTicks += 1;
@@ -1448,6 +1529,40 @@ static void HBBindHTTP(NSString *method, NSString *path, NSDictionary *body,
     });
 }
 
+#pragma mark - NSURLSession 网络阶段指标（0.5.18）
+
+- (void)URLSession:(NSURLSession *)session task:(NSURLSessionTask *)task
+didFinishCollectingMetrics:(NSURLSessionTaskMetrics *)metrics {
+    @try {
+        NSString *path = task.originalRequest.URL.path ?: @"";
+        if (![path containsString:@"/api/robot/pull"]) return;
+        NSURLSessionTaskTransactionMetrics *m = metrics.transactionMetrics.lastObject;
+        if (!m) return;
+        NSMutableDictionary *ctx = [NSMutableDictionary dictionaryWithDictionary:@{
+            @"taskId": @(task.taskIdentifier),
+            @"count": @(metrics.transactionMetrics.count),
+            @"totalMs": @(HBDateDiffMs(m.fetchStartDate, m.responseEndDate)),
+            @"dnsMs": @(HBDateDiffMs(m.domainLookupStartDate, m.domainLookupEndDate)),
+            @"connectMs": @(HBDateDiffMs(m.connectStartDate, m.connectEndDate)),
+            @"tlsMs": @(HBDateDiffMs(m.secureConnectionStartDate, m.secureConnectionEndDate)),
+            @"reqMs": @(HBDateDiffMs(m.requestStartDate, m.requestEndDate)),
+            @"waitMs": @(HBDateDiffMs(m.requestEndDate, m.responseStartDate)),
+            @"respMs": @(HBDateDiffMs(m.responseStartDate, m.responseEndDate)),
+            @"reused": @(m.reusedConnection ? 1 : 0)
+        }];
+        if ([task.response isKindOfClass:[NSHTTPURLResponse class]]) {
+            ctx[@"httpcode"] = @(((NSHTTPURLResponse *)task.response).statusCode);
+        }
+        if (task.error) {
+            ctx[@"errcode"] = @(task.error.code);
+            ctx[@"domain"] = task.error.domain ?: @"";
+        }
+        BOOL slow = [ctx[@"totalMs"] integerValue] >= 10000 || task.error != nil;
+        HBTel(slow ? @"poll_net_metrics_warn" : @"poll_net_metrics",
+              slow ? @"warn" : @"debug", ctx);
+    } @catch (__unused NSException *e) {}
+}
+
 - (void)poll {
     // polling=YES 表示请求在飞；consuming=YES 表示上一批还在逐条发送。
     // 两者任一为真都不再拉取，否则同一批会因游标未推进而被重复消费（双发根因）。
@@ -1483,8 +1598,11 @@ static void HBBindHTTP(NSString *method, NSString *path, NSDictionary *body,
     }
 
     self.polling = YES;
-    NSTimeInterval hbPollT0 = [NSDate timeIntervalSinceReferenceDate];
-    HBTel(@"poll_start", @"debug", @{@"since": @((NSInteger)self.lastId)});
+    self.pullStartedRef = [NSDate timeIntervalSinceReferenceDate];
+    NSInteger pollGeneration = ++self.pullGeneration;
+    NSTimeInterval hbPollT0 = self.pullStartedRef;
+    HBTel(@"poll_start", @"debug", @{@"since": @((NSInteger)self.lastId),
+                                     @"gen": @(pollGeneration)});
     [HBDef() setObject:[NSDate date] forKey:kLastPoll];
     // 外部看门狗靠这个 plist 的修改时间判断插件还活着，必须每次落盘。
     [HBDef() synchronize];
@@ -1508,14 +1626,34 @@ static void HBBindHTTP(NSString *method, NSString *path, NSDictionary *body,
     NSURLSessionDataTask *task = [self.session dataTaskWithRequest:req completionHandler:^(NSData *data, NSURLResponse *resp, NSError *err) {
         typeof(self) self2 = weakSelf;
         if (!self2) return;
+        if (pollGeneration != self2.pullGeneration) {
+            HBTel(@"poll_stale_callback", @"debug", @{@"gen": @(pollGeneration),
+                                                      @"currentGen": @(self2.pullGeneration),
+                                                      @"errcode": @(err.code)});
+            return;
+        }
         self2.polling = NO;
+        self2.pullTask = nil;
+        self2.pullStartedRef = 0;
         double hbCostMs = ([NSDate timeIntervalSinceReferenceDate] - hbPollT0) * 1000.0;
         if (err) {
             // 断网、超时、连接被系统掐掉都走这里：与“心跳还在跳”一起看就能区分挂起还是断网。
-            HBTel(@"poll_fail", @"warn", @{@"costMs": @((NSInteger)hbCostMs),
-                                           @"timeout": @([err code] == NSURLErrorTimedOut ? 1 : 0),
-                                           @"errcode": @([err code]),
-                                           @"since": @((NSInteger)self2.lastId)});
+            NSMutableDictionary *failCtx = [NSMutableDictionary dictionaryWithDictionary:@{
+                @"costMs": @((NSInteger)hbCostMs),
+                @"timeout": @([err code] == NSURLErrorTimedOut ? 1 : 0),
+                @"canceled": @([err code] == NSURLErrorCancelled ? 1 : 0),
+                @"errcode": @([err code]),
+                @"since": @((NSInteger)self2.lastId),
+                @"taskId": @(task.taskIdentifier),
+                @"gen": @(pollGeneration),
+                @"main": @([NSThread isMainThread] ? 1 : 0)
+            }];
+            if (err.domain.length) failCtx[@"domain"] = err.domain;
+            id streamDomain = err.userInfo[@"_kCFStreamErrorDomainKey"];
+            id streamCode = err.userInfo[@"_kCFStreamErrorCodeKey"];
+            if (streamDomain) failCtx[@"streamDomain"] = streamDomain;
+            if (streamCode) failCtx[@"streamCode"] = streamCode;
+            HBTel(@"poll_fail", @"warn", failCtx);
             [self2 fail:[@"拉取失败：" stringByAppendingString:err.localizedDescription]]; return;
         }
         NSInteger code = [(NSHTTPURLResponse *)resp statusCode];
@@ -1558,6 +1696,7 @@ static void HBBindHTTP(NSString *method, NSString *path, NSDictionary *body,
         }
         [self2 consume:items group:group];
     }];
+    self.pullTask = task;
     [task resume];
 }
 
