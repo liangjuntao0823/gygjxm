@@ -1274,9 +1274,17 @@ def route_request(handler: Any, method: str, path: str, queue: RobotQueue) -> bo
             return send(500, {"ok": False, "error": "query_failed",
                               "message": str(exc)[:120]})
         if isinstance(res, dict):
-            log.info("麻将群查询 group=…%s text=%r cmd=%s reply_len=%d ok=%s",
-                     group[-8:], text[:40], res.get("command") or "-",
-                     len(str(res.get("reply") or "")), res.get("ok"))
+            reply_text = str(res.get("reply") or "")
+            log.info(
+                "麻将群查询 group=…%s text=%r cmd=%s reply_len=%d ok=%s "
+                "sender_wxid=%s sender_name_len=%d mention_wxid=%s mention_name_len=%d reply_at=%s",
+                group[-8:], text[:40], res.get("command") or "-",
+                len(reply_text), res.get("ok"),
+                "yes" if sender_id else "no", len(sender_name),
+                "yes" if str(res.get("mentionWxid") or "").strip() else "no",
+                len(str(res.get("mentionName") or "").strip()),
+                reply_text.startswith("@"),
+            )
         return send(200, res if isinstance(res, dict) else {"ok": False})
     if sub == "mahjong/test" and method == "POST":
         if queue.mahjong_tester is None:
