@@ -200,6 +200,30 @@ class MahjongQueryTests(unittest.TestCase):
         self.assertTrue((d.get("reply") or "").startswith("你抽到了第"))
         self.assertEqual(d.get("mentionName"), "")
 
+    def test_every_group_command_mentions_only_requester(self):
+        for command in ("昨日战绩", "今日战绩", "查房 819036"):
+            with self.subTest(command=command):
+                d = self.q.answer(
+                    command,
+                    group_id="34819733396@chatroom",
+                    sender_id="wxid_tao",
+                    sender_name="梁涛",
+                )
+                reply = d.get("reply") or ""
+                self.assertTrue(reply.startswith("@梁涛 "), reply)
+                self.assertEqual(d.get("mentionWxid"), "wxid_tao")
+                self.assertEqual(d.get("mentionName"), "梁涛")
+
+    def test_ignored_group_message_is_not_mention_wrapped(self):
+        d = self.q.answer(
+            "今天吃什么",
+            group_id="34819733396@chatroom",
+            sender_id="wxid_tao",
+            sender_name="梁涛",
+        )
+        self.assertTrue(d.get("ignored"))
+        self.assertFalse((d.get("reply") or "").startswith("@梁涛"))
+
     def test_fortune_alias_can_be_disabled(self):
         with tempfile.TemporaryDirectory() as home:
             RobotCommandStore(home).save({"commands": {

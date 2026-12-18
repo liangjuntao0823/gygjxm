@@ -521,8 +521,8 @@ class MahjongQuery:
             lines.append(f"【观察器】{'开启' if getattr(self.watcher, 'config', {}).get('enabled') else '关闭'}")
         return "\n".join(lines)
 
-    def answer(self, text: str, admin: bool = False, group_id: str = "",
-               sender_id: str = "", sender_name: str = "") -> dict[str, Any]:
+    def _answer_impl(self, text: str, admin: bool = False, group_id: str = "",
+                     sender_id: str = "", sender_name: str = "") -> dict[str, Any]:
         # 微信 @ 文本可能带零宽字符或没有分隔空格，不能整段吞掉后面的指令。
         raw = str(text or "").replace("\u200b", "").replace("\u2005", " ")
         prefix_sender, raw = _strip_group_sender_prefix(raw)
@@ -612,3 +612,37 @@ class MahjongQuery:
                 return {"ok": True, "reply": "还没有战绩记录。", "command": cid}
             return {"ok": True, "reply": self._summary(rec, "最近战绩"), "command": cid}
         return {"ok": True, "reply": "", "ignored": True}
+
+    def answer(self, text: str, admin: bool = False, group_id: str = "",
+               sender_id: str = "", sender_name: str = "") -> dict[str, Any]:
+        """群指令统一出口：有效群回复只在开头 @ 发起人一次。
+
+        插件负责把开头的“@昵称”和 mentionWxid 转成微信群 @ 提醒；服务端不重复
+        拼接，也不给 ignored/空回复加 @，避免机器人自言自语或误伤其他群消息。
+        """
+        result = self._answer_impl(
+            text, admin=admin, group_id=group_id,
+            sender_id=sender_id, sender_name=sender_name,
+        )
+        if not isinstance(result, dict) or result.get("ignored"):
+            return result
+        if not str(group_id or "").endswith("@chatroom"):
+            return result
+        reply = result.get("reply")
+        name = _sender_name(sender_name)
+        if not name or not isinstance(reply, str) or not reply.strip():
+            return result
+
+        prefix = f"@{name}"
+        if not reply.startswith(prefix + " "):
+            first_line, sep, rest = reply.partition("\n")
+            reply = f"{prefix} {first_line}" + (sep + rest if sep else "")
+            result["reply"] = reply
+
+        raw = str(text or "").replace("\u200b", "").replace("\u2005", " ")
+        prefix_sender, _ = _strip_group_sender_prefix(raw)
+        resolved_sender = str(sender_id or prefix_sender or "").strip()
+        result["mentionName"] = name
+        if resolved_sender:
+            result["mentionWxid"] = resolved_sender
+        return result
