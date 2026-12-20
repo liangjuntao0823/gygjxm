@@ -4078,6 +4078,16 @@ const RL_EVENT_NAMES={
   watchdog_alive_ok:'看门狗：在岗检查',
   watchdog_alive_skip:'看门狗：心跳暂停',
   watchdog_relaunch:'看门狗：拉起微信',
+  keepdiag_start:'锁屏黑匣子启动',
+  keepdiag_heartbeat:'锁屏黑匣子心跳',
+  keepdiag_screen_on:'黑匣子：屏幕亮起',
+  keepdiag_screen_off:'黑匣子：屏幕熄灭',
+  keepdiag_wechat_up:'黑匣子：微信进程存在',
+  keepdiag_wechat_down:'黑匣子：微信进程消失',
+  keepdiag_wechat_pid_change:'黑匣子：微信进程 PID 变化',
+  keepdiag_server_ok:'黑匣子：服务器连通恢复',
+  keepdiag_server_fail:'黑匣子：服务器连通失败',
+  keepdiag_schedule_gap:'黑匣子：系统调度出现大间隔',
   plugin_log:'插件日志',
   plugin_debug:'插件调试',
   ka_session_fail:'静音保活会话失败',
@@ -4117,7 +4127,9 @@ const RL_CTX_LABELS={
   failCount:'连续失败次数',backoffMs:'退避等待',via:'取消来源',gen:'请求代号',
   since:'消息游标',items:'本次消息数',timeout:'是否超时',canceled:'是否取消',
   main:'主线程回调',darwin:'系统通知',intervalSec:'间隔',attempt:'尝试次数',
-  ageSec:'持续秒数',screen:'屏幕状态',pid:'进程号',action:'动作',level:'级别'
+  ageSec:'持续秒数',screen:'屏幕状态',screenBasis:'屏幕判断依据',pid:'进程号',
+  http:'HTTP状态',prefAgeSec:'插件配置更新距今',gapSec:'调度间隔',
+  action:'动作',level:'级别'
 };
 const RL_NET_NAMES={wifi:'WiFi',cell:'蜂窝网络',cellular:'蜂窝网络',vpn:'VPN',other:'其他网络',unknown:'未知'};
 const RL_APP_STATES={fg:'前台',bg:'后台',inactive:'非活动'};
