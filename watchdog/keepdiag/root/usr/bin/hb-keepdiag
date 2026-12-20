@@ -1,0 +1,325 @@
+#!/bin/sh
+# HB KeepDiag 0.1.0 - 只读锁屏/网络/进程黑匣子。
+# 边界：不拉起微信、不 kill、不 SIGCONT、不操作微信消息；只写本地 JSONL，
+# 并在已有看门狗令牌或接入码时把新增诊断事件上传到 /api/robot/logs。
+PATH=/usr/bin:/bin:/usr/sbin:/sbin:/var/jb/usr/bin:/var/jb/bin
+export PATH
+
+VERSION="0.1.0"
+LABEL="com.hb.wxrobot.keepdiag"
+INTERVAL=20
+HEARTBEAT_EVERY=300
+MAX_UPLOAD=30
+
+PREF_DIRS="
+/var/mobile/Library/Preferences
+/rootfs/var/mobile/Library/Preferences
+/var/jb/var/mobile/Library/Preferences
+"
+
+choose_dir() {
+    seen=""
+    for d in $PREF_DIRS; do
+        mkdir -p "$d" 2>/dev/null || continue
+        [ -w "$d" ] || continue
+        ik=$(stat -c '%d:%i' "$d" 2>/dev/null || stat -f '%d:%i' "$d" 2>/dev/null)
+        [ -n "$ik" ] || ik="$d"
+        case " $seen " in *" $ik "*) continue ;; esac
+        seen="$seen $ik"
+        echo "$d"
+        return 0
+    done
+    return 1
+}
+
+if [ -n "$HB_KEEPDIAG_DIR" ]; then
+    mkdir -p "$HB_KEEPDIAG_DIR" 2>/dev/null || exit 0
+    DIR="$HB_KEEPDIAG_DIR"
+else
+    DIR=$(choose_dir) || exit 0
+fi
+LOG="$DIR/com.hb.wxrobot.keepdiag.jsonl"
+STATE="$DIR/.hb-keepdiag.state"
+CURSOR="$DIR/.hb-keepdiag.cursor"
+DEVICE_FILE="$DIR/.hb-keepdiag.device"
+UPLOAD_CFG="$DIR/com.hb.wxrobot.watchdog.conf"
+WD_TOKEN_CACHE="$DIR/.hbwxrobot-wd.token"
+WD_CFG_CACHE="$DIR/.hbwxrobot-wd.cfg.json"
+
+BUNDLE="com.tencent.xin"
+if [ -f "$UPLOAD_CFG" ]; then
+    b=$(sed -n 's/^TARGET_BUNDLE=//p' "$UPLOAD_CFG" 2>/dev/null | tr -d ' "\r' | tail -1)
+    [ -n "$b" ] && BUNDLE="$b"
+fi
+
+now=$(date +%s)
+iso=$(date '+%Y-%m-%d %H:%M:%S')
+
+SCREEN="unknown"
+SCREEN_BASIS=""
+detect_screen() {
+    command -v ioreg >/dev/null 2>&1 || { SCREEN_BASIS="no_ioreg"; return; }
+    pm=$(ioreg -n IOPMrootDomain 2>/dev/null)
+    [ -n "$pm" ] || { SCREEN_BASIS="no_iopm"; return; }
+    dps=$(printf '%s\n' "$pm" | grep -oE '"DisplayPowerState"[[:space:]]*=[[:space:]]*[0-9A-Za-z]+' | head -1 | sed -E 's/.*=[[:space:]]*//')
+    case "$dps" in
+        0|No|no|false|False) SCREEN="off"; SCREEN_BASIS="dps0"; return ;;
+        [1-9]*|Yes|yes|true|True) SCREEN="on"; SCREEN_BASIS="dps$dps"; return ;;
+    esac
+    cur=$(printf '%s\n' "$pm" | grep -oE '"CurrentPowerState"[[:space:]]*=[[:space:]]*[0-9]+' | grep -oE '[0-9]+$' | head -1)
+    if [ -n "$cur" ]; then
+        if [ "$cur" = "0" ]; then SCREEN="off"; else SCREEN="on"; fi
+        SCREEN_BASIS="cur$cur"
+    else
+        SCREEN_BASIS="unknown_power"
+    fi
+}
+
+pid_by_label() {
+    launchctl list 2>/dev/null | awk -v b="$BUNDLE" \
+        '$1 ~ /^[0-9]+$/ && ($3==b || index($3,b".")==1) {print $1; exit}'
+}
+
+wechat_pid() {
+    p=$(pid_by_label)
+    case "$p" in ''|*[!0-9]*) p="" ;; esac
+    if [ -z "$p" ]; then
+        p=$(pgrep -x WeChat 2>/dev/null | head -1)
+        case "$p" in ''|*[!0-9]*) p="" ;; esac
+    fi
+    echo "$p"
+}
+
+find_server_base() {
+    base=""
+    if [ -f "$UPLOAD_CFG" ]; then
+        base=$(sed -n 's/^SERVER_BASE=//p' "$UPLOAD_CFG" 2>/dev/null | tr -d ' "\r' | tail -1)
+    fi
+    if [ -z "$base" ]; then
+        for f in \
+            "$DIR"/com.hb.wxrobot.plist \
+            /var/mobile/Containers/Data/Application/*/Library/Preferences/com.hb.wxrobot.plist \
+            /var/mobile/Containers/Shared/AppGroup/*/Library/Preferences/com.hb.wxrobot.plist \
+            /rootfs/var/mobile/Containers/Data/Application/*/Library/Preferences/com.hb.wxrobot.plist; do
+            [ -f "$f" ] || continue
+            base=$(grep -a -oE 'https?://[0-9A-Za-z._:-]+' "$f" 2>/dev/null | head -1)
+            [ -n "$base" ] && break
+        done
+    fi
+    printf '%s' "$base" | sed 's#/\+$##'
+}
+
+find_newest_plugin_pref() {
+    newest=""
+    newest_mt=0
+    for f in \
+        "$DIR"/com.hb.wxrobot.plist \
+        /var/mobile/Containers/Data/Application/*/Library/Preferences/com.hb.wxrobot.plist \
+        /var/mobile/Containers/Shared/AppGroup/*/Library/Preferences/com.hb.wxrobot.plist \
+        /rootfs/var/mobile/Containers/Data/Application/*/Library/Preferences/com.hb.wxrobot.plist; do
+        [ -f "$f" ] || continue
+        mt=$(stat -f '%m' "$f" 2>/dev/null || stat -c '%Y' "$f" 2>/dev/null || echo 0)
+        case "$mt" in ''|*[!0-9]*) mt=0 ;; esac
+        if [ "$mt" -gt "$newest_mt" ]; then newest_mt=$mt; newest=$f; fi
+    done
+    echo "$newest_mt"
+}
+
+http_code="000"
+cost_ms=""
+net_state="skip"
+check_network() {
+    base=$(find_server_base)
+    curl_bin=""
+    for c in /usr/bin/curl /var/jb/usr/bin/curl /rootfs/usr/bin/curl; do
+        [ -x "$c" ] && curl_bin="$c" && break
+    done
+    if [ -z "$base" ] || [ -z "$curl_bin" ]; then
+        net_state="skip"
+        return
+    fi
+    out=$("$curl_bin" -m 3 --connect-timeout 2 -s -o /dev/null \
+        -w '%{http_code} %{time_total}' "$base/api/robot/health" 2>/dev/null)
+    http_code=$(printf '%s' "$out" | awk '{print $1}')
+    t=$(printf '%s' "$out" | awk '{print $2}')
+    case "$http_code" in ''|*[!0-9]*) http_code="000" ;; esac
+    if [ -n "$t" ]; then
+        cost_ms=$(awk -v x="$t" 'BEGIN{ if (x+0>0) printf "%d", x*1000; }' 2>/dev/null)
+    fi
+    if [ "$http_code" -ge 200 ] && [ "$http_code" -lt 500 ]; then
+        net_state="ok"
+    else
+        net_state="fail"
+    fi
+}
+
+extra_fields() {
+    printf '"screen":"%s","screenBasis":"%s","pid":"%s","net":"%s","http":"%s"' \
+        "$SCREEN" "$SCREEN_BASIS" "$PID" "$net_state" "$http_code"
+    [ -n "$cost_ms" ] && printf ',"costMs":%s' "$cost_ms"
+    if [ -n "$pref_age" ]; then printf ',"prefAgeSec":%s' "$pref_age"; fi
+    if [ -n "$gap_sec" ]; then printf ',"gapSec":%s' "$gap_sec"; fi
+}
+
+emit() {
+    event=$1
+    level=${2:-info}
+    {
+        printf '{"ts":"%s","level":"%s","event":"keepdiag_%s","epoch":%s,' \
+            "$iso" "$level" "$event" "$now"
+        extra_fields
+        printf '}\n'
+    } >> "$LOG" 2>/dev/null || true
+    chmod 644 "$LOG" 2>/dev/null || true
+}
+
+# 简单限流：异常翻转即时记录，周期心跳 5 分钟一次；调度大间隔单独记录。
+LAST_SCREEN=""; LAST_PID=""; LAST_NET=""; LAST_HEARTBEAT=0; LAST_LOOP=0; STARTED=0
+if [ -f "$STATE" ]; then
+    # shellcheck disable=SC1090
+    . "$STATE" 2>/dev/null || true
+fi
+
+gap_sec=""
+case "$LAST_LOOP" in ''|*[!0-9]*) LAST_LOOP=0 ;; esac
+if [ "$LAST_LOOP" -gt 0 ]; then
+    g=$((now - LAST_LOOP))
+    if [ "$g" -ge $((INTERVAL * 2 + 10)) ]; then gap_sec=$g; fi
+fi
+
+detect_screen
+PID=$(wechat_pid)
+pref_mt=$(find_newest_plugin_pref)
+pref_age=""
+case "$pref_mt" in ''|*[!0-9]*) ;; *) [ "$pref_mt" -gt 0 ] && pref_age=$((now - pref_mt)) ;; esac
+check_network
+
+pid_state="down"
+[ -n "$PID" ] && pid_state="up"
+
+if [ "$STARTED" != "1" ]; then
+    emit start
+    STARTED=1
+else
+    [ -n "$gap_sec" ] && emit schedule_gap warn
+    if [ -n "$SCREEN" ] && [ "$SCREEN" != "unknown" ] && [ "$SCREEN" != "$LAST_SCREEN" ]; then
+        emit "screen_$SCREEN"
+    fi
+    if [ "$pid_state" != "$LAST_PID_STATE" ]; then
+        emit "wechat_$pid_state" "$([ "$pid_state" = up ] && echo info || echo warn)"
+    elif [ "$pid_state" = "up" ] && [ "$PID" != "$LAST_PID" ]; then
+        emit wechat_pid_change
+    fi
+    if [ "$net_state" != "skip" ] && [ "$net_state" != "$LAST_NET" ]; then
+        emit "server_$net_state" "$([ "$net_state" = ok ] && echo info || echo warn)"
+    fi
+fi
+
+if [ $((now - LAST_HEARTBEAT)) -ge "$HEARTBEAT_EVERY" ]; then
+    emit heartbeat
+    LAST_HEARTBEAT=$now
+fi
+
+{
+    echo "STARTED=1"
+    echo "LAST_SCREEN=$SCREEN"
+    echo "LAST_PID_STATE=$pid_state"
+    echo "LAST_PID=$PID"
+    echo "LAST_NET=$net_state"
+    echo "LAST_HEARTBEAT=$LAST_HEARTBEAT"
+    echo "LAST_LOOP=$now"
+} > "$STATE.tmp.$$" 2>/dev/null && mv "$STATE.tmp.$$" "$STATE" 2>/dev/null
+chmod 644 "$STATE" 2>/dev/null || true
+
+# 日志超过 2MB 只保留最后约 500 行，避免长期占空间。
+if [ -f "$LOG" ]; then
+    sz=$(stat -f '%z' "$LOG" 2>/dev/null || stat -c '%s' "$LOG" 2>/dev/null || echo 0)
+    case "$sz" in ''|*[!0-9]*) sz=0 ;; esac
+    if [ "$sz" -gt 2097152 ]; then
+        tail -500 "$LOG" > "$LOG.tmp" 2>/dev/null && mv "$LOG.tmp" "$LOG"
+        echo 0 > "$CURSOR" 2>/dev/null || true
+    fi
+fi
+
+upload_logs() {
+    [ -f "$LOG" ] || return 0
+    base=$(find_server_base)
+    [ -n "$base" ] || return 0
+    curl_bin=""
+    for c in /usr/bin/curl /var/jb/usr/bin/curl /rootfs/usr/bin/curl; do
+        [ -x "$c" ] && curl_bin="$c" && break
+    done
+    [ -n "$curl_bin" ] || return 0
+
+    token=""
+    if [ -s "$WD_TOKEN_CACHE" ]; then
+        token=$(cat "$WD_TOKEN_CACHE" 2>/dev/null)
+    fi
+    if [ -z "$token" ]; then
+        code=$(sed -n 's/^WATCHDOG_CODE=//p' "$UPLOAD_CFG" 2>/dev/null | tr -d ' "\r' | tail -1)
+        if [ -n "$code" ]; then
+            resp=$(printf '{"code":"%s"}' "$code" | "$curl_bin" -m 8 -s \
+                -H 'Content-Type: application/json' --data-binary @- \
+                "$base/api/robot/token" 2>/dev/null)
+            token=$(printf '%s' "$resp" | sed -n 's/.*"token":[ ]*"\([^"]*\)".*/\1/p')
+            if [ -n "$token" ]; then
+                printf '%s' "$token" > "$WD_TOKEN_CACHE" 2>/dev/null
+                chmod 600 "$WD_TOKEN_CACHE" 2>/dev/null || true
+            fi
+        fi
+    fi
+    [ -n "$token" ] || return 0
+
+    offset=0
+    if [ -s "$CURSOR" ]; then
+        offset=$(cat "$CURSOR" 2>/dev/null)
+        case "$offset" in ''|*[!0-9]*) offset=0 ;; esac
+    fi
+    size=$(stat -f '%z' "$LOG" 2>/dev/null || stat -c '%s' "$LOG" 2>/dev/null || echo 0)
+    if [ "$offset" -gt "$size" ]; then offset=0; fi
+
+    chunk=$(tail -c +$((offset + 1)) "$LOG" 2>/dev/null | head -n "$MAX_UPLOAD")
+    [ -n "$chunk" ] || return 0
+    bytes=$(printf '%s\n' "$chunk" | wc -c | tr -d ' ')
+
+    if [ ! -s "$DEVICE_FILE" ]; then
+        rnd=$(awk 'BEGIN{srand();printf "%08x",rand()*4294967295}' 2>/dev/null)
+        [ -z "$rnd" ] && rnd=$(date +%s)
+        printf 'keepdiag-%s' "$(printf '%s' "$rnd" | cut -c1-12)" > "$DEVICE_FILE" 2>/dev/null
+        chmod 600 "$DEVICE_FILE" 2>/dev/null || true
+    fi
+    device=$(cat "$DEVICE_FILE" 2>/dev/null)
+    [ -n "$device" ] || device="keepdiag-unknown"
+
+    body="$DIR/.hb-keepdiag.upload.$$.json"
+    {
+        printf '{"source":"watchdog","deviceId":"%s","model":"iPhone","appVersion":"%s","events":[' "$device" "$VERSION"
+        printf '%s' "$chunk" | paste -sd, -
+        printf ']}'
+    } > "$body" 2>/dev/null
+
+    resp=$("$curl_bin" -m 10 -s -H 'Content-Type: application/json' \
+        -H "Authorization: Bearer $token" --data-binary @"$body" \
+        "$base/api/robot/logs" 2>/dev/null)
+    rm -f "$body" 2>/dev/null || true
+
+    case "$resp" in
+        *'"ok":true'*|*'"ok": true'*)
+            echo $((offset + bytes)) > "$CURSOR" 2>/dev/null || true
+            chmod 600 "$CURSOR" 2>/dev/null || true
+            ;;
+    esac
+}
+
+# launchd 每 20 秒启动一次；上传最多同步占用 10 秒，失败不影响下一轮。
+last_upload=0
+if [ -f "$DIR/.hb-keepdiag.upload.ts" ]; then
+    last_upload=$(cat "$DIR/.hb-keepdiag.upload.ts" 2>/dev/null)
+    case "$last_upload" in ''|*[!0-9]*) last_upload=0 ;; esac
+fi
+if [ $((now - last_upload)) -ge 60 ]; then
+    upload_logs
+    echo "$now" > "$DIR/.hb-keepdiag.upload.ts" 2>/dev/null || true
+fi
+
+exit 0
