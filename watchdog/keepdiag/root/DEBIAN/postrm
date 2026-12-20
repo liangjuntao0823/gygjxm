@@ -1,0 +1,15 @@
+#!/bin/sh
+PATH=/usr/bin:/bin:/usr/sbin:/sbin
+export PATH
+
+LABEL=com.hb.wxrobot.keepdiag
+PLIST=/Library/LaunchDaemons/$LABEL.plist
+LCTL=/bin/launchctl
+[ -x "$LCTL" ] || LCTL=/usr/bin/launchctl
+
+if [ -x "$LCTL" ]; then
+    "$LCTL" bootout "system/$LABEL" >/dev/null 2>&1 || true
+    "$LCTL" unload "$PLIST" >/dev/null 2>&1 || true
+fi
+rm -f "$PLIST" /rootfs/Library/LaunchDaemons/$LABEL.plist 2>/dev/null || true
+exit 0

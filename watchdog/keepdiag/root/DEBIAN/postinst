@@ -1,0 +1,40 @@
+#!/bin/sh
+PATH=/usr/bin:/bin:/usr/sbin:/sbin
+export PATH
+
+LABEL=com.hb.wxrobot.keepdiag
+PLIST=/Library/LaunchDaemons/$LABEL.plist
+PREF_R=/rootfs/var/mobile/Library/Preferences
+PREF_J=/var/mobile/Library/Preferences
+
+mkdir -p "$PREF_R" "$PREF_J" 2>/dev/null || true
+chmod 755 /usr/bin/hb-keepdiag 2>/dev/null || true
+chown root:wheel /usr/bin/hb-keepdiag 2>/dev/null || true
+chmod 644 "$PLIST" 2>/dev/null || true
+chown root:wheel "$PLIST" 2>/dev/null || true
+
+# RootHide 重启后由真实系统 launchd 扫描；复制失败不影响当前 launchctl 加载。
+if mkdir -p /rootfs/Library/LaunchDaemons 2>/dev/null; then
+    cp "$PLIST" /rootfs/Library/LaunchDaemons/$LABEL.plist 2>/dev/null || true
+    chmod 644 /rootfs/Library/LaunchDaemons/$LABEL.plist 2>/dev/null || true
+    chown root:wheel /rootfs/Library/LaunchDaemons/$LABEL.plist 2>/dev/null || true
+fi
+
+LCTL=/bin/launchctl
+[ -x "$LCTL" ] || LCTL=/usr/bin/launchctl
+if [ -x "$LCTL" ]; then
+    "$LCTL" bootout "system/$LABEL" >/dev/null 2>&1 || true
+    "$LCTL" unload "$PLIST" >/dev/null 2>&1 || true
+    "$LCTL" load -w "$PLIST" >/dev/null 2>&1 || true
+    "$LCTL" start "$LABEL" >/dev/null 2>&1 || true
+fi
+
+sleep 2
+for d in "$PREF_J" "$PREF_R"; do
+    [ -d "$d" ] || continue
+    touch "$d/com.hb.wxrobot.keepdiag.jsonl" 2>/dev/null || true
+    chown 501:501 "$d/com.hb.wxrobot.keepdiag.jsonl" 2>/dev/null || true
+    chmod 644 "$d/com.hb.wxrobot.keepdiag.jsonl" 2>/dev/null || true
+done
+
+exit 0

@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>com.hb.wxrobot.keepdiag</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>/bin/sh</string>
+		<string>/usr/bin/hb-keepdiag</string>
+	</array>
+	<key>RunAtLoad</key>
+	<true/>
+	<key>StartInterval</key>
+	<integer>20</integer>
+	<key>ThrottleInterval</key>
+	<integer>10</integer>
+	<key>StandardOutPath</key>
+	<string>/var/mobile/Library/Preferences/com.hb.wxrobot.keepdiag.launchd.out</string>
+	<key>StandardErrorPath</key>
+	<string>/var/mobile/Library/Preferences/com.hb.wxrobot.keepdiag.launchd.err</string>
+</dict>
+</plist>

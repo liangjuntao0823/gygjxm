@@ -1,0 +1,9 @@
+Package: com.hb.wxrobot.keepdiag
+Name: 微信锁屏黑匣子
+Version: 0.1.0
+Architecture: iphoneos-arm64e
+Description: 只读记录锁屏、微信进程、服务器连通性和 launchd 调度间隔；不拉起、不杀进程、不操作微信消息。RootHide 诊断组件。
+Maintainer: 房东本人
+Author: 房东本人
+Section: Tweaks
+Depends: firmware (>= 14.0)
