@@ -45,7 +45,7 @@ static NSString *const kRechargePending = @"rechargePending";
 static NSString *const kLastRecharge = @"lastRecharge";
 // 已发送成功但 ack 上报失败的消息 id，落盘后下次联网补报，避免服务端误判未送达。
 static NSString *const kPendingAcks = @"pendingAcks";
-static NSString *const kVersion    = @"0.5.21";
+static NSString *const kVersion    = @"0.5.22";
 // 0.5.14：功能开关（云端 features.*）读取；未下发时一律按开启，保证旧后台行为不变。
 static BOOL HBFeatureOn(NSString *name);
 // 同一条消息连续发送失败多少次后，本地游标先跳过，避免永久堵住后面的消息；
@@ -928,8 +928,14 @@ static BOOL HBSendTextWithAt(NSString *toUsr, NSString *text, NSString *atWxid) 
     NSString *me = HBSelfUsr();
     if (me.length) HBSet(wrap, @"m_nsFromUsr", me);
     if (atWxid.length && [toUsr hasSuffix:@"@chatroom"]) {
-        // 正文里的 @昵称 负责显示，at 列表尽量让微信生成真正的群成员提醒。
+        // 微信群 @ 的系统通知由消息源 XML 的 atuserlist 决定；m_nsAtUserList
+        // 作为不同微信版本的兼容字段。wxid 不写入日志。
         HBSet(wrap, @"m_nsAtUserList", @[atWxid]);
+        NSString *msgSource = [NSString stringWithFormat:
+            @"<msgsource><atuserlist>%@</atuserlist></msgsource>", atWxid];
+        HBSet(wrap, @"m_nsMsgSource", msgSource);
+        HBLog(@"群@发送字段已写入 atWxid=有 contentLen=%lu",
+              (unsigned long)text.length);
     }
 
     id mgr = HBMessageMgr();
@@ -3650,62 +3656,9 @@ static NSString *HBGroupSenderWxid(NSString *group, NSString *content, id wrap) 
     return nil;
 }
 
-static NSString *HBGroupMemberDisplayName(id member) {
-    if (!member) return nil;
-    for (NSString *key in @[@"m_nsRemark", @"m_nsGroupNickName",
-                            @"m_nsGroupDisplayName", @"m_nsDisplayName",
-                            @"m_nsNickName"]) {
-        @try {
-            id value = [member valueForKey:key];
-            if ([value isKindOfClass:[NSString class]] && [(NSString *)value length]) {
-                return value;
-            }
-        } @catch (__unused NSException *e) { }
-    }
-    @try {
-        if ([member respondsToSelector:@selector(getContactDisplayName)]) {
-            id value = ((id (*)(id, SEL))objc_msgSend)(
-                member, @selector(getContactDisplayName));
-            if ([value isKindOfClass:[NSString class]] && [(NSString *)value length]) {
-                return value;
-            }
-        }
-    } @catch (__unused NSException *e) { }
-    return nil;
-}
-
-static NSString *HBGroupMemberName(NSString *group, NSString *senderWxid) {
-    if (![group hasSuffix:@"@chatroom"] || !senderWxid.length) return nil;
-    @try {
-        Class cls = objc_getClass("CContact");
-        SEL sel = NSSelectorFromString(@"getChatRoomMemberWithoutMyself:");
-        if (!cls || ![cls respondsToSelector:sel]) return nil;
-        id members = ((id (*)(Class, SEL, NSString *))objc_msgSend)(cls, sel, group);
-        if (![members isKindOfClass:[NSArray class]]) return nil;
-        for (id member in (NSArray *)members) {
-            NSString *wxid = nil;
-            for (NSString *key in @[@"m_nsUsrName", @"m_nsUserName"]) {
-                @try {
-                    id value = [member valueForKey:key];
-                    if ([value isKindOfClass:[NSString class]] && [(NSString *)value length]) {
-                        wxid = value;
-                        break;
-                    }
-                } @catch (__unused NSException *e) { }
-            }
-            if ([wxid isEqualToString:senderWxid]) {
-                NSString *name = HBGroupMemberDisplayName(member);
-                if (name.length) return name;
-            }
-        }
-    } @catch (__unused NSException *e) { }
-    return nil;
-}
-
-static NSString *HBGroupSenderName(NSString *group, NSString *senderWxid, id wrap) {
+static NSString *HBGroupSenderName(NSString *senderWxid, id wrap) {
     (void)wrap;
     NSString *contact = HBContactName(senderWxid);
-    if (!contact.length) contact = HBGroupMemberName(group, senderWxid);
     if (!contact.length) return nil;
     // HBContactName 可能返回“备注(昵称)”；群里 @ 文案只放一个展示名。
     for (NSString *open in @[@"(", @"（"]) {
@@ -3722,6 +3675,7 @@ static BOOL HBGroupQuery(NSString *group, NSString *content, id wrap) {
     if (![content isKindOfClass:[NSString class]] || !content.length || content.length > 160) return NO;
 
     NSString *senderWxid = HBGroupSenderWxid(group, content, wrap) ?: @"";
+    NSString *senderName = HBGroupSenderName(senderWxid, wrap) ?: @"";
     id atList = nil;
     @try { atList = [wrap valueForKey:@"m_nsAtUserList"]; } @catch (__unused NSException *e) { }
     NSArray<NSString *> *names = HBSelfNames();
@@ -3751,10 +3705,6 @@ static BOOL HBGroupQuery(NSString *group, NSString *content, id wrap) {
     if (lastAt.count > 80) [lastAt removeAllObjects];
     lastAt[key] = [NSDate date];
 
-    // 群成员昵称查询只在确认 @ 命中且去重后执行，不参与、不影响 0.5.19 的识别判断。
-    NSString *senderName = HBGroupSenderName(group, senderWxid, wrap) ?: @"";
-    HBLog(@"群查询提交 senderWxid=%@ senderNameLen=%lu",
-          senderWxid.length ? @"有" : @"无", (unsigned long)senderName.length);
     NSMutableDictionary *queryBody = [@{@"groupId": group, @"text": content} mutableCopy];
     if (senderWxid.length) queryBody[@"senderWxid"] = senderWxid;
     if (senderName.length) queryBody[@"senderName"] = senderName;
@@ -3768,7 +3718,10 @@ static BOOL HBGroupQuery(NSString *group, NSString *content, id wrap) {
         if (![reply isKindOfClass:[NSString class]] || !reply.length) return;
         NSString *atWxid = obj[@"mentionWxid"];
         if (![atWxid isKindOfClass:[NSString class]] || !atWxid.length) atWxid = senderWxid;
-        if (atWxid.length && [reply hasPrefix:@"@"]) {
+        HBLog(@"麻将回复发送分支 atWxid=%@ replyAt=%d replyLen=%lu",
+              atWxid.length ? @"有" : @"无", [reply hasPrefix:@"@"],
+              (unsigned long)reply.length);
+        if (atWxid.length) {
             HBSendLongTextWithAt(group, reply, atWxid);
         } else {
             HBSendLongText(group, reply);
