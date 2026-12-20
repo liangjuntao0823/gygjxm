@@ -45,7 +45,7 @@ static NSString *const kRechargePending = @"rechargePending";
 static NSString *const kLastRecharge = @"lastRecharge";
 // 已发送成功但 ack 上报失败的消息 id，落盘后下次联网补报，避免服务端误判未送达。
 static NSString *const kPendingAcks = @"pendingAcks";
-static NSString *const kVersion    = @"0.5.22";
+static NSString *const kVersion    = @"0.5.23";
 // 0.5.14：功能开关（云端 features.*）读取；未下发时一律按开启，保证旧后台行为不变。
 static BOOL HBFeatureOn(NSString *name);
 // 同一条消息连续发送失败多少次后，本地游标先跳过，避免永久堵住后面的消息；
@@ -928,14 +928,8 @@ static BOOL HBSendTextWithAt(NSString *toUsr, NSString *text, NSString *atWxid) 
     NSString *me = HBSelfUsr();
     if (me.length) HBSet(wrap, @"m_nsFromUsr", me);
     if (atWxid.length && [toUsr hasSuffix:@"@chatroom"]) {
-        // 微信群 @ 的系统通知由消息源 XML 的 atuserlist 决定；m_nsAtUserList
-        // 作为不同微信版本的兼容字段。wxid 不写入日志。
+        // 正文里的 @昵称 负责显示，at 列表尽量让微信生成真正的群成员提醒。
         HBSet(wrap, @"m_nsAtUserList", @[atWxid]);
-        NSString *msgSource = [NSString stringWithFormat:
-            @"<msgsource><atuserlist>%@</atuserlist></msgsource>", atWxid];
-        HBSet(wrap, @"m_nsMsgSource", msgSource);
-        HBLog(@"群@发送字段已写入 atWxid=有 contentLen=%lu",
-              (unsigned long)text.length);
     }
 
     id mgr = HBMessageMgr();
@@ -3718,10 +3712,7 @@ static BOOL HBGroupQuery(NSString *group, NSString *content, id wrap) {
         if (![reply isKindOfClass:[NSString class]] || !reply.length) return;
         NSString *atWxid = obj[@"mentionWxid"];
         if (![atWxid isKindOfClass:[NSString class]] || !atWxid.length) atWxid = senderWxid;
-        HBLog(@"麻将回复发送分支 atWxid=%@ replyAt=%d replyLen=%lu",
-              atWxid.length ? @"有" : @"无", [reply hasPrefix:@"@"],
-              (unsigned long)reply.length);
-        if (atWxid.length) {
+        if (atWxid.length && [reply hasPrefix:@"@"]) {
             HBSendLongTextWithAt(group, reply, atWxid);
         } else {
             HBSendLongText(group, reply);
