@@ -898,10 +898,13 @@ class Engine:
             log.info("租户未开启云端值守，跳过 token=%s", mask_secret(token, 6, 4))
             return
         if not self.service_active(tenant):
+            first_expired = str(ts.get("last_error") or "") != "service_expired"
             ts["last_error"] = "service_expired"
             log.info("租户服务期已到，停止轮询 token=%s", mask_secret(token, 6, 4))
-            self._emit_event(token, "service_expired", False,
-                             len(tenant.get("meters") or []), "服务期限已到，续期后恢复")
+            # 定时 worker 会反复唤醒到期租户；只在刚到期时写一条事件，避免刷爆客户事件列表。
+            if first_expired:
+                self._emit_event(token, "service_expired", False,
+                                 len(tenant.get("meters") or []), "服务期限已到，续期后恢复")
             return
         settings = tenant.get("settings") if isinstance(tenant.get("settings"), dict) else {}
         open_id = str(settings.get("openId") or "").strip()

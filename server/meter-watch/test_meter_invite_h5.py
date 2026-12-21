@@ -203,6 +203,72 @@ def test_manage_settings_whitelist_and_local_remove(env):
     assert [m["uid"] for m in store.load_tenants()[rec["tenantToken"]]["meters"]] == ["010402"]
 
 
+def test_room_remarks_are_saved_and_preserved_when_adding_meters(env):
+    store, _, svc = env
+    _, code = svc.invites.create_invite("房号客户", "1m")
+    activated = svc.activate({
+        "code": code,
+        "queryLink": "http://x/?openId=openid-test",
+        "uids": ["010401", "010402"],
+        "rooms": {"010401": "101房", "010402": "102房"},
+    })
+    assert activated["ok"] is True, activated
+    token = activated["manageToken"]
+    rec, _, err = svc.require_manage(token)
+    assert err is None
+    ttoken = rec["tenantToken"]
+
+    meters = store.load_tenants()[ttoken]["meters"]
+    assert {m["uid"]: m["room"] for m in meters} == {
+        "010401": "101房", "010402": "102房",
+    }
+
+    # 平台后来多了一块表；拉取新增时不能用空备注覆盖已有房号。
+    def more_items(query_link):
+        return "openid-test", [
+            {"uid": "010401", "bindId": "b1"},
+            {"uid": "010402", "bindId": "b2"},
+            {"uid": "010403", "bindId": "b3"},
+        ]
+
+    svc.platform_items = more_items
+    added = svc.add_meters_from_platform(ttoken)
+    assert added["ok"] is True
+    assert added["added"] == ["010403"]
+    rooms = {m["uid"]: m["room"] for m in store.load_tenants()[ttoken]["meters"]}
+    assert rooms["010401"] == "101房"
+    assert rooms["010402"] == "102房"
+    assert rooms["010403"] == ""
+
+    state = svc.public_manage_state(rec, store.load_tenants()[ttoken], {"meters": []})
+    by_uid = {m["uid"]: m for m in state["meters"]}
+    assert by_uid["010401"]["room"] == "101房"
+    assert by_uid["010401"]["roomSource"] == "manual"
+
+
+def test_admin_rows_include_masked_identity_and_poll_state(env):
+    store, _, svc = env
+    _, code = svc.invites.create_invite("后台客户", "1m")
+    activated = svc.activate({
+        "code": code,
+        "queryLink": "http://x/?openId=openid-secret-123456",
+        "uids": ["010401"],
+        "rooms": {"010401": "201房"},
+    })
+    assert activated["ok"] is True, activated
+    ttoken = svc.invites.find_by_code(code)["tenantToken"]
+    state_doc = store.load_state_doc()
+    state_doc["tenants"][ttoken] = {"last_ok_at": 1_700_000_000, "last_error": ""}
+    store.save_state_doc(state_doc)
+
+    row = svc.admin_rows()[0]
+    assert row["meterCount"] == 1
+    assert row["openIdMasked"]
+    assert "openid-secret-123456" not in str(row)
+    assert row["lastOkAt"] == 1_700_000_000
+    assert "notify" in row
+
+
 def test_renewal_extends_service_and_revoked_manage_token_stops(env):
     store, _, svc = env
     _, code1 = svc.invites.create_invite("王五", "1m")
@@ -252,8 +318,18 @@ def test_alert_delivery_is_mirrored_to_invite_event_log(tmp_path):
     assert "低电量" in alert_events[0][4]
 
 
-def test_service_expiry_stops_engine_but_keeps_data():
+def test_service_expiry_stops_engine_but_keeps_data(tmp_path):
     now = 1_000_000.0
     assert mw.Engine.service_active({"service_expires_at": 0}, now) is True
     assert mw.Engine.service_active({"service_expires_at": now + 1}, now) is True
     assert mw.Engine.service_active({"service_expires_at": now - 1}, now) is False
+
+    engine = mw.Engine(mw.Store(tmp_path))
+    events = []
+    engine.event_sink = lambda *args: events.append(args)
+    tenant = {"enabled": True, "service_expires_at": now - 1, "meters": []}
+    state = {}
+    engine.run_tenant("expired-token", {}, tenant, state, False)
+    engine.run_tenant("expired-token", {}, tenant, state, False)
+    assert state["last_error"] == "service_expired"
+    assert [e[1] for e in events if e[1] == "service_expired"] == ["service_expired"]
