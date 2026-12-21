@@ -145,12 +145,36 @@ async function loadRobot(){
         +`群号尾 ${tail}`
         +(d.houseGroupUpdatedAt?` · 更新于 ${d.houseGroupUpdatedAt}`:'')
         +(d.houseGroupSource==='plugin'?'（插件抓取）':d.houseGroupSource==='admin'?'（后台修改）':'');
+      // 群 ID 合法但最近发不出去：同样标红，并给出失败原因与时间。
+      const failAt=d.houseGroupLastFailAt||'';
+      const failTs=failAt?Date.parse(failAt.replace(' ','T')):NaN;
+      const recentFail=!isNaN(failTs)&&(Date.now()-failTs)<86400000;
+      if(recentFail){
+        $('robot-house-group').classList.add('invalid');
+        const why=d.houseGroupLastFailReason?`（${esc(d.houseGroupLastFailReason)}）`:'';
+        houseMeta.innerHTML=`<span style="color:var(--red)">群 ID 没问题是群名对不上：最近一次发送失败`
+          +`${d.houseGroupLastFailCount?`，连败 ${esc(String(d.houseGroupLastFailCount))} 次`:''}${why}`
+          +` · ${esc(failAt)}。先确认机器人还在群里、群没解散或被踢，再点「测试房源群」。</span>`;
+      }
     }else{
       houseMeta.textContent='所有房源动态都发到这个群；插件抓群后自动同步，也可在这里手工填。';
     }
   }
   if($('robot-wxid'))$('robot-wxid').value=d.robotWxId||'';
   if($('robot-name'))$('robot-name').value=d.robotName||'';
+  // 插件自己上报的“我是谁”：只读一行，和上面的可编辑展示字段分开，避免把上报值当配置保存。
+  if($('robot-self')){
+    const rs=d.robotSelf||{};
+    if(rs.name||rs.wxidMasked){
+      $('robot-self').style.display='';
+      $('robot-self').innerHTML='<b>插件实际上报的机器人：</b>'+esc(rs.name||'（没取到昵称）')
+        +(rs.wxidMasked?`（${esc(rs.wxidMasked)}）`:'')
+        +(rs.at?`<span class="subtitle"> · 最后上报 ${esc(rs.at)}</span>`:'')
+        +'<div class="subtitle" style="margin-top:4px">这条由手机插件自己上报，不用手填；昵称取的是机器人微信当前昵称。</div>';
+    }else{
+      $('robot-self').style.display='none';$('robot-self').innerHTML='';
+    }
+  }
   renderRobotUsers(d.users||[]);
   const online=!!q.online;
   const age=Number(q.pullAgeSec??-1);
@@ -178,7 +202,7 @@ async function loadRobot(){
     <span class="tag ${q.pending?'a':'g'}">待拉 ${q.pending||0} 条</span>
     <span class="tag gray">累计 ${q.total||0} · 已送达 ${q.delivered||0}</span>
     <span class="muted">${q.lastPullAt?'最近拉取：'+esc(q.lastPullAt)+'（'+ageText+'）'+(q.lastPullIp?' · '+esc(q.lastPullIp):''):'还没有插件拉取过'}</span></div>
-    <div class="subtitle" style="margin-top:6px">房源动态只进上方播报群；电表、经营、待办、系统通知直接私聊给用户绑定的微信。超过 ${Math.max(1,Math.floor(Number(q.offlineAfterSec||180)/60))} 分钟没拉取判掉线。</div>`;
+    <div class="subtitle" style="margin-top:6px">房源动态只进上方播报群；电表、经营、待办、系统通知直接私聊给用户绑定的微信。超过 ${Math.max(1,Math.floor(Number(q.offlineAfterSec||900)/60))} 分钟没拉取判掉线。</div>`;
 
 }
 function renderRobotUsers(users){
@@ -234,6 +258,288 @@ async function testRobotAdmin(){
   else toast(r.message||r.error||'入队失败',true);
 }
 $('robot-refresh').onclick=loadRobot;
+
+/* ===== 机器人云端配置 + 设备日志 ===== */
+let rcLoaded=false;
+function rcSet(id,v){const el=$(id);if(!el)return;if(el.type==='checkbox'){el.checked=!!v;}else{el.value=(v===undefined||v===null)?'':v;}}
+async function loadCloudConfig(){
+  const msg=$('rc-msg');if(msg)msg.textContent='加载中…';
+  try{
+    const d=await api('/admin/api/robot/cloud-config');
+    if(!d||!d.ok)throw new Error((d&&d.error)||'读取失败');
+    rcSet('rc-poll',d.pollIntervalSec);
+    rcSet('rc-offline-min',Math.round(Number(d.offlineAfterSec||900)/60));
+    rcSet('rc-fallback-sec',d.unclaimedFallbackSec);
+    const net=d.network||{};
+    rcSet('rc-net-timeout',net.timeoutSec);
+    rcSet('rc-net-resource',net.resourceTimeoutSec);
+    rcSet('rc-net-force',net.forceCancelSec);
+    rcSet('rc-net-fg',net.foregroundCancelSec);
+    rcSet('rc-net-backoff',(net.pullBackoffSec||[1,2,5,10]).join(','));
+    rcSet('rc-net-outage-count',net.outageFailCount);
+    rcSet('rc-net-outage-alert',net.outageAlertSec);
+    $('rc-net-kick').checked=net.networkChangeKick!==false;
+    rcSet('rc-level',(d.log||{}).level);
+    rcSet('rc-retain',(d.log||{}).retainDays);
+    rcSet('rc-batch',(d.log||{}).batchMax);
+    rcSet('rc-flush',(d.log||{}).flushSec);
+    $('rc-log-upload').checked=(d.log||{}).upload!==false;
+    $('rc-wd-upload').checked=(d.watchdog||{}).uploadLogs!==false;
+    $('rc-wd-alert').checked=(d.watchdog||{}).alertPush===true;
+    $('rc-wd-screen').checked=(d.watchdog||{}).screenOffRelaunch===true;
+    $('rc-feat-card').checked=(d.features||{}).groupCard!==false;
+    $('rc-feat-nick').checked=(d.features||{}).nickReport!==false;
+    $('rc-feat-serial').checked=(d.features||{}).serialSend!==false;
+    $('rc-backoff').value=((d.backoffSec||[]).join(' / '))+' 秒';
+    const dbg=(d.debug||{});
+    rcSet('rc-debug-devices',(dbg.devices||[]).join(', '));
+    rcSet('rc-debug-until',dbg.until||'');
+    if(msg)msg.textContent='';
+    rcLoaded=true;
+  }catch(e){if(msg)msg.textContent='读取失败：'+(e.message||e);}
+}
+async function saveCloudConfig(){
+  const msg=$('rc-msg');if(msg)msg.textContent='保存中…';
+  const body={config:{
+    pollIntervalSec:Number($('rc-poll').value),
+    offlineAfterSec:Math.round(Number($('rc-offline-min').value||15)*60),
+    unclaimedFallbackSec:Number($('rc-fallback-sec').value||20),
+    network:{
+      timeoutSec:Number($('rc-net-timeout').value),
+      resourceTimeoutSec:Number($('rc-net-resource').value),
+      forceCancelSec:Number($('rc-net-force').value),
+      foregroundCancelSec:Number($('rc-net-fg').value),
+      pullBackoffSec:String($('rc-net-backoff').value||'')
+        .split(/[,\s]+/).filter(Boolean).map(Number),
+      outageFailCount:Number($('rc-net-outage-count').value),
+      outageAlertSec:Number($('rc-net-outage-alert').value),
+      networkChangeKick:$('rc-net-kick').checked
+    },
+    log:{level:$('rc-level').value,upload:$('rc-log-upload').checked,
+         batchMax:Number($('rc-batch').value),flushSec:Number($('rc-flush').value),
+         retainDays:Number($('rc-retain').value)},
+    watchdog:{uploadLogs:$('rc-wd-upload').checked,alertPush:$('rc-wd-alert').checked,
+              screenOffRelaunch:$('rc-wd-screen').checked},
+    features:{groupCard:$('rc-feat-card').checked,nickReport:$('rc-feat-nick').checked,
+              serialSend:$('rc-feat-serial').checked},
+    debug:{devices:String($('rc-debug-devices').value||'').split(/[,\s]+/).filter(Boolean),
+           until:String($('rc-debug-until').value||'').trim()}
+  }};
+  try{
+    const d=await api('/admin/api/robot/cloud-config',{method:'POST',body:JSON.stringify(body)});
+    if(d&&d.ok){
+      if(msg)msg.textContent='已保存 v'+d.configVersion+((d.ignored&&d.ignored.length)?('；忽略非法项：'+d.ignored.join(',')):'');
+      toast('机器人云端配置已保存');loadCloudConfig();
+    }else if(msg){msg.textContent='保存失败：'+((d&&d.error)||'未知错误');}
+  }catch(e){if(msg)msg.textContent='保存失败：'+(e.message||e);}
+}
+function rlLevelTag(lv){const m={error:'r',warn:'a',info:'g',debug:'gray'};return '<span class="tag '+(m[lv]||'gray')+'">'+esc(lv||'info')+'</span>';}
+const RL_EVENT_NAMES={
+  watchdog_action:'看门狗动作（旧格式）',
+  watchdog_alive_ok:'看门狗：在岗检查',
+  watchdog_alive_skip:'看门狗：心跳暂停',
+  watchdog_relaunch:'看门狗：拉起微信',
+  plugin_log:'插件日志',
+  plugin_debug:'插件调试',
+  ka_session_fail:'静音保活会话失败',
+  bg_expire:'后台运行时间即将到期',
+  ka_state:'静音保活状态',
+  ka_play_fail:'静音保活播放失败',
+  sys_lock:'收到系统锁屏信号',
+  app_resign:'微信失去焦点',
+  protected_lock:'系统数据已锁定（锁屏）',
+  protected_unlock:'系统数据已解锁（亮屏解锁）',
+  lock_monitor_on:'锁屏监听已启动',
+  app_bg:'微信进入后台',
+  app_fg:'微信回到前台',
+  net_change:'网络类型变化',
+  poll_watchdog_kick:'轮询看门狗触发补拉',
+  hb:'轮询心跳状态',
+  poll_net_metrics:'网络请求耗时',
+  poll_net_metrics_warn:'网络请求过慢',
+  poll_net_kick:'网络恢复后立即补拉',
+  poll_network_cancel:'网络切换，作废旧请求',
+  poll_force_cancel:'请求超时，强制取消',
+  poll_dispatch_force_cancel:'超时兜底，强制取消',
+  poll_foreground_cancel:'回到前台，作废旧请求',
+  poll_outage:'连续拉取失败（疑似断网）',
+  poll_abandon:'作废旧拉取请求',
+  poll_start:'开始拉取消息',
+  poll_stale_callback:'收到过期请求回调',
+  poll_fail:'拉取消息失败',
+  poll_ok:'拉取消息成功'
+};
+const RL_CTX_LABELS={
+  kaPlaying:'静音保活播放中',playing:'播放中',protected:'系统数据可访问',
+  net:'网络',state:'App状态',polling:'轮询中',pollAge:'距上次轮询',
+  lastOkAge:'距上次成功',retry:'重试时间',bgRemain:'iOS后台剩余时间',
+  costMs:'耗时',httpcode:'HTTP状态码',errcode:'系统错误码',domain:'错误来源',
+  code:'状态码',from:'原网络',to:'当前网络',reason:'原因',expensive:'计费网络',
+  failCount:'连续失败次数',backoffMs:'退避等待',via:'取消来源',gen:'请求代号',
+  since:'消息游标',items:'本次消息数',timeout:'是否超时',canceled:'是否取消',
+  main:'主线程回调',darwin:'系统通知',intervalSec:'间隔',attempt:'尝试次数',
+  ageSec:'持续秒数',screen:'屏幕状态',pid:'进程号',action:'动作',level:'级别'
+};
+const RL_NET_NAMES={wifi:'WiFi',cell:'蜂窝网络',cellular:'蜂窝网络',vpn:'VPN',other:'其他网络',unknown:'未知'};
+const RL_APP_STATES={fg:'前台',bg:'后台',inactive:'非活动'};
+const RL_REASON_NAMES={
+  path_recover:'网络恢复',path_switch:'网络切换',foreground:'回到前台',
+  dispatch_after:'超时兜底',timeout:'请求超时',network_change:'网络变化'
+};
+const RL_BOOL_KEYS={
+  kaPlaying:1,playing:1,protected:1,polling:1,expensive:1,
+  timeout:1,canceled:1,main:1
+};
+function rlEventName(r){
+  const ev=String(r.event||'');
+  return RL_EVENT_NAMES[ev]||ev;
+}
+function rlCtxValue(k,v){
+  if(v===null||v===undefined||v==='')return '';
+  const key=String(k||'');
+  if(typeof v==='boolean')return v?'是':'否';
+  if(RL_BOOL_KEYS[key]&&(v===1||v===0||v==='1'||v==='0'))return Number(v)?'是':'否';
+  if(key==='net'||key==='from'||key==='to')return RL_NET_NAMES[String(v)]||String(v);
+  if(key==='state')return RL_APP_STATES[String(v)]||String(v);
+  if(key==='reason')return RL_REASON_NAMES[String(v)]||String(v);
+  if(key==='via')return RL_REASON_NAMES[String(v)]||String(v);
+  if(typeof v==='number'||/^-?\d+(\.\d+)?$/.test(String(v))){
+    if(/Ms$/.test(key))return v+' 毫秒';
+    if(/(Sec|Age|Remain)$/.test(key))return v+' 秒';
+  }
+  if(typeof v==='object')return JSON.stringify(v);
+  return String(v);
+}
+function rlCtxPairs(r){
+  if(!r||!r.ctx)return [];
+  let o=null;
+  try{o=(typeof r.ctx==='string')?JSON.parse(r.ctx):r.ctx;}catch(e){return [String(r.ctx)];}
+  if(!o||typeof o!=='object')return [String(r.ctx)];
+  const skip=['ts','time','level','event','action','type','msg','message','text',
+              'source','device','deviceId','appVersion','version','osVersion','wxName','model'];
+  const out=[];
+  Object.keys(o).forEach(function(k){
+    if(skip.indexOf(k)>=0)return;
+    const text=rlCtxValue(k,o[k]);
+    if(text==='')return;
+    out.push((RL_CTX_LABELS[k]||k)+'：'+text);
+  });
+  return out;
+}
+function rlCtxText(r){return rlCtxPairs(r).join(' · ');}
+// 看门狗旧包把整条 JSON 当内容传上来，人看不懂；这里翻成一句大白话。
+function rlDetail(r){
+  const ev=String(r.event||''),msg=String(r.msg||''),src=String(r.source||'');
+  if(ev==='watchdog_action'||(src==='watchdog'&&msg.trim().charAt(0)==='{')){
+    let o=null;try{o=JSON.parse(msg);}catch(e){o=null;}
+    if(o&&typeof o==='object'){
+      const act=String(o.action||''),res=String(o.result||'ok');
+      const age=Number(o.age||0),pid=Number(o.pid||0),reason=String(o.reason||'');
+      let txt='';
+      if(act==='alive_ok')txt='微信运行正常，心跳 '+age+' 秒，没动手';
+      else if(act==='alive_skip')txt='微信进程还在'+(pid?'（pid '+pid+'）':'')+'，心跳暂停 '+age+' 秒；没杀、也没抢前台';
+      else if(act==='relaunch')txt='微信不在运行，'+(res==='ok'?'亮屏已自动拉起成功':'拉起失败（launcher 没起来）')+'，当时心跳中断 '+age+' 秒';
+      else txt='看门狗动作：'+(act||'未知')+'（结果 '+res+(reason?'，原因 '+reason:'')+'）';
+      return esc(txt)+'<div class="subtitle">'+esc(String(o.ts||''))+' · 构建 '+esc(String(o.build||'-'))+'</div>';
+    }
+    return esc(msg);
+  }
+  return esc(msg)+rlCtxExtra(r);
+}
+function rlCtxExtra(r){
+  const text=rlCtxText(r);
+  return text ? '<div class="subtitle">'+esc(text)+'</div>' : '';
+}
+async function loadRobotLogs(){
+  const cnt=$('rl-count');if(cnt)cnt.textContent='查询中…';
+  const p=new URLSearchParams();
+  const src=$('rl-source').value,lv=$('rl-level').value,q=$('rl-q').value.trim(),dt=$('rl-date').value;
+  if(src)p.set('source',src);if(lv)p.set('level',lv);if(q)p.set('q',q);if(dt)p.set('date',dt);
+  p.set('limit','300');
+  try{
+    const d=await api('/admin/api/robot/logs?'+p.toString());
+    if(!d||!d.ok)throw new Error((d&&d.error)||'查询失败');
+    if(cnt)cnt.textContent='共 '+d.count+' 条（上限300，默认近7天）';
+    STATE.robotLogs=d.items||[];
+    const tb=$('robot-logs').querySelector('tbody');
+    if(!d.items||!d.items.length){tb.innerHTML='<tr><td colspan="5" class="muted">没有匹配日志</td></tr>';return;}
+    tb.innerHTML=d.items.map(function(r){
+      const who=esc((r.source||'')+' / '+(r.device||'')+(r.appVersion?(' v'+r.appVersion):''));
+      const detail=rlDetail(r);
+      return '<tr><td style="white-space:nowrap">'+esc(r.recvAt||r.ts||'')+'</td>'+
+        '<td style="white-space:nowrap">'+who+'</td><td>'+rlLevelTag(r.level)+'</td>'+
+        '<td style="white-space:nowrap">'+esc(rlEventName(r))+'</td><td style="min-width:260px">'+detail+'</td></tr>';
+    }).join('');
+  }catch(e){if(cnt)cnt.textContent='查询失败：'+(e.message||e);}
+}
+/* ---------- 机器人队列最近记录 + 日志导出 ---------- */
+let RQ_ITEMS=[];
+function rqChip(s,reason,finish){
+  const st=String(s||''),fr=String(finish||'');
+  if(st==='delivered')return '<span class="chip green"><span class="dot"></span>已送达</span>';
+  if(st==='claimed')return '<span class="chip blue"><span class="dot"></span>已领取中，待发送</span>';
+  if(st==='pending'||st==='queued')return '<span class="chip amber"><span class="dot"></span>待领取</span>';
+  if(st==='cancelled'){
+    if(fr.indexOf('no_target')===0||fr.indexOf('invalid_target')===0)
+      return '<span class="chip red"><span class="dot"></span>永久失败</span>';
+    return '<span class="chip amber"><span class="dot"></span>已转备选（超时未送达）</span>';
+  }
+  return '<span class="chip">'+esc(st||'—')+'</span>';
+}
+async function loadRobotQueue(){
+  const tb=$('robot-queue');if(!tb)return;
+  const sm=$('rq-summary');
+  try{
+    const d=await api('/admin/api/robot/queue?limit=50');
+    if(!d||!d.ok)throw new Error((d&&d.error)||'读取失败');
+    RQ_ITEMS=d.items||[];
+    const body=tb.querySelector('tbody');
+    if(!RQ_ITEMS.length){body.innerHTML='<tr><td colspan="6" class="muted">队列为空</td></tr>';}
+    else body.innerHTML=RQ_ITEMS.map(function(r){
+      const why=[r.lastError,r.finishReason].filter(Boolean).join(' / ')||'—';
+      return '<tr><td style="white-space:nowrap">'+esc(subsDeliveryTime(r.at||r.claimedAt||r.deliveredAt||r.finishedAt))+'</td>'+
+        '<td>'+esc(r.title||'—')+'</td>'+
+        '<td>'+rqChip(r.status,r.lastError,r.finishReason)+'</td>'+
+        '<td>'+esc(String(r.claimCount||0))+'</td>'+
+        '<td class="muted">'+esc(why)+'</td>'+
+        '<td class="muted">'+esc(r.target||'—')+'</td></tr>';
+    }).join('');
+    if(sm){
+      const pending=RQ_ITEMS.filter(r=>r.status==='pending'||r.status==='queued').length;
+      const claimed=RQ_ITEMS.filter(r=>r.status==='claimed').length;
+      sm.textContent='最近 50 条：待领取 '+pending+'、领取中 '+claimed+'；最近一次手机拉取 '+(d.lastPullAt||'—')+'。';
+    }
+  }catch(e){
+    const body=tb.querySelector('tbody');
+    if(body)body.innerHTML='<tr><td colspan="6" class="muted">读取失败：'+esc(e.message||'')+'</td></tr>';
+  }
+}
+function exportRobotLogs(){
+  const rows=STATE.robotLogs||[];
+  if(!rows.length){toast('先点“查询日志”，有结果再导出',true);return;}
+  const head=['时间','来源','设备','版本','级别','事件','内容'];
+  const q=function(v){const t=String(v==null?'':v).replace(/"/g,'""');return '"'+t+'"';};
+  const lines=[head.map(q).join(',')].concat(rows.map(function(r){
+    return [r.recvAt||r.ts||'',r.source||'',r.device||'',r.appVersion||'',r.level||'',
+            rlEventName(r),[String(r.msg||''),rlCtxText(r)].filter(Boolean).join('；')].map(q).join(',');
+  }));
+  const blob=new Blob(['\ufeff'+lines.join('\r\n')],{type:'text/csv;charset=utf-8'});
+  const a=document.createElement('a');
+  a.href=URL.createObjectURL(blob);
+  a.download='机器人日志_'+(new Date().toISOString().slice(0,10))+'.csv';
+  document.body.appendChild(a);a.click();
+  setTimeout(function(){URL.revokeObjectURL(a.href);a.remove();},1200);
+  toast('已导出 '+rows.length+' 条');
+}
+
+(function(){
+  const box=$('robot-cloud-box');
+  if(box)box.addEventListener('toggle',function(){if(box.open&&!rcLoaded)loadCloudConfig();});
+  const sv=$('rc-cloud-save');if(sv)sv.onclick=saveCloudConfig;
+  const se=$('rl-search');if(se)se.onclick=loadRobotLogs;
+  const ex=$('rl-export');if(ex)ex.onclick=exportRobotLogs;
+  const rq=$('rq-refresh');if(rq)rq.onclick=loadRobotQueue;
+})();
 $('robot-save').onclick=saveRobot;
 $('robot-test').onclick=testRobotAdmin;
 

@@ -900,7 +900,11 @@ function ehReportInfo(rep){
     if(stg[k]!==undefined&&stg[k]!==null&&stg[k]!=='')return stg[k];
     return '-';
   };
-  const scope=(rep.scope&&rep.scope.text)||(rep.mode==='all'?'全库所有电表':'-');
+  const total=(rep.summary&&(rep.summary.total||rep.summary.Total))||0;
+  const scope=(rep.scope&&rep.scope.text)
+    ||(rep.mode==='all'
+      ? `全库所有电表${total?'（共 '+total+' 块）':''}`
+      : `指定区域${total?'（本次检测 '+total+' 块）':''}`);
   const gap=rep.mode==='area'?pv('meterGapMinutes'):pv('fullGapMinutes');
   const dur=rep.durationText||ehFmtDuration(
     (rep.startedAt&&rep.endedAt)?(rep.endedAt-rep.startedAt):0);
@@ -990,6 +994,7 @@ async function ehViewReport(id){
       <div class="eh-shown muted" id="eh-report-shown"></div>
       <div class="table-wrap"><table><thead><tr><th>户号 / 房号</th><th>结果</th><th>判定理由</th><th>成功读数</th></tr></thead>
         <tbody id="eh-report-rows"></tbody></table></div>`,null,true,false,true);
+    const mb=$('modal-box'); if(mb) mb.classList.add('eh-fit');
     ehRenderReportRows();
   }catch(e){toast('报告读取失败：'+e.message,true)}
 }

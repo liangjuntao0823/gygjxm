@@ -108,10 +108,7 @@ code,.mono{font-family:var(--mono)}
 .panel.active{display:flex}
 .meter-invite-frame-card{padding:0;overflow:hidden;min-height:calc(100vh - 178px)}
 .meter-invite-frame{display:block;width:100%;height:calc(100vh - 178px);min-height:720px;border:0;background:#fff}
-@media(max-width:760px){
-  .meter-invite-frame-card{min-height:calc(100vh - 210px);border-radius:12px}
-  .meter-invite-frame{height:calc(100vh - 210px);min-height:680px}
-}
+@media(max-width:760px){.meter-invite-frame-card{min-height:calc(100vh - 210px);border-radius:12px}.meter-invite-frame{height:calc(100vh - 210px);min-height:680px}}
 .panel-head{display:flex;align-items:flex-end;justify-content:space-between;gap:20px;flex:0 0 auto}
 .panel-head h1{font-size:25px;line-height:1.15;font-weight:800;letter-spacing:-.035em}
 .panel-head p{font-size:11.5px;color:var(--muted);margin-top:5px}
@@ -397,6 +394,10 @@ tbody td .subtitle{font-size:9.5px;color:var(--faint);margin-top:2px}
 .modal .box.wide.fill{display:flex;flex-direction:column;overflow:hidden}
 .modal .box.wide.fill>*{flex:0 0 auto}
 .modal .box.wide.fill>.table-wrap{flex:1 1 auto;min-height:0;max-height:none}
+/* 空房报告：按内容自适应高度，表格最多半屏滚动，不留大片空白 */
+.modal .box.wide.eh-fit{height:auto;max-height:88vh;display:flex;flex-direction:column;overflow:hidden}
+.modal .box.wide.eh-fit>*{flex:0 0 auto}
+.modal .box.wide.eh-fit>.table-wrap{flex:0 1 auto;max-height:52vh;min-height:0}
 /* 空房检测：报告基础信息、筛选条、详细进度 */
 .eh-info-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px 14px;margin:12px 0 4px}
 .eh-info{display:flex;flex-direction:column;gap:2px;background:#F8FAFC;border:1px solid #EEF2F7;border-radius:9px;padding:7px 10px;min-width:0}

@@ -537,6 +537,7 @@
             <div class="card">
               <div class="card-head"><div class="card-title"><b>微信机器人通道</b><span>房源动态发指定群；电表/经营/待办/系统通知直接私聊到用户绑定的微信</span></div><div class="page-actions"><button class="btn ghost sm" id="robot-refresh">刷新队列</button></div></div>
               <div id="robot-status" class="hint-box" style="margin-top:10px">加载中…</div>
+              <div id="robot-self" class="hint-box" style="margin-top:8px;display:none"></div>
               <div class="field" style="margin-top:12px"><label>房源播报群（房源板块必填）</label><input id="robot-house-group" placeholder="点插件「重新抓取当前群」会自动写回这里" maxlength="256"><div class="subtitle" id="robot-house-meta" style="margin-top:6px">所有房源动态都发到这个群；插件抓群后自动同步，也可在这里手工填。</div></div>
               <div class="form-grid" style="margin-top:12px">
                 <div class="field"><label>通道总开关</label><label class="chk" style="height:36px;border:1px solid var(--line);border-radius:9px;padding:0 10px"><input type="checkbox" id="robot-enabled"> 开启微信机器人通道</label><div class="subtitle" style="margin-top:6px">关闭后业务推送不再写入机器人队列，已入队消息仍可被插件拉走</div></div>
@@ -558,6 +559,55 @@
               </div>
               <div class="row"><button class="btn primary" id="robot-save">保存机器人设置</button><button class="btn ghost" id="robot-test">测试房源群</button><span id="robot-test-result" class="subtitle"></span></div>
               <p class="subtitle" style="margin-top:10px">验收：手机插件设置页「刷新连接状态」后，队列 pending 应下降；房源测试消息进播报群，用户测试消息进对应微信私聊。插件日志在手机微信 Documents/HBWxRobot.log，设置页可一键导出。</p>
+              <details id="robot-cloud-box" style="margin-top:14px;border-top:1px solid var(--line);padding-top:12px">
+                <summary style="cursor:pointer;font-weight:600;font-size:13px">云端配置与设备日志（插件 / 看门狗）</summary>
+                <div class="subtitle" style="margin:8px 0 10px">配置保存在服务器并下发给新版插件；服务器地址、接入码、机器人令牌、绑定微信不在此下发。设备日志默认脱敏，服务器保留天数可配。</div>
+                <div class="form-grid">
+                  <div class="field"><label>插件轮询间隔（秒，2-60）</label><input id="rc-poll" type="number" min="2" max="60"></div>
+                  <div class="field"><label>多久没拉算掉线（分钟，2-60）</label><input id="rc-offline-min" type="number" min="2" max="60"><div class="subtitle" style="margin-top:6px">超时没来拉就按“机器人掉线”发通知；改完 20 秒内生效。</div></div>
+                  <div class="field"><label>消息没人领转备选（秒，10-3600）</label><input id="rc-fallback-sec" type="number" min="10" max="3600"><div class="subtitle" style="margin-top:6px">默认 20 秒。已被插件领走、可能正在发送的消息不会立刻补发，避免微信和备选通道重复发送。</div></div>
+                  <div class="field"><label>日志级别</label><select id="rc-level"><option value="debug">debug（最详细）</option><option value="info">info</option><option value="warn">warn</option><option value="error">error</option></select></div>
+                  <div class="field"><label>日志保留天数（1-90）</label><input id="rc-retain" type="number" min="1" max="90"></div>
+                  <div class="field"><label>单批上报条数（1-200）</label><input id="rc-batch" type="number" min="1" max="200"></div>
+                  <div class="field"><label>最多隔多少秒上报（5-600）</label><input id="rc-flush" type="number" min="5" max="600"></div>
+                  <div class="field"><label>失败退避（只读）</label><input id="rc-backoff" readonly style="opacity:.7"></div>
+                  <div class="field"><label>临时详细日志：设备 ID（逗号分隔）</label><input id="rc-debug-devices" placeholder="例如 ios_771da409177e，留空=关闭" maxlength="600"><div class="subtitle" style="margin-top:6px">只对列出的设备额外上报 debug 明细，其他设备不受影响</div></div>
+                  <div class="field"><label>临时详细日志到期时间</label><input id="rc-debug-until" placeholder="2026-12-16 12:00:00" maxlength="40"><div class="subtitle" style="margin-top:6px">到点自动失效；留空则不远期关闭，建议填。</div></div>
+                </div>
+                <div class="form-grid">
+                  <div class="field"><label class="chk" style="height:36px;border:1px solid var(--line);border-radius:9px;padding:0 10px"><input type="checkbox" id="rc-log-upload"> 允许插件上报日志</label></div>
+                  <div class="field"><label class="chk" style="height:36px;border:1px solid var(--line);border-radius:9px;padding:0 10px"><input type="checkbox" id="rc-wd-upload"> 看门狗静默上报日志（不推送）</label></div>
+                  <div class="field"><label class="chk" style="height:36px;border:1px solid var(--line);border-radius:9px;padding:0 10px"><input type="checkbox" id="rc-wd-alert"> 看门狗自己发告警（建议关，避免与机器人掉线通知重复）</label></div>
+                  <div class="field"><label class="chk" style="height:36px;border:1px solid var(--line);border-radius:9px;padding:0 10px"><input type="checkbox" id="rc-wd-screen"> 锁屏时也强拉微信（建议关，锁屏不强拉）</label></div>
+                  <div class="field"><label class="chk" style="height:36px;border:1px solid var(--line);border-radius:9px;padding:0 10px"><input type="checkbox" id="rc-feat-card"> 群设置卡片（群名+群号尾号+重新抓取）</label></div>
+                  <div class="field"><label class="chk" style="height:36px;border:1px solid var(--line);border-radius:9px;padding:0 10px"><input type="checkbox" id="rc-feat-nick"> 昵称/机型/版本上报</label></div>
+                  <div class="field"><label class="chk" style="height:36px;border:1px solid var(--line);border-radius:9px;padding:0 10px"><input type="checkbox" id="rc-feat-serial"> 发送串行化（防并发重入）</label></div>
+                </div>
+                <div class="divider"></div>
+                <div class="subtitle" style="margin:0 0 10px"><b>弱网快速恢复（插件 0.5.19 及以上）</b><br>控制拉取请求多久判超时、失败后多久重试，以及切网/回前台后是否立即探测；只影响只读握手拉取，不会让微信群消息盲目重发。</div>
+                <div class="form-grid">
+                  <div class="field"><label>单次请求超时（秒，5-30）</label><input id="rc-net-timeout" type="number" min="5" max="30"></div>
+                  <div class="field"><label>请求总超时（秒，10-90）</label><input id="rc-net-resource" type="number" min="10" max="90"><div class="subtitle" style="margin-top:6px">包含 DNS、建连、传输和等待的总上限。</div></div>
+                  <div class="field"><label>卡死强取消（秒，8-90）</label><input id="rc-net-force" type="number" min="8" max="90"><div class="subtitle" style="margin-top:6px">iOS 不回调超时时，由插件主动作废旧请求。</div></div>
+                  <div class="field"><label>回前台强取消（秒，6-60）</label><input id="rc-net-fg" type="number" min="6" max="60"><div class="subtitle" style="margin-top:6px">回到微信时，超过该时长的旧请求立即作废并补拉。</div></div>
+                  <div class="field"><label>连续失败退避秒数（1-6 个，逗号分隔）</label><input id="rc-net-backoff" placeholder="1,2,5,10"><div class="subtitle" style="margin-top:6px">第 1、2、3、4 次失败依次等待；最后一个值会继续沿用，范围 1-120 秒。</div></div>
+                  <div class="field"><label>连续失败多少日报聚合异常（2-30）</label><input id="rc-net-outage-count" type="number" min="2" max="30"></div>
+                  <div class="field"><label>聚合异常最少间隔（秒，60-3600）</label><input id="rc-net-outage-alert" type="number" min="60" max="3600"></div>
+                  <div class="field"><label class="chk" style="height:36px;border:1px solid var(--line);border-radius:9px;padding:0 10px"><input type="checkbox" id="rc-net-kick"> 切网/断网恢复后立即探测</label></div>
+                </div>
+                <div class="row"><button class="btn primary sm" id="rc-cloud-save">保存云端配置</button><span id="rc-msg" class="subtitle"></span></div>
+                <div class="divider"></div>
+                <div class="row" style="gap:8px;flex-wrap:wrap">
+                  <select id="rl-source" style="max-width:130px"><option value="">全部来源</option><option value="plugin">机器人插件</option><option value="watchdog">看门狗</option></select>
+                  <select id="rl-level" style="max-width:120px"><option value="">全部级别</option><option value="info">info</option><option value="warn">warn</option><option value="error">error</option><option value="debug">debug</option></select>
+                  <input id="rl-q" placeholder="搜事件/内容关键词，如 send_fail、掉线" style="max-width:240px">
+                  <input id="rl-date" type="date" style="max-width:160px">
+                  <button class="btn ghost sm" id="rl-search">查询日志</button>
+                  <button class="btn ghost sm" id="rl-export">导出 CSV</button>
+                  <span id="rl-count" class="subtitle"></span>
+                </div>
+                <div class="table-wrap" style="margin-top:8px;max-height:360px;overflow:auto"><table id="robot-logs"><thead><tr><th>时间</th><th>来源/设备</th><th>级别</th><th>事件</th><th>内容</th></tr></thead><tbody><tr><td colspan="5" class="muted">展开后点“查询日志”。需插件/看门狗升级到支持上报的版本。</td></tr></tbody></table></div>
+              </details>
             </div>
           </div>
         </section>
@@ -591,6 +641,14 @@
           <div class="card">
             <div class="table-wrap"><table id="subs-deliveries"><thead><tr><th>时间</th><th>用户</th><th>板块</th><th>标题</th><th>失败原因</th><th>结果</th><th>通道</th><th>操作</th></tr></thead><tbody></tbody></table></div>
             <p class="subtitle" id="subs-delivery-summary" style="margin-top:8px"></p>
+          </div>
+          <div class="card" style="margin-top:14px">
+            <div class="card-head">
+              <div class="card-title"><b>机器人队列最近记录</b><span>手机插件领取/发送/被备选接管的原始记录；只有这里能看出“领取几次、为什么没发出去”</span></div>
+              <div class="page-actions"><button class="btn ghost sm" id="rq-refresh">刷新</button></div>
+            </div>
+            <div class="table-wrap" style="margin-top:10px"><table id="robot-queue"><thead><tr><th>时间</th><th>标题</th><th>状态</th><th>领取次数</th><th>失败原因</th><th>目标</th></tr></thead><tbody><tr><td colspan="6" class="muted">点“刷新”读取最近 50 条</td></tr></tbody></table></div>
+            <p class="subtitle" id="rq-summary" style="margin-top:8px"></p>
           </div>
         </section>
 

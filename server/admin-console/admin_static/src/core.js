@@ -296,7 +296,7 @@ function activateTab(tab,params={},fromHash=false){
     case 'push':loadPush();loadWeCom();break;
     case 'subs':loadSubscriptions();break;
     case 'notify':loadPushSettings();break;
-    case 'deliveries':loadDeliveries();break;
+    case 'deliveries':loadDeliveries();loadRobotQueue();break;
     case 'robotcmd':loadRobotCommands();break;
     case 'sys':loadSys();break;
     case 'files':loadFiles();break;
@@ -515,7 +515,7 @@ function openModal(html,onOk,wide,drawer,fill){
 }
 function closeModal(){
   const box=$('modal-box');
-  box.classList.remove('wide');box.classList.remove('drawer');box.classList.remove('fill');$('modal').classList.remove('on');
+  box.classList.remove('wide');box.classList.remove('drawer');box.classList.remove('fill');box.classList.remove('eh-fit');$('modal').classList.remove('on');
 }
 $('modal').addEventListener('click',e=>{if(e.target&&e.target.id==='modal')closeModal()});
 document.addEventListener('keydown',e=>{if(e.key==='Escape'){closeModal();closeCommand();closeSendDrawer();closeConfirm(false)}});
