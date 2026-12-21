@@ -108,6 +108,39 @@ def test_activation_creates_single_meter_only_tenant(env):
     assert svc.require_manage(result["manageToken"])[2] is None
 
 
+def test_wecom_oauth_state_binds_before_and_after_activation(env):
+    store, hub, svc = env
+    _, code = svc.invites.create_invite("OAuth客户", "1m")
+    pre_rec = svc.invites.find_by_code(code)
+
+    hub.wecom_oauth_user = lambda oauth_code: {"ok": True, "userId": "ZhangSan"}
+    activate_state = svc.invites.oauth_state_for(pre_rec["id"], "activate")
+    bound = svc.oauth_callback("oauth-code", activate_state)
+    assert bound["ok"] is True
+    assert svc.invites.get(pre_rec["id"])["pendingWecomUserId"] == "ZhangSan"
+
+    activated = svc.activate({
+        "code": code,
+        "queryLink": "http://example.test/?openId=openid-test",
+        "uids": ["010401"],
+    })
+    assert activated["ok"] is True, activated
+    activated_rec = svc.invites.find_by_code(code)
+    tenant = store.load_tenants()[activated_rec["tenantToken"]]
+    user = hub.store.get_user(tenant["notify_user_token"])
+    assert user["wecom"]["userId"] == "ZhangSan"
+    assert svc.invites.get(pre_rec["id"])["pendingWecomUserId"] == ""
+
+    hub.test_wecom = lambda notify_token: {"ok": True}
+    manage_state = svc.invites.oauth_state_for(pre_rec["id"], "manage")
+    rebound = svc.oauth_callback("new-code", manage_state)
+    assert rebound["ok"] is True
+    assert rebound["managePath"].startswith("/m/manage?k=")
+
+    bad_state = activate_state
+    assert svc.oauth_callback("x", bad_state)["ok"] is False
+
+
 def test_failed_activation_retry_reuses_pending_tenant(env):
     store, hub, svc = env
     _, code = svc.invites.create_invite("重试客户", "1m")

@@ -29,6 +29,8 @@ import meter_watch as mw
 INVITE_TTL_SEC = 7 * 24 * 3600
 ACTIVATION_CLAIM_SEC = 10 * 60
 MANAGE_TOKEN_TYP = "meter_mgr_v1"
+OAUTH_TOKEN_TYP = "meter_wecom_oauth_v1"
+OAUTH_STATE_SEC = 10 * 60
 CODE_PREFIX = "MI"
 MAX_EVENTS_PER_TENANT = 300
 
@@ -215,6 +217,58 @@ class InviteStore:
             "iat": int(_now()),
         })
 
+    def oauth_state_for(self, invite_id: str, purpose: str) -> str:
+        rec = self.get(invite_id)
+        if not rec:
+            raise KeyError("invite_not_found")
+        return self._sign({
+            "typ": OAUTH_TOKEN_TYP,
+            "iid": invite_id,
+            "pur": str(purpose or ""),
+            "ver": int(rec.get("manageVersion") or 0),
+            "iat": int(_now()),
+            "exp": int(_now()) + OAUTH_STATE_SEC,
+            "nonce": secrets.token_hex(8),
+        })
+
+    def verify_oauth_state(self, token: str, purpose: str) -> dict[str, Any] | None:
+        try:
+            body, sig = str(token or "").split(".", 1)
+            expected = hmac.new(self._secret, body.encode("ascii"), hashlib.sha256).digest()
+            if not hmac.compare_digest(_b64url_encode(expected), sig):
+                return None
+            payload = json.loads(_b64url_decode(body).decode("utf-8"))
+            if payload.get("typ") != OAUTH_TOKEN_TYP or payload.get("pur") != purpose:
+                return None
+            if int(payload.get("exp") or 0) < int(_now()) or not payload.get("iid"):
+                return None
+            rec = self.get(str(payload["iid"]))
+            if not rec or int(rec.get("manageVersion") or 0) != int(payload.get("ver") or 0):
+                return None
+            if purpose == "manage":
+                if rec.get("manageRevoked") is True or str(rec.get("status") or "") != "consumed":
+                    return None
+            elif purpose == "activate":
+                if self.effective_status(rec) not in ("unused", "activating"):
+                    return None
+            else:
+                return None
+            payload["rec"] = rec
+            return payload
+        except Exception:
+            return None
+
+    def attach_pending_wecom(self, invite_id: str, user_id: str) -> dict[str, Any] | None:
+        user_id = str(user_id or "").strip()[:128]
+        if not user_id:
+            return None
+
+        def change(r: dict[str, Any]) -> None:
+            if self.effective_status(r) in ("unused", "activating"):
+                r["pendingWecomUserId"] = user_id
+                r["pendingWecomAt"] = _iso()
+        return self._mutate(invite_id, change)
+
     def create_invite(self, customer_name: str, service_period: str,
                      settings: dict[str, Any] | None = None,
                      operator: str = "admin") -> tuple[dict[str, Any], str]:
@@ -370,6 +424,8 @@ class InviteStore:
             r["notifyToken"] = notify_token
             r["pendingTenantToken"] = ""
             r["pendingNotifyToken"] = ""
+            r["pendingWecomUserId"] = ""
+            r["pendingWecomAt"] = ""
             r["serviceExpiresAt"] = float(service_expires_at or 0)
             r["activationExpiresEpoch"] = 0
         return self._mutate(invite_id, change)
@@ -585,6 +641,8 @@ class InviteService:
                 notify_token = str((view or {}).get("token") or notify_token)
                 self.invites.attach_activation_tenant(invite_id, activation_id, token, notify_token)
                 user_id = str(payload.get("wecomUserId") or "").strip()[:128]
+                if not user_id:
+                    user_id = str(rec.get("pendingWecomUserId") or "").strip()[:128]
                 if user_id:
                     wc = self.hub.set_wecom(notify_token, {
                         "enabled": True,
@@ -803,6 +861,85 @@ class InviteService:
         })
         return {"ok": True, "wecom": self._wecom_public(notify_token), "raw": res}
 
+    def oauth_start(self, host_base: str, purpose: str,
+                    code: str = "", manage_token: str = "") -> dict[str, Any]:
+        if not self.hub:
+            return {"ok": False, "error": "notify_unavailable"}
+        invite_id = ""
+        if purpose == "activate":
+            rec = self.invites.find_by_code(code)
+            if not rec or self.invites.effective_status(rec) not in ("unused", "activating"):
+                return {"ok": False, "error": "code_unavailable"}
+            invite_id = str(rec["id"])
+        elif purpose == "manage":
+            rec, _tenant, err = self.require_manage(manage_token)
+            if err or not rec:
+                return {"ok": False, **(err or {"error": "invalid_manage_link"})}
+            invite_id = str(rec["id"])
+        else:
+            return {"ok": False, "error": "bad_purpose"}
+
+        state = self.invites.oauth_state_for(invite_id, purpose)
+        redirect_uri = host_base.rstrip("/") + "/m/wecom/callback"
+        res = self.hub.wecom_oauth_start(redirect_uri, state)
+        if not res.get("ok") or not res.get("url"):
+            return {"ok": False, "error": "oauth_start_failed",
+                    "message": str(res.get("message") or res.get("error") or "企业微信授权入口生成失败")[:300]}
+        return {"ok": True, "url": res["url"]}
+
+    def oauth_callback(self, code: str, state: str) -> dict[str, Any]:
+        if not self.hub:
+            return {"ok": False, "message": "通知服务不可用"}
+        purpose = self._oauth_purpose_unverified(state)
+        if purpose not in ("activate", "manage"):
+            return {"ok": False, "message": "授权状态无效，请返回原页面重新点击一键绑定"}
+        payload = self.invites.verify_oauth_state(state, purpose)
+        if not payload:
+            return {"ok": False, "message": "授权状态已过期或链接已失效，请返回原页面重新点击一键绑定"}
+        exchange = self.hub.wecom_oauth_user(str(code or ""))
+        if not exchange.get("ok") or not exchange.get("userId"):
+            return {"ok": False, "message": str(exchange.get("message") or exchange.get("error") or "未获取到企业微信身份")}
+        user_id = str(exchange["userId"])
+        rec = payload["rec"]
+        invite_id = str(rec["id"])
+
+        if purpose == "activate":
+            self.invites.attach_pending_wecom(invite_id, user_id)
+            return {"ok": True, "purpose": "activate",
+                    "message": "企业微信身份已获取，请返回开通页继续确认开通。"}
+
+        manage_token = self.invites.manage_token_for(invite_id)
+        _rec, tenant, err = self.require_manage(manage_token)
+        if err or not tenant:
+            return {"ok": False, "message": "管理链接已失效，请重新打开管理页后再授权"}
+        tenant["__token"] = str(rec.get("tenantToken") or "")
+        save = self.save_wecom(tenant, user_id, True)
+        if not save.get("ok"):
+            return {"ok": False, "message": "身份已获取，但保存失败：" + str(save.get("error") or "")}
+        notify_token = str(tenant.get("notify_user_token") or "")
+        test_ok = False
+        test_message = ""
+        try:
+            test_res = self.hub.test_wecom(notify_token)
+            test_ok = bool(test_res.get("ok"))
+            test_message = str(test_res.get("error") or test_res.get("message") or "")[:200]
+        except Exception as e:
+            test_message = str(e)[:200]
+        self.events.add(str(rec.get("tenantToken") or ""), "wecom_oauth", test_ok, 0,
+                        "企业微信一键绑定并测试成功" if test_ok else f"已绑定，测试消息未确认成功：{test_message}")
+        return {"ok": True, "purpose": "manage", "testOk": test_ok,
+                "message": "企业微信已绑定，测试消息已提交。" if test_ok else "企业微信身份已保存，但测试消息发送失败，可稍后在管理页重试。",
+                "managePath": self.manage_url(invite_id, "", rotate=False)}
+
+    @staticmethod
+    def _oauth_purpose_unverified(state: str) -> str:
+        try:
+            body = str(state or "").split(".", 1)[0]
+            payload = json.loads(_b64url_decode(body).decode("utf-8"))
+            return str(payload.get("pur") or "")
+        except Exception:
+            return ""
+
     def test_push(self, tenant: dict[str, Any]) -> dict[str, Any]:
         if not self.hub:
             return {"ok": False, "error": "notify_unavailable"}
@@ -868,8 +1005,9 @@ INVITE_HTML = """<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><
 </div>
 <div class="card"><h2>3. 企业微信提醒</h2><p class="sub">填写你的企业微信 UserID。若还没关注企业微信插件，请先扫管理员提供的关注码；UserID 不是姓名或手机号。</p>
 <div id="qrBox" class="hide"><img id="qr" class="qr" alt="企业微信关注码"></div>
-<div class="field"><label>企业微信 UserID（可开通后再填）</label><input id="wecomUserId" placeholder="例如 ZhangSan"></div>
-<button class="btn" id="activateBtn" onclick="activate()">确认开通</button><div id="actMsg" class="sub"></div></div>
+<div class="field"><label>企业微信 UserID（可一键获取，也可开通后再填）</label><input id="wecomUserId" placeholder="例如 ZhangSan"></div>
+<div class="row"><button type="button" class="btn secondary" onclick="startWcOauth()">一键获取 UserID</button></div>
+<button class="btn" id="activateBtn" onclick="activate()" style="margin-top:12px">确认开通</button><div id="actMsg" class="sub"></div></div>
 </div>
 <div id="done" class="card hide"><h2>开通成功</h2><p class="sub">请保存下面的管理链接，以后用它查看电量、增减电表和修改设置。链接只显示这一次完整内容，后台也可重新生成。</p><div class="copybox" id="manageUrl"></div><div class="row" style="margin-top:12px"><button class="btn" onclick="copyManage()">复制管理链接</button><a class="btn secondary" id="openManage">进入管理页</a></div></div>
 </div><script>
@@ -877,8 +1015,9 @@ let INV=null, ITEMS=[], ACT_ID=localStorage.getItem('meter_act_id')||'';
 function toast(m){let d=document.createElement('div');d.className='toast';d.textContent=m;document.body.appendChild(d);setTimeout(()=>d.remove(),2600)}
 async function api(url,data){const r=await fetch(url,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data||{})});return r.json()}
 function pollModeChange(){const fixed=document.getElementById('pollMode').value==='fixed';document.getElementById('fixedBox').classList.toggle('hide',!fixed);document.getElementById('intervalBox').classList.toggle('hide',fixed)}
-async function checkCode(){const code=document.getElementById('code').value.trim();localStorage.setItem('meter_invite_code',code);const d=await api('/api/meter-h5/inspect',{code});if(!d.ok){document.getElementById('codeMsg').innerHTML='<span class="bad">'+(d.message||d.error||'邀请码无效')+'</span>';return}INV=d;document.getElementById('codeMsg').innerHTML='<span class="ok">有效：'+(d.customerName||'电表客户')+' · '+d.servicePeriod+'</span>';document.getElementById('threshold').value=d.settings.lowThreshold||30;document.getElementById('interval').value=d.settings.pollIntervalSeconds||3600;document.getElementById('pollMode').value=d.settings.pollMode||'interval';document.getElementById('fixedTime').value=d.settings.fixedPollTime||'08:00';pollModeChange();document.getElementById('step2').classList.remove('hide');loadQr()}
+async function checkCode(){const code=document.getElementById('code').value.trim();localStorage.setItem('meter_invite_code',code);const d=await api('/api/meter-h5/inspect',{code});if(!d.ok){document.getElementById('codeMsg').innerHTML='<span class="bad">'+(d.message||d.error||'邀请码无效')+'</span>';return}INV=d;document.getElementById('codeMsg').innerHTML='<span class="ok">有效：'+(d.customerName||'电表客户')+' · '+d.servicePeriod+(d.wecomBound?' · 企业微信身份已获取':'')+'</span>';document.getElementById('threshold').value=d.settings.lowThreshold||30;document.getElementById('interval').value=d.settings.pollIntervalSeconds||3600;document.getElementById('pollMode').value=d.settings.pollMode||'interval';document.getElementById('fixedTime').value=d.settings.fixedPollTime||'08:00';pollModeChange();document.getElementById('step2').classList.remove('hide');loadQr()}
 async function loadQr(){const d=await api('/api/meter-h5/wecom-qr',{code:INV.code});if(d.ok&&(d.data||d.url)){document.getElementById('qr').src=d.data||d.url;document.getElementById('qrBox').classList.remove('hide')}}
+async function startWcOauth(){if(!INV||!INV.code){toast('请先确认邀请码');return}toast('正在跳转企业微信授权…');const d=await api('/api/meter-h5/wecom/oauth-start',{code:INV.code});if(d.ok&&d.url){location.href=d.url}else{toast(d.message||d.error||'一键授权不可用，可手动填写 UserID')}}
 async function loadMeters(){const link=document.getElementById('link').value.trim();document.getElementById('linkMsg').textContent='正在向电表平台验证并拉取清单…';const d=await api('/api/meter-h5/bindings',{code:INV.code,queryLink:link,activationId:ACT_ID});if(!d.ok){document.getElementById('linkMsg').innerHTML='<span class="bad">'+(d.message||d.error||'读取失败')+'</span>';return}ACT_ID=d.activationId||ACT_ID;localStorage.setItem('meter_act_id',ACT_ID);ITEMS=d.items||[];document.getElementById('linkMsg').innerHTML='<span class="ok">读取到 '+ITEMS.length+' 块电表，默认全选</span>';document.getElementById('meterPick').innerHTML=ITEMS.map(x=>'<label class="checkline"><input type="checkbox" value="'+x.uid+'" checked><span><b>'+(x.room||x.uid)+'</b><div class="muted">'+x.uid+'</div></span></label>').join('')}
 async function activate(){const uids=[...document.querySelectorAll('#meterPick input:checked')].map(x=>x.value);if(!ITEMS.length){toast('请先读取电表清单');return}const body={code:INV.code,activationId:ACT_ID,queryLink:document.getElementById('link').value.trim(),uids,wecomUserId:document.getElementById('wecomUserId').value.trim(),lowThreshold:document.getElementById('threshold').value,pollMode:document.getElementById('pollMode').value,pollIntervalSeconds:document.getElementById('interval').value,fixedPollTime:document.getElementById('fixedTime').value};document.getElementById('activateBtn').disabled=true;const d=await api('/api/meter-h5/activate',body);document.getElementById('activateBtn').disabled=false;if(!d.ok){document.getElementById('actMsg').innerHTML='<span class="bad">'+(d.message||d.error||'开通失败')+'</span>';if(d.activationId){ACT_ID=d.activationId;localStorage.setItem('meter_act_id',ACT_ID)}return}ACT_ID='';localStorage.removeItem('meter_act_id');document.getElementById('step2').classList.add('hide');document.getElementById('done').classList.remove('hide');document.getElementById('manageUrl').textContent=d.manageUrl;document.getElementById('openManage').href=d.manageUrl;toast('开通成功，共 '+d.meterCount+' 块表')}
 function copyManage(){navigator.clipboard.writeText(document.getElementById('manageUrl').textContent);toast('已复制')}
@@ -892,7 +1031,7 @@ MANAGE_HTML = """<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><
 <div class="card"><h2>增加电表</h2><p class="sub">从同一电表公众号身份下拉取已绑定电表；移除只停止本机轮询，不会在电表平台解绑。</p><div class="row"><button class="btn secondary" onclick="discover()">拉取可添加电表</button></div><div id="discoverBox"></div></div>
 <div class="card"><h2>提醒设置</h2><div class="row"><div class="field"><label>低电量阈值</label><input id="threshold" type="number"></div><div class="field"><label>轮询方式</label><select id="pollMode" onchange="modeChange()"><option value="interval">按间隔</option><option value="fixed">固定时间</option></select></div></div>
 <div class="row"><div class="field" id="ivBox"><label>间隔秒数</label><input id="interval" type="number" min="3600" max="43200" step="3600"></div><div class="field hide" id="ftBox"><label>固定时间</label><input id="fixedTime" type="time"></div></div><button class="btn" onclick="saveSettings()">保存设置</button></div>
-<div class="card"><h2>企业微信通知</h2><div id="wcState" class="sub"></div><div id="qrBox" class="hide"><img id="qr" class="qr"></div><div class="field"><label>企业微信 UserID</label><input id="wcUser"></div><div class="row"><button class="btn secondary" onclick="saveWc()">保存并测试</button><button class="btn ghost" onclick="testPush()">发测试消息</button><button class="btn danger sm" onclick="unbindWc()">解绑</button></div></div>
+<div class="card"><h2>企业微信通知</h2><div id="wcState" class="sub"></div><div id="qrBox" class="hide"><img id="qr" class="qr"></div><div class="field"><label>企业微信 UserID</label><input id="wcUser"></div><div class="row"><button class="btn secondary" onclick="startWcOauth()">一键获取并绑定</button><button class="btn secondary" onclick="saveWc()">保存并测试</button><button class="btn ghost" onclick="testPush()">发测试消息</button><button class="btn danger sm" onclick="unbindWc()">解绑</button></div></div>
 <div class="card"><h2>服务续期</h2><p class="sub">服务到期后自动停止轮询，历史数据保留。拿到新邀请码后可直接续期。</p><div class="row"><input id="renewCode" placeholder="输入新的邀请码"><button class="btn" onclick="renew()">续期</button></div></div>
 <div class="card"><h2>最近事件</h2><div id="events" class="events"></div></div>
 </div><script>
@@ -910,6 +1049,7 @@ async function saveSettings(){const d=await api('/api/meter-h5/manage/settings',
 async function discover(){discoverBox.innerHTML='<div class="muted">读取中…</div>';const d=await api('/api/meter-h5/manage/discover',{});if(!d.ok){discoverBox.innerHTML='<span class="bad">'+(d.message||d.error)+'</span>';return}const exist=new Set((S.meters||[]).map(m=>m.uid));discoverBox.innerHTML=(d.items||[]).filter(x=>!exist.has(x.uid)).map(x=>'<label class="checkline"><input type="checkbox" value="'+x.uid+'" checked><span>'+(x.room||x.uid)+'<div class="muted">'+x.uid+'</div></span></label>').join('')+'<button class="btn sm" onclick="addSelected()">添加选中电表</button>'}
 async function addSelected(){const uids=[...discoverBox.querySelectorAll('input:checked')].map(x=>x.value);const d=await api('/api/meter-h5/manage/add',{uids});toast(d.ok?'已添加 '+d.added.length+' 块':(d.message||'添加失败'));if(d.ok){discoverBox.innerHTML='';loadState()}}
 async function removeMeter(uid){if(!confirm('只停止这块表的云端轮询，不会在电表平台解绑。确定移除？'))return;const uids=(S.meters||[]).map(m=>m.uid).filter(x=>x!==uid);const d=await api('/api/meter-h5/manage/set-meters',{uids});toast(d.ok?'已移除':(d.message||'失败'));loadState()}
+async function startWcOauth(){toast('正在跳转企业微信授权…');const d=await api('/api/meter-h5/wecom/oauth-start',{});if(d.ok&&d.url){location.href=d.url}else{toast(d.message||d.error||'一键授权不可用，可手动填写 UserID')}}
 async function saveWc(){const d=await api('/api/meter-h5/manage/wecom',{userId:wcUser.value,enabled:true});toast(d.ok?'已保存并发起测试':(d.message||d.error));loadState()}
 async function testPush(){const d=await api('/api/meter-h5/manage/test',{});toast(d.ok?'测试消息已提交':(d.message||d.error||'发送失败'))}
 async function unbindWc(){if(!confirm('关闭企业微信通知并清空 UserID？'))return;await api('/api/meter-h5/manage/wecom',{enabled:false,userId:''});loadState()}
@@ -1031,6 +1171,29 @@ def route_request(handler: Any, method: str, path: str) -> bool:
         if not _admin_user(handler):
             return _html(handler, "<h3>请先登录管理后台</h3><a href='/admin/'>前往登录</a>", 401)
         return _html(handler, ADMIN_HTML)
+    if method == "GET" and path in ("/m/wecom/callback", "/m/wecom/callback/"):
+        svc = _service(handler)
+        if svc is None:
+            return _html(handler, "<h3>服务暂不可用</h3>", 503)
+        query = urllib.parse.parse_qs(urllib.parse.urlparse(handler.path).query)
+        result = svc.oauth_callback((query.get("code") or [""])[0],
+                                    (query.get("state") or [""])[0])
+        if result.get("ok") and result.get("managePath"):
+            handler.send_response(302)
+            handler.send_header("Location", str(result["managePath"]))
+            handler.end_headers()
+            return True
+        color = "#16a34a" if result.get("ok") else "#dc2626"
+        back = ("<p><a href='javascript:history.back()'>返回上一页</a></p>"
+                if result.get("purpose") == "activate" or not result.get("ok") else "")
+        page = f"""<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>企业微信绑定</title>
+<style>body{{font-family:-apple-system,BlinkMacSystemFont,'PingFang SC',sans-serif;background:#f5f7fb;padding:32px 18px}}
+.card{{max-width:560px;margin:auto;background:#fff;border-radius:16px;padding:24px;box-shadow:0 8px 28px rgba(20,40,80,.08)}}
+h2{{color:{color};margin-top:0}}a{{color:#2563eb;font-weight:700}}</style></head>
+<body><div class="card"><h2>{'绑定成功' if result.get('ok') else '绑定未完成'}</h2>
+<p>{str(result.get('message') or '')}</p>{back}</div></body></html>"""
+        return _html(handler, page, 200 if result.get("ok") else 400)
 
     if path.startswith("/admin/api/meter-invites"):
         if not _admin_user(handler):
@@ -1077,6 +1240,7 @@ def route_request(handler: Any, method: str, path: str) -> bool:
                                                     "consumed": "邀请码已使用", "activating": "开通正在处理中"}.get(status, status)}, 403)
             return _json(handler, {"ok": True, "customerName": rec.get("customerName"),
                                    "servicePeriod": rec.get("servicePeriod"),
+                                   "wecomBound": bool(rec.get("pendingWecomUserId")),
                                    "settings": rec.get("settings")})
         if path == "/api/meter-h5/wecom-qr":
             if not svc.invites.find_by_code(str(body.get("code") or "")):
@@ -1100,6 +1264,13 @@ def route_request(handler: Any, method: str, path: str) -> bool:
                 return _json(handler, {"ok": False, "message": str(e)[:300]}, 400)
         if path == "/api/meter-h5/activate":
             result = svc.activate(body, _base_url(handler))
+            return _json(handler, result, 200 if result.get("ok") else 400)
+        if path == "/api/meter-h5/wecom/oauth-start":
+            purpose = "manage" if str(body.get("k") or "") else "activate"
+            result = svc.oauth_start(
+                _base_url(handler), purpose,
+                code=str(body.get("code") or ""),
+                manage_token=str(body.get("k") or ""))
             return _json(handler, result, 200 if result.get("ok") else 400)
 
         # 以下全部需要管理令牌

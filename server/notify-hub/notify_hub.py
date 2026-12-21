@@ -4414,6 +4414,17 @@ class HubRuntime:
             payload["touser"] = str(touser).strip()[:128]
         return self._wecom_relay("POST", "/api/test", payload)
 
+    def wecom_oauth_start(self, redirect_uri: str, state: str) -> dict[str, Any]:
+        return self._wecom_relay("POST", "/api/oauth/start", {
+            "redirectUri": str(redirect_uri or "")[:1000],
+            "state": str(state or "")[:1000],
+        })
+
+    def wecom_oauth_user(self, code: str) -> dict[str, Any]:
+        return self._wecom_relay("POST", "/api/oauth/userid", {
+            "code": str(code or "")[:512],
+        })
+
     def wecom_deliver(self, user_token: str, module: str, event_type: str,
                       title: str, body: str, data: dict[str, Any] | None = None) -> dict[str, Any]:
         """按用户 UserID 发企微；不依赖 Bark 是否存在，也不把微信副本逻辑套进来。"""

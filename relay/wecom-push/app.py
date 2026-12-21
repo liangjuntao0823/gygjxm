@@ -565,6 +565,65 @@ class Handler(BaseHTTPRequestHandler):
             self._json(200 if result.get("ok") else 400, result)
             return
 
+        if path == "/api/oauth/start":
+            redirect_uri = str(body.get("redirectUri") or "").strip()[:1000]
+            oauth_state = str(body.get("state") or "").strip()[:1000]
+            parsed_redirect = urllib.parse.urlparse(redirect_uri)
+            if (parsed_redirect.scheme not in ("http", "https")
+                    or not parsed_redirect.netloc or not oauth_state):
+                self._json(400, {"ok": False, "error": "redirect_uri_or_state_invalid"})
+                return
+            wx_state = load_state()
+            corpid = str(wx_state.get("corpid") or "").strip()
+            if not corpid:
+                self._json(400, {"ok": False, "error": "企业微信尚未配置企业ID"})
+                return
+            query = urllib.parse.urlencode({
+                "appid": corpid,
+                "redirect_uri": redirect_uri,
+                "response_type": "code",
+                "scope": "snsapi_base",
+                "state": oauth_state,
+            })
+            url = ("https://open.weixin.qq.com/connect/oauth2/authorize?"
+                   + query + "#wechat_redirect")
+            self._json(200, {"ok": True, "url": url})
+            return
+
+        if path == "/api/oauth/userid":
+            code = str(body.get("code") or "").strip()[:512]
+            if not code:
+                self._json(400, {"ok": False, "error": "missing_code"})
+                return
+            access_token, err = get_access_token()
+            if err:
+                self._json(400, {"ok": False, "error": err})
+                return
+            query = urllib.parse.urlencode({"access_token": access_token, "code": code})
+            result = _http_json(f"{QYAPI}/auth/getuserinfo?{query}")
+            errcode = int(result.get("errcode") or 0)
+            if errcode != 0:
+                self._json(400, {
+                    "ok": False,
+                    "error": "wecom_oauth_failed",
+                    "message": _friendly_error(errcode, result.get("errmsg")),
+                })
+                return
+            user_id = str(result.get("userid") or result.get("UserId") or "").strip()
+            if user_id:
+                self._json(200, {"ok": True, "userId": user_id[:128]})
+                return
+            if result.get("openid") or result.get("OpenId") or result.get("external_userid"):
+                self._json(403, {
+                    "ok": False,
+                    "error": "external_not_member",
+                    "message": "该微信用户不在企业微信应用可见范围内，无法获取成员 UserID",
+                })
+                return
+            self._json(400, {"ok": False, "error": "userid_missing",
+                             "message": "企业微信未返回成员 UserID"})
+            return
+
         if path == "/push":
             title = str(body.get("title") or "推送").strip()[:120]
             text = str(body.get("body") or "").strip()[:1800]
