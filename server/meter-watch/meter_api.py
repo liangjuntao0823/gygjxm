@@ -51,6 +51,12 @@ except ImportError:  # 源码树兜底
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     import meter_library as mlib
 
+try:  # 邀请制外部客户 H5
+    import meter_invite_h5 as mih
+except ImportError:
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import meter_invite_h5 as mih
+
 try:  # 空房检测独立任务
     import empty_house as ehouse
 except ImportError:  # 源码树兜底
@@ -269,6 +275,8 @@ class CloudHandler(BaseHTTPRequestHandler):
 
     def _route_get(self) -> None:
         path = self._request_path()
+        if mih.route_request(self, "GET", path):
+            return
         if self._admin_route("GET", path):
             return
         if path == nh.PREFIX or path.startswith(nh.PREFIX + "/"):
@@ -384,6 +392,8 @@ class CloudHandler(BaseHTTPRequestHandler):
 
     def _route_post(self) -> None:
         path = self._request_path()
+        if mih.route_request(self, "POST", path):
+            return
         if self._admin_route("POST", path):
             return
         if path == nh.PREFIX or path.startswith(nh.PREFIX + "/"):
@@ -431,6 +441,10 @@ class CloudHandler(BaseHTTPRequestHandler):
             if not tenant.get("enabled"):
                 self._send({"ok": False, "error": "poll_disabled",
                             "hint": "请先在电表设置开启云端轮询并完成同步"}, 409)
+                return
+            if not mw.Engine.service_active(tenant):
+                self._send({"ok": False, "error": "service_expired",
+                            "hint": "服务期限已到，续期后恢复轮询"}, 409)
                 return
             now = time.time()
             with CloudHandler._run_now_lock:

@@ -1638,6 +1638,96 @@ class HubRuntime:
                      username[:20], mask_key(nt), len(user["devices"]))
             return self.public_view(user), None
 
+    def provision_meter_tenant_user(self, tenant_token: str,
+                                    customer_name: str = "") -> tuple[dict[str, Any] | None, str | None]:
+        """邀请制电表客户专用建档：无 Bark 设备、role=single、默认只订阅 meter。
+
+        与公开 register 分开，避免外部一次性邀请链接复用 App 接入码注册口径。
+        企业微信 UserID 由客户在 H5 自助填写后再通过 set_wecom 打开。
+        """
+        tenant_token = str(tenant_token or "").strip()
+        if not tenant_token:
+            return None, "tenant_required"
+        customer_name = str(customer_name or "").strip()[:40]
+        with self.store.lock:
+            doc = self.store.doc()
+            users, idx = doc["users"], doc["username_index"]
+            existing_token = ""
+            if self.tenant_notify_token:
+                try:
+                    existing_token = str(self.tenant_notify_token(tenant_token) or "").strip()
+                except Exception:
+                    existing_token = ""
+            if existing_token and isinstance(users.get(existing_token), dict):
+                user = users[existing_token]
+                user["role"] = "single"
+                user["meterInviteOnly"] = True
+                prefs = user.setdefault("prefs", {})
+                prefs["enabled"] = True
+                prefs["pushEnabled"] = True
+                prefs["modules"] = {m: (m == "meter") for m in
+                                    ("system", "meter", "house", "todo", "business")}
+                prefs["wechatModules"] = dict(prefs["modules"])
+                wc = user.setdefault("wecom", {})
+                wc_modules = wc.setdefault("modules", {})
+                for m in ("system", "meter", "house", "todo", "business"):
+                    wc_modules[m] = True if m in ("system", "meter") else False
+                if customer_name:
+                    user["customerName"] = customer_name
+                user["updated_at"] = iso_now()
+                users[existing_token] = user
+                self.store.save(doc)
+                return self.public_view(user), None
+
+            username = ""
+            nt = "nt_" + secrets.token_hex(20)
+            for _ in range(8):
+                candidate = "meter_" + secrets.token_hex(4)
+                if candidate.lower() not in idx and candidate not in users:
+                    username = candidate
+                    break
+            if not username:
+                return None, "username_busy"
+            now = iso_now()
+            meter_only = {m: (m == "meter") for m in
+                          ("system", "meter", "house", "todo", "business")}
+            user = {
+                "token": nt,
+                "username": username,
+                "customerName": customer_name,
+                "role": "single",
+                "meterInviteOnly": True,
+                "created_at": now,
+                "updated_at": now,
+                "devices": [],
+                "prefs": {
+                    "enabled": True,
+                    "pushEnabled": True,
+                    "modules": dict(meter_only),
+                    "wechatModules": dict(meter_only),
+                },
+                "wecom": {
+                    "enabled": False,
+                    "userId": "",
+                    "modules": {**dict(meter_only), "system": True},
+                    "verifiedAt": "",
+                    "lastOkAt": "",
+                    "lastError": "",
+                    "updatedAt": now,
+                },
+                "events": [],
+            }
+            users[nt] = user
+            idx[username.lower()] = nt
+            self.store.save(doc)
+            if self.tenant_linker:
+                try:
+                    self.tenant_linker(tenant_token, nt)
+                except Exception:
+                    log.exception("邀请电表用户回写租户失败 tenant=%s", mask_key(tenant_token))
+            log.info("邀请制电表用户建档 username=%s", username)
+            return self.public_view(user), None
+
     def set_prefs(self, token: str, enabled: Any = _UNSET, modules: dict | None = None,
                   username: str = _UNSET,
                   wechat_modules: dict | None = None,

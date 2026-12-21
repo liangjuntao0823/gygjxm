@@ -1,0 +1,215 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+
+import sys
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "notify-hub"))
+
+import meter_invite_h5 as mih  # noqa: E402
+import meter_watch as mw  # noqa: E402
+import notify_hub as nh  # noqa: E402
+
+
+@pytest.fixture()
+def env(tmp_path):
+    store = mw.Store(tmp_path)
+    hub = nh.HubRuntime(tmp_path / "notify.json")
+
+    def tenant_notify_token(token):
+        return str(store.load_tenants().get(token, {}).get("notify_user_token") or "")
+
+    def link_tenant(token, notify_token):
+        tenants = store.load_tenants()
+        if token in tenants:
+            tenants[token]["notify_user_token"] = notify_token
+            store.save_tenants(tenants)
+
+    hub.tenant_notify_token = tenant_notify_token
+    hub.tenant_linker = link_tenant
+    svc = mih.InviteService(store, hub)
+
+    def fake_items(self, query_link):
+        if "openId=bad" in query_link:
+            raise ValueError("bad link")
+        return "openid-test", [
+            {"uid": "010401", "bindId": "b1"},
+            {"uid": "010402", "bindId": "b2"},
+        ]
+
+    svc.platform_items = fake_items.__get__(svc, mih.InviteService)
+    return store, hub, svc
+
+
+def test_invite_code_is_hashed_one_time_and_expires(env):
+    _, _, svc = env
+    public_rec, code = svc.invites.create_invite("张三", "1m")
+    rec = svc.invites.get(public_rec["id"])
+    assert code.startswith("MI-")
+    assert rec["codeHash"] != code
+    assert svc.invites.find_by_code(code)["id"] == rec["id"]
+
+    same, err = svc.invites.begin_activation(code, "act-1")
+    assert err is None and same["status"] == "activating"
+    # 同一激活请求可重试；不同请求不能并发占用。
+    assert svc.invites.begin_activation(code, "act-1")[1] is None
+    assert svc.invites.begin_activation(code, "act-2")[1] == "activation_in_progress"
+
+    svc.invites.fail_activation(rec["id"], "act-1")
+    expired = svc.invites.get(rec["id"])
+    expired["expiresEpoch"] = 1
+    svc.invites._save(svc.invites._doc() | {"invites": {rec["id"]: expired}})
+    assert svc.invites.effective_status(svc.invites.get(rec["id"])) == "expired"
+
+
+def test_activation_creates_single_meter_only_tenant(env):
+    store, hub, svc = env
+    _, code = svc.invites.create_invite("张三", "3m", {"lowThreshold": 22})
+    result = svc.activate({
+        "code": code,
+        "queryLink": "http://example.test/?openId=openid-test",
+        "uids": ["010401", "010402"],
+        "pollMode": "interval",
+        "pollIntervalSeconds": 7200,
+    }, "http://127.0.0.1:8082")
+    assert result["ok"] is True, result
+    assert result["meterCount"] == 2
+    assert result["manageToken"]
+
+    tenants = store.load_tenants()
+    assert len(tenants) == 1
+    token, tenant = next(iter(tenants.items()))
+    assert tenant["house_access"] is False
+    assert tenant["role"] == "single"
+    assert tenant["meterInviteOnly"] is True
+    assert tenant["enabled"] is True
+    assert tenant["service_expires_at"] > 0
+    assert {m["uid"] for m in tenant["meters"]} == {"010401", "010402"}
+    assert tenant["settings"]["lowThreshold"] == 22
+    assert tenant["settings"]["pollIntervalSeconds"] == 7200
+
+    user = hub.store.get_user(tenant["notify_user_token"])
+    assert user["role"] == "single"
+    assert user["prefs"]["modules"]["meter"] is True
+    assert user["prefs"]["modules"]["house"] is False
+    assert user["prefs"]["modules"]["todo"] is False
+    assert user["wecom"]["modules"]["meter"] is True
+    assert user["wecom"]["modules"]["house"] is False
+
+    rec = svc.invites.find_by_code(code)
+    assert rec["status"] == "consumed"
+    assert rec["tenantToken"] == token
+
+    payload = svc.invites.verify_manage_token(result["manageToken"])
+    assert payload["iid"] == rec["id"]
+    assert svc.require_manage(result["manageToken"])[2] is None
+
+
+def test_failed_activation_retry_reuses_pending_tenant(env):
+    store, hub, svc = env
+    _, code = svc.invites.create_invite("重试客户", "1m")
+    original = hub.provision_meter_tenant_user
+    calls = {"n": 0}
+
+    def flaky(tenant_token, customer_name=""):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise RuntimeError("notify temporary failure")
+        return original(tenant_token, customer_name)
+
+    hub.provision_meter_tenant_user = flaky
+    first = svc.activate({"code": code, "queryLink": "http://x/?openId=openid-test"})
+    assert first["ok"] is False
+    assert len(store.load_tenants()) == 1
+
+    second = svc.activate({"code": code, "queryLink": "http://x/?openId=openid-test"})
+    assert second["ok"] is True, second
+    assert len(store.load_tenants()) == 1
+    rec = svc.invites.find_by_code(code)
+    assert rec["status"] == "consumed"
+    assert rec["pendingTenantToken"] == ""
+
+
+def test_manage_settings_whitelist_and_local_remove(env):
+    store, _, svc = env
+    _, code = svc.invites.create_invite("李四", "1m")
+    activated = svc.activate({"code": code, "queryLink": "http://x/?openId=openid-test"})
+    token = activated["manageToken"]
+    rec, tenant, err = svc.require_manage(token)
+    assert err is None
+
+    bad = svc.update_settings(rec["tenantToken"], {"lowThreshold": "abc"})
+    assert bad["ok"] is False
+    ok = svc.update_settings(rec["tenantToken"], {
+        "lowThreshold": 18.5, "pollMode": "fixed", "fixedPollTime": "09:30",
+        "pollIntervalSeconds": 1,  # 超下限应夹回 3600
+    })
+    assert ok["ok"] is True
+    updated = store.load_tenants()[rec["tenantToken"]]
+    assert updated["settings"]["lowThreshold"] == 18.5
+    assert updated["settings"]["pollMode"] == "fixed"
+    assert updated["settings"]["fixedPollTime"] == "09:30"
+    assert updated["settings"]["pollIntervalSeconds"] == 3600
+
+    removed = svc.set_meters(rec["tenantToken"], ["010402"])
+    assert removed["meterCount"] == 1
+    assert [m["uid"] for m in store.load_tenants()[rec["tenantToken"]]["meters"]] == ["010402"]
+
+
+def test_renewal_extends_service_and_revoked_manage_token_stops(env):
+    store, _, svc = env
+    _, code1 = svc.invites.create_invite("王五", "1m")
+    first = svc.activate({"code": code1, "queryLink": "http://x/?openId=openid-test"})
+    rec1 = svc.invites.get(svc.invites.find_by_code(code1)["id"])
+    old_expires = float(rec1["serviceExpiresAt"])
+
+    _, code2 = svc.invites.create_invite("王五续期", "3m")
+    renewed = svc.renew(rec1, code2)
+    assert renewed["ok"] is True, renewed
+    rec2 = svc.invites.find_by_code(code2)
+    assert rec2["status"] == "consumed"
+    assert rec2["renewedFrom"] == rec1["id"]
+    assert svc.invites.get(rec1["id"])["serviceExpiresAt"] > old_expires + 80 * 86400
+
+    # 吊销管理链接后旧 token 立即失效；重新生成的版本号不同。
+    svc.invites.revoke_manage_link(rec1["id"])
+    assert svc.require_manage(first["manageToken"])[2] is not None
+    new_token = svc.invites.issue_manage_link(rec1["id"])
+    assert svc.require_manage(new_token)[2] is None
+
+
+def test_alert_delivery_is_mirrored_to_invite_event_log(tmp_path):
+    store = mw.Store(tmp_path)
+
+    class FakeAlertHub:
+        def render_meter(self, *args, **kwargs):
+            raise RuntimeError("use default text")
+
+        def dispatch(self, *args, **kwargs):
+            return {"total": 1, "sent": 1, "results": [{"channel": "wecom", "ok": True}]}
+
+    engine = mw.Engine(store)
+    engine.hub = FakeAlertHub()
+    events = []
+    engine.event_sink = lambda *args: events.append(args)
+
+    tenant = {"notify_user_token": "nt", "settings": {"lowAlertEnabled": True}}
+    meter = {"shengyu": 5, "zhuangtai": "合闸"}
+    engine.evaluate_meter({}, tenant, "010401", meter, 30, 1_000_000,
+                          tenant_token="tenant-1")
+
+    alert_events = [e for e in events if e[1] == "alert_low"]
+    assert len(alert_events) == 1
+    assert alert_events[0][0] == "tenant-1"
+    assert alert_events[0][2] is True
+    assert "低电量" in alert_events[0][4]
+
+
+def test_service_expiry_stops_engine_but_keeps_data():
+    now = 1_000_000.0
+    assert mw.Engine.service_active({"service_expires_at": 0}, now) is True
+    assert mw.Engine.service_active({"service_expires_at": now + 1}, now) is True
+    assert mw.Engine.service_active({"service_expires_at": now - 1}, now) is False

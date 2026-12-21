@@ -744,6 +744,9 @@ class Engine:
         self._sessions: dict[str, str] = {}   # token -> 平台 wechatId（仅内存）
         # 统一通知中心 HubRuntime：由 API 进程启动时注入；None（如纯 CLI/单测）时走旧 Bark 直推
         self.hub: Any = None
+        # 邀请制 H5 事件记录器：签名 (token, type, ok, meter_count, message)。
+        # 未注入时不影响既有轮询和 CLI 测试。
+        self.event_sink: Callable[..., None] | None = None
 
     # 可替换工厂（测试注入假平台）
     def make_client(self, svc: dict[str, Any]) -> MeterPlatformClient:
@@ -828,6 +831,26 @@ class Engine:
             return False
         return last_round < scheduled_today
 
+    @staticmethod
+    def service_active(tenant: dict[str, Any], now: float | None = None) -> bool:
+        """邀请制服务期限：0/缺失表示永久；到期后停止轮询但保留配置和历史。"""
+        raw = (tenant or {}).get("service_expires_at")
+        try:
+            expires = float(raw or 0)
+        except (TypeError, ValueError):
+            expires = 0.0
+        return expires <= 0 or expires > float(now if now is not None else now_ts())
+
+    def _emit_event(self, token: str, event_type: str, ok: bool,
+                    meter_count: int = 0, message: str = "") -> None:
+        sink = getattr(self, "event_sink", None)
+        if not callable(sink):
+            return
+        try:
+            sink(token, str(event_type), bool(ok), int(meter_count or 0), str(message or "")[:500])
+        except Exception:
+            log.exception("电表事件流水写入失败 token=%s", mask_secret(token, 6, 4))
+
     def run_all(self, startup: bool = False, only_token: str | None = None,
                 only_due: bool = False,
                 only_uids: set[str] | None = None) -> None:
@@ -873,6 +896,12 @@ class Engine:
                   only_uids: set[str] | None = None) -> None:
         if not tenant.get("enabled"):
             log.info("租户未开启云端值守，跳过 token=%s", mask_secret(token, 6, 4))
+            return
+        if not self.service_active(tenant):
+            ts["last_error"] = "service_expired"
+            log.info("租户服务期已到，停止轮询 token=%s", mask_secret(token, 6, 4))
+            self._emit_event(token, "service_expired", False,
+                             len(tenant.get("meters") or []), "服务期限已到，续期后恢复")
             return
         settings = tenant.get("settings") if isinstance(tenant.get("settings"), dict) else {}
         open_id = str(settings.get("openId") or "").strip()
@@ -957,7 +986,8 @@ class Engine:
                     append_meter_history(m, ok_ts, m["shengyu"], m["leiji"])
                     ok_count += 1
                     self.evaluate_meter(svc, tenant, uid, m, threshold, ok_ts,
-                                        period_seconds=float(self.tenant_poll_period(svc, tenant)))
+                                        period_seconds=float(self.tenant_poll_period(svc, tenant)),
+                                        tenant_token=token)
                     if idx < len(pending) - 1:
                         time.sleep(interval)
                 pending = next_pending
@@ -972,6 +1002,7 @@ class Engine:
                 if startup and svc.get("startup_summary", True) and not ts.get("startup_sent"):
                     self._startup_summary(svc, tenant, ts, threshold)
                     ts["startup_sent"] = True
+                self._emit_event(token, "poll_ok", True, ok_count, "本轮抄表成功")
             else:
                 failed_uids = pending or list(targets)
                 labels = []
@@ -986,10 +1017,13 @@ class Engine:
                 ts["consecutive_failures"] = int(ts.get("consecutive_failures", 0)) + 1
                 ts["last_error"] = error
                 log.error("租户本轮查询失败：%s", error)
+                self._emit_event(token, "poll_fail", False, len(targets), error)
                 self._notify_failed_meters(svc, tenant, failed, len(failed_uids),
                                            len(targets), max_retry_rounds)
         except PlatformError as e:
             self._register_failure(svc, tenant, ts, str(e)[:300])
+            self._emit_event(token, "poll_fail", False,
+                             len(tenant.get("meters") or []), str(e)[:300])
 
     def _ensure_wechat(self, client: MeterPlatformClient, token: str, open_id: str) -> str:
         wid = self._sessions.get(token)
@@ -1062,7 +1096,7 @@ class Engine:
 
     def evaluate_meter(self, svc: dict[str, Any], tenant: dict[str, Any],
                        uid: str, m: dict[str, Any], threshold: float, now: float,
-                       period_seconds: float = 0.0) -> list[str]:
+                       period_seconds: float = 0.0, tenant_token: str = "") -> list[str]:
         sent_titles: list[str] = []
         keys = self.tenant_keys(svc, tenant)
         label = meter_label(uid, m.get("room") or "")
@@ -1086,7 +1120,8 @@ class Engine:
                     else:
                         title, subtitle, body = "【电表拉闸】", "", f"{label} 电表已拉闸，请及时处理。"
                     if self._push_tenant(svc, tenant, title, body, keys=keys, subtitle=subtitle,
-                                         event_type="off", data=_meter_vars(uid, label, shengyu, threshold)) > 0:
+                                         event_type="off", data=_meter_vars(uid, label, shengyu, threshold),
+                                         tenant_token=tenant_token) > 0:
                         m["last_off_push"] = now
                         sent_titles.append(title)
             elif not self._within_period(m, "last_off_push", now, period_seconds):
@@ -1107,7 +1142,8 @@ class Engine:
             if svc.get("notify_recovery", True):
                 title, body = "【电表恢复】", f"{label} 已恢复合闸供电。"
                 if self._push_tenant(svc, tenant, title, body, keys=keys,
-                                     event_type="recover", data=_meter_vars(uid, label, shengyu, threshold)) > 0:
+                                     event_type="recover", data=_meter_vars(uid, label, shengyu, threshold),
+                                     tenant_token=tenant_token) > 0:
                     sent_titles.append(title)
 
         # 2) 低电量：边沿立即推 + 持续复提醒 + 回升恢复
@@ -1122,7 +1158,8 @@ class Engine:
                     else:
                         title, subtitle, body = "【电表低电量】", "", f"{label} 剩余 {shengyu:g} 度（阈值 {threshold:g} 度），请及时充值。"
                     if self._push_tenant(svc, tenant, title, body, keys=keys, subtitle=subtitle,
-                                         event_type="low", data=_meter_vars(uid, label, shengyu, threshold)) > 0:
+                                         event_type="low", data=_meter_vars(uid, label, shengyu, threshold),
+                                         tenant_token=tenant_token) > 0:
                         m["last_low_push"] = now
                         sent_titles.append(title)
             elif not self._within_period(m, "last_low_push", now, period_seconds):
@@ -1142,39 +1179,68 @@ class Engine:
                 title = "【电量恢复】"
                 body = f"{label} 剩余 {shengyu:g} 度，已高于阈值 {threshold:g} 度。"
                 if self._push_tenant(svc, tenant, title, body, keys=keys,
-                                     event_type="recover", data=_meter_vars(uid, label, shengyu, threshold)) > 0:
+                                     event_type="recover", data=_meter_vars(uid, label, shengyu, threshold),
+                                     tenant_token=tenant_token) > 0:
                     sent_titles.append(title)
         return sent_titles
 
     def _push_tenant(self, svc: dict[str, Any], tenant: dict[str, Any],
                      title: str, body: str, keys: list[str] | None = None,
                      event_type: str = "alert", data: dict[str, Any] | None = None,
-                     subtitle: str = "") -> int:
+                     subtitle: str = "", tenant_token: str = "") -> int:
         """电表告警只走统一推送中心。
 
         租户必须先在 App 里登记推送用户并绑定 Bark 设备；没有绑定时宁可
         记录日志、返回 0，也不再回落到租户 bark_keys / 全局兜底 key。
         keys 参数仅为兼容旧调用保留，不参与发送。
         """
+        alert_events = {"low", "off", "recover"}
+        is_alert = str(event_type or "") in alert_events
+
+        def record_alert(ok: bool, detail: str, sent_count: int = 0) -> None:
+            if not is_alert:
+                return
+            uid = str((data or {}).get("uid") or "")
+            if not tenant_token:
+                return
+            self._emit_event(
+                tenant_token, f"alert_{event_type}", ok, 1 if uid else 0,
+                f"{title}｜{detail or body}"[:500])
+
         user_token = str(tenant.get("notify_user_token") or "")
         if not user_token:
             log.info("租户未绑定推送用户，电表告警不发送：%s", title)
+            record_alert(False, "未绑定通知用户")
             return 0
         if self.hub is None:
             log.error("推送中心未装配，电表告警无法发送：%s", title)
+            record_alert(False, "通知中心未装配")
             return 0
         try:
             res = self.hub.dispatch(user_token, "meter", event_type, title, body,
                                     data=data or {}, subtitle=subtitle)
             total = int(res.get("total") or 0)
+            sent_count = int(res.get("sent") or 0)
             if total > 0:
                 # 已找到用户设备并完成投递尝试（含全部失败 sent=0）
-                return int(res.get("sent") or 0)
+                if is_alert:
+                    if sent_count > 0:
+                        record_alert(True, "告警已提交推送通道", sent_count)
+                    else:
+                        results = res.get("results") if isinstance(res.get("results"), list) else []
+                        errors = []
+                        for item in results[:3]:
+                            if isinstance(item, dict) and not item.get("ok"):
+                                errors.append(str(item.get("error") or item.get("channel") or "通道失败"))
+                        record_alert(False, "推送失败：" + ("；".join(errors) or "全部通道失败"))
+                return sent_count
             reason = str(res.get("reason") or "")
             log.info("推送中心没有可投设备（%s），本次不发送：%s", reason or "empty", title)
+            record_alert(False, "没有可用推送通道：" + (reason or "empty"))
             return 0
-        except Exception:
+        except Exception as e:
             log.exception("推送中心投递异常，本次不发送：%s", title)
+            record_alert(False, f"推送异常：{e}")
             return 0
 
     def _startup_summary(self, svc: dict[str, Any], tenant: dict[str, Any],
