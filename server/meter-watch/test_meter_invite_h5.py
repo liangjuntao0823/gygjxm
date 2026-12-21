@@ -65,6 +65,14 @@ def test_invite_code_is_hashed_one_time_and_expires(env):
     assert svc.invites.effective_status(svc.invites.get(rec["id"])) == "expired"
 
 
+def test_invite_secret_reload_keeps_code_lookup(tmp_path):
+    first = mih.InviteStore(tmp_path)
+    _, code = first.create_invite("重启后查询", "1m")
+
+    reopened = mih.InviteStore(tmp_path)
+    assert reopened.find_by_code(code) is not None
+
+
 def test_activation_creates_single_meter_only_tenant(env):
     store, hub, svc = env
     _, code = svc.invites.create_invite("张三", "3m", {"lowThreshold": 22})

@@ -88,7 +88,7 @@ def _mask_link(value: str) -> str:
 
 
 class MeterEventLog:
-    """每租户最多保留 300 条轻量轮询/操作事件，供 H5 排查。"""
+    """每租户最多保留 500 条轻量轮询/操作事件，供 H5 排查。"""
 
     def __init__(self, path: str | Path):
         self.path = Path(path)
@@ -147,6 +147,14 @@ class InviteStore:
         try:
             raw = self.secret_path.read_text(encoding="utf-8").strip()
             if raw:
+                # atomic_write_json 会把字符串写成 JSON 引号形式；兼容旧版本
+                # 直接写入的纯文本密钥，不能把外层引号当成密钥的一部分。
+                try:
+                    parsed = json.loads(raw)
+                    if isinstance(parsed, str) and parsed.strip():
+                        raw = parsed.strip()
+                except (json.JSONDecodeError, ValueError):
+                    pass
                 return raw.encode("utf-8")
         except FileNotFoundError:
             pass
