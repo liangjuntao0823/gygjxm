@@ -23,6 +23,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import xml.etree.ElementTree as ET
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
@@ -38,7 +39,11 @@ CALLBACK_TOKEN = os.environ.get("WECOM_CALLBACK_TOKEN", "").strip()
 CALLBACK_AES_KEY = os.environ.get("WECOM_CALLBACK_AES_KEY", "").strip()
 HOST = os.environ.get("WECOM_HOST", "127.0.0.1")
 PORT = int(os.environ.get("WECOM_PORT", "8090"))
-PUBLIC_URL = os.environ.get("WECOM_PUBLIC_URL", "http://114.132.93.85/wecom/")
+PUBLIC_URL = os.environ.get("WECOM_PUBLIC_URL", "http://114.132.200.210/wecom/")
+METER_INBOUND_URL = os.environ.get(
+    "METER_INBOUND_URL",
+    "http://127.0.0.1:8082/api/meter-h5/internal/wecom/inbound",
+).strip()
 QYAPI = "https://qyapi.weixin.qq.com/cgi-bin"
 
 _state_lock = threading.Lock()
@@ -144,6 +149,86 @@ def _callback_echostr(query: dict[str, list[str]]) -> str:
     return echostr
 
 
+def _xml_text(node: ET.Element | None, tag: str) -> str:
+    if node is None:
+        return ""
+    child = node.find(tag)
+    return (child.text or "").strip() if child is not None else ""
+
+
+def decrypt_callback_message(query: dict[str, list[str]], raw_body: bytes) -> dict[str, str]:
+    """验证 POST 回调签名、解密 XML，并抽取文本消息字段。"""
+    try:
+        root = ET.fromstring(raw_body or b"<xml/>")
+    except ET.ParseError as exc:
+        raise ValueError("回调 XML 格式不正确") from exc
+    encrypted = _xml_text(root, "Encrypt")
+    signature = (query.get("msg_signature") or [""])[0]
+    timestamp = (query.get("timestamp") or [""])[0]
+    nonce = (query.get("nonce") or [""])[0]
+    if not encrypted:
+        raise ValueError("回调缺少 Encrypt")
+    if not _verify_callback_signature(signature, timestamp, nonce, encrypted):
+        raise PermissionError("签名不正确")
+
+    plain_xml = _aes_decrypt(encrypted) if CALLBACK_AES_KEY else ""
+    if not plain_xml:
+        raise ValueError("回调 AES key 未配置")
+    try:
+        msg_root = ET.fromstring(plain_xml)
+    except ET.ParseError as exc:
+        raise ValueError("解密后的回调 XML 格式不正确") from exc
+    return {
+        "userId": _xml_text(msg_root, "FromUserName"),
+        "toUser": _xml_text(msg_root, "ToUserName"),
+        "msgType": _xml_text(msg_root, "MsgType"),
+        "content": _xml_text(msg_root, "Content"),
+        "msgId": _xml_text(msg_root, "MsgId"),
+        "agentId": _xml_text(msg_root, "AgentID"),
+        "event": _xml_text(msg_root, "Event"),
+    }
+
+
+def forward_meter_inbound(message: dict[str, str]) -> dict[str, Any]:
+    """把企微文本消息转发给本机 meter-watch；绑定状态由电表服务裁决。"""
+    if not METER_INBOUND_URL:
+        return {"ok": False, "error": "meter inbound url missing"}
+    payload = {
+        "userId": message.get("userId", ""),
+        "content": message.get("content", ""),
+        "msgId": message.get("msgId", ""),
+        "agentId": message.get("agentId", ""),
+        "msgType": message.get("msgType", ""),
+    }
+    data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+    req = urllib.request.Request(
+        METER_INBOUND_URL,
+        data=data,
+        method="POST",
+        headers={
+            "Content-Type": "application/json; charset=utf-8",
+            "X-Setup-Token": SETUP_TOKEN,
+            "Accept": "application/json",
+        },
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=4.2) as resp:
+            obj = json.loads(resp.read(64 * 1024).decode("utf-8", "replace"))
+            return obj if isinstance(obj, dict) else {"ok": False}
+    except urllib.error.HTTPError as exc:
+        body = exc.read(8192).decode("utf-8", "replace")
+        try:
+            obj = json.loads(body)
+            if isinstance(obj, dict):
+                return obj
+        except (json.JSONDecodeError, ValueError):
+            pass
+        return {"ok": False, "error": f"meter HTTP {exc.code}", "reply": "绑定服务暂时不可用，请稍后重试。"}
+    except Exception as exc:
+        print("forward meter inbound failed: %s" % exc, flush=True)
+        return {"ok": False, "error": "meter_unavailable", "reply": "绑定服务暂时不可用，请稍后重试。"}
+
+
 def _rate_ok(ip: str, limit: int = 30, window: float = 60.0) -> bool:
     now = time.time()
     with _rate_lock:
@@ -170,7 +255,14 @@ def _http_json(url: str, method: str = "GET", payload: dict[str, Any] | None = N
             obj = json.loads(raw.decode("utf-8", "replace"))
             return obj if isinstance(obj, dict) else {"errcode": -1, "errmsg": "bad response"}
     except urllib.error.HTTPError as exc:
-        body = exc.read(4096).decode("utf-8", "replace")
+        body = exc.read(8192).decode("utf-8", "replace")
+        try:
+            obj = json.loads(body)
+            if isinstance(obj, dict):
+                obj.setdefault("httpStatus", exc.code)
+                return obj
+        except (json.JSONDecodeError, ValueError):
+            pass
         return {"errcode": exc.code, "errmsg": f"HTTP {exc.code}: {body[:300]}"}
     except Exception as exc:
         return {"errcode": -1, "errmsg": f"请求企业微信失败：{exc}"}
@@ -185,7 +277,7 @@ def _friendly_error(errcode: Any, errmsg: Any) -> str:
         "40014": "access_token无效，请重试",
         "42001": "access_token已过期，请重试",
         "60011": "应用没有权限，请检查应用可见范围",
-        "60020": "服务器IP不在应用的可信IP列表。请到企业微信后台 → 应用 → 企业可信IP，加入 114.132.93.85",
+        "60020": "服务器IP不在应用的可信IP列表。请到企业微信后台 → 应用 → 企业可信IP，加入服务器当前出口 IP",
         "81013": "接收成员UserID不正确，或该成员不在应用可见范围内",
         "45009": "企业微信接口调用超过频率限制，请稍后再试",
         "301002": "应用不存在或AgentId不正确",
@@ -339,7 +431,7 @@ li{margin:7px 0}
         <li>企业微信管理后台 →「我的企业」→ 复制<b>企业ID</b>。</li>
         <li>「应用管理」→ 自建 → 创建应用，名字随便，比如「公寓管家推送」。</li>
         <li>进应用详情，复制 <b>AgentId</b> 和 <b>Secret</b>。</li>
-        <li>应用「可见范围」把自己加进去；「企业可信IP」加入 <span class="mono">114.132.93.85</span>。</li>
+        <li>应用「可见范围」把自己加进去；「企业可信IP」加入服务器当前出口 IP。</li>
         <li>「我的企业」→「微信插件」→ 获取邀请关注二维码，用微信扫码关注。</li>
         <li>「通讯录」里点开自己，复制 <b>UserID</b>（不是姓名、不是手机号），填到上面。</li>
       </ol>
@@ -457,12 +549,21 @@ class Handler(BaseHTTPRequestHandler):
     def _json(self, status: int, obj: dict[str, Any]) -> None:
         self._send(status, json.dumps(obj, ensure_ascii=False).encode("utf-8"))
 
-    def _body(self) -> dict[str, Any]:
+    def _raw_body(self) -> bytes:
         try:
             length = int(self.headers.get("Content-Length") or 0)
             if length <= 0:
+                return b""
+            return self.rfile.read(min(length, 256 * 1024))
+        except Exception:
+            return b""
+
+    def _body(self, raw: bytes | None = None) -> dict[str, Any]:
+        try:
+            if raw is None:
+                raw = self._raw_body()
+            if not raw:
                 return {}
-            raw = self.rfile.read(min(length, 64 * 1024))
             obj = json.loads(raw.decode("utf-8", "replace"))
             return obj if isinstance(obj, dict) else {}
         except Exception:
@@ -511,12 +612,37 @@ class Handler(BaseHTTPRequestHandler):
         if not _rate_ok(ip):
             self._json(429, {"ok": False, "error": "请求太频繁，请稍后再试"})
             return
-        path = urllib.parse.urlparse(self.path).path
-        body = self._body()
+        parsed = urllib.parse.urlparse(self.path)
+        path = parsed.path
+        raw_body = self._raw_body()
         if path in ("/callback", "/wecom/callback"):
-            # 企业微信推送事件只需要 200；本中继不做会话/事件处理。
+            query = urllib.parse.parse_qs(parsed.query, keep_blank_values=True)
+            try:
+                message = decrypt_callback_message(query, raw_body)
+            except PermissionError as exc:
+                self._send(403, str(exc).encode("utf-8"), "text/plain; charset=utf-8")
+                return
+            except Exception as exc:
+                print("wecom callback decrypt failed: %s" % exc, flush=True)
+                self._send(400, b"bad callback", "text/plain; charset=utf-8")
+                return
+
+            # 先快速回 success，避免企微因等待业务处理超时反复重试。
             self._send(200, b"success", "text/plain; charset=utf-8")
+            try:
+                self.wfile.flush()
+            except Exception:
+                pass
+            if message.get("msgType") == "text" and message.get("userId"):
+                result = forward_meter_inbound(message)
+                reply = str((result or {}).get("reply") or "").strip()
+                if reply and not result.get("duplicate"):
+                    sent = send_text("", reply, message["userId"])
+                    if not sent.get("ok"):
+                        print("wecom bind reply failed: %s" % sent.get("error"), flush=True)
             return
+
+        body = self._body(raw_body)
         if not self._authorized(body):
             self._json(401, {"ok": False, "error": "访问密钥不正确"})
             return

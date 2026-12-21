@@ -334,6 +334,90 @@ def test_alert_delivery_is_mirrored_to_invite_event_log(tmp_path):
     assert "低电量" in alert_events[0][4]
 
 
+def test_activate_bind_code_is_one_time_and_msgid_idempotent(env):
+    _, _, svc = env
+    _, code = svc.invites.create_invite("房东绑定", "1m")
+    rec = svc.invites.find_by_code(code)
+    _ticket, raw = svc.invites.issue_bind_ticket(rec["id"], "activate")
+
+    assert mih.InviteStore.parse_bind_message("BD" + raw) == raw
+    assert mih.InviteStore.parse_bind_message("绑定码：" + raw) == raw
+    assert mih.InviteStore.parse_bind_message("101房余额不足") == ""
+
+    consumed, ticket, err, duplicate = svc.invites.consume_bind_code(raw, "WangWu", "msg-1")
+    assert err == "" and duplicate is False
+    assert ticket["boundUserId"] == "WangWu"
+    assert svc.invites.get(rec["id"]).get("pendingWecomUserId", "") == ""
+
+    # 第一次消费后由业务层写入 pending；直接验证 attach 幂等路径。
+    assert svc.invites.attach_pending_wecom(rec["id"], "WangWu") is not None
+    again, _t, err2, dup2 = svc.invites.consume_bind_code(raw, "WangWu", "msg-1")
+    assert err2 == "" and dup2 is True
+    assert again["id"] == rec["id"]
+
+    _other, _t2, err3, _dup3 = svc.invites.consume_bind_code(raw, "Other", "msg-2")
+    assert err3 == "code_used"
+
+
+def test_manage_bind_inbound_saves_user_and_revoked_version_fails(env, monkeypatch):
+    store, hub, svc = env
+    _, code = svc.invites.create_invite("房东管理绑定", "1m")
+    activated = svc.activate({
+        "code": code,
+        "queryLink": "http://x/?openId=openid-test",
+        "uids": ["010401"],
+    })
+    assert activated["ok"] is True
+    rec = svc.invites.find_by_code(code)
+    _ticket, raw = svc.invites.issue_bind_ticket(rec["id"], "manage", rec["manageVersion"])
+
+    tested = {"n": 0}
+
+    def fake_test(notify_token):
+        tested["n"] += 1
+        return {"ok": True}
+
+    monkeypatch.setattr(hub, "test_wecom", fake_test)
+    result = svc.handle_wecom_inbound({
+        "userId": "LandlordWx",
+        "content": "BD" + raw,
+        "msgId": "wx-msg-1",
+    })
+    assert result["ok"] is True, result
+    assert result["testOk"] is True
+    assert tested["n"] == 1
+
+    tenant = store.load_tenants()[rec["tenantToken"]]
+    user = hub.store.get_user(tenant["notify_user_token"])
+    assert user["wecom"]["userId"] == "LandlordWx"
+    assert user["wecom"]["modules"]["meter"] is True
+
+    # 企微重试同一 MsgId 不重复发测试。
+    retry = svc.handle_wecom_inbound({
+        "userId": "LandlordWx",
+        "content": "BD" + raw,
+        "msgId": "wx-msg-1",
+    })
+    assert retry["duplicate"] is True
+    assert tested["n"] == 1
+
+    # 管理链接吊销后，已签发但未使用的绑定码也不能继续绑定。
+    current = svc.invites.get(rec["id"])
+    _ticket2, raw2 = svc.invites.issue_bind_ticket(current["id"], "manage", current["manageVersion"])
+    svc.invites.revoke_manage_link(current["id"])
+    revoked = svc.handle_wecom_inbound({
+        "userId": "OtherWx", "content": "BD" + raw2, "msgId": "wx-msg-2"})
+    assert revoked["ok"] is False
+    assert revoked["error"] == "manage_unavailable"
+
+
+def test_internal_relay_token_compare(monkeypatch):
+    monkeypatch.setenv("WECOM_SETUP_TOKEN", "secret-token")
+    assert mih.valid_internal_relay_token("secret-token") is True
+    assert mih.valid_internal_relay_token("bad") is False
+    assert mih.valid_internal_relay_token("") is False
+
+
 def test_service_expiry_stops_engine_but_keeps_data(tmp_path):
     now = 1_000_000.0
     assert mw.Engine.service_active({"service_expires_at": 0}, now) is True
