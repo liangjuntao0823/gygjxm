@@ -204,6 +204,7 @@ const PAGE_META={
   reminders:['经营提醒','经营提醒与待办事项'],
   mahjong:['麻将助手','麻将战绩播报与整场总结'],
   meter:['电表值守','低电量预警与轮询状态'],
+  meterInvite:['电表邀请开通','一次性邀请码、客户开通链接与值守授权'],
   push:['推送通道','Bark、微信公众号与企业微信'],
   subs:['订阅管理','板块主/备通道、接收人与最近投递'],
   notify:['通知模板','按业务板块维护通知文案'],
@@ -221,6 +222,7 @@ const TOPBAR_META={
   insight:['业务 / 获客分享','公寓管家 · 管理后台'],
   mahjong:['业务 / 麻将助手','公寓管家 · 管理后台'],
   meter:['设备与通知 / 电表值守','公寓管家 · 管理后台'],
+  meterInvite:['设备与通知 / 电表邀请开通','公寓管家 · 管理后台'],
   push:['设备与通知 / 推送通道','公寓管家 · 管理后台'],
   subs:['设备与通知 / 订阅管理','公寓管家 · 管理后台'],
   notify:['设备与通知 / 通知模板','公寓管家 · 管理后台'],
@@ -290,6 +292,7 @@ function activateTab(tab,params={},fromHash=false){
     case 'reminders':switchBoard(STATE.remindersBoard);break;
     case 'mahjong':loadMahjong();break;
     case 'meter':loadMeter();break;
+    case 'meterInvite':loadMeterInvite();break;
     case 'push':loadPush();loadWeCom();break;
     case 'subs':loadSubscriptions();break;
     case 'notify':loadPushSettings();break;
@@ -310,6 +313,7 @@ function refreshCurrent(){
     case 'reminders':loadBoard(STATE.remindersBoard);break;
     case 'mahjong':loadMahjong();break;
     case 'meter':loadMeter();break;
+    case 'meterInvite':reloadMeterInvite();break;
     case 'push':loadPush();loadWeCom();break;
     case 'subs':loadSubscriptions();break;
     case 'notify':loadPushSettings();break;
@@ -321,6 +325,24 @@ function refreshCurrent(){
     case 'config':loadConfig();break;
   }
 }
+
+function loadMeterInvite(){
+  const frame=$('meter-invite-frame');
+  if(!frame)return;
+  if(!frame.dataset.loaded){
+    frame.dataset.loaded='1';
+    frame.src=frame.dataset.src||'/m/admin?embed=1';
+  }
+}
+function reloadMeterInvite(){
+  const frame=$('meter-invite-frame');
+  if(!frame)return;
+  loadMeterInvite();
+  try{frame.contentWindow?.location.reload()}catch(e){frame.src=frame.dataset.src||'/m/admin?embed=1'}
+}
+document.addEventListener('click',e=>{
+  if(e.target.closest('#meter-invite-refresh'))reloadMeterInvite();
+});
 
 /* ---------- 工作台 ---------- */
 async function loadDashboard(){
@@ -549,6 +571,7 @@ function renderCommandDefault(){
     {group:'导航',icon:'i-home',title:'房源管理',sub:'筛选、编辑、导出房源',run:()=>{closeCommand();activateTab('house')}},
     {group:'导航',icon:'i-bell',title:'提醒中心',sub:'经营提醒与待办',run:()=>{closeCommand();activateTab('reminders')}},
     {group:'导航',icon:'i-gauge',title:'电表值守',sub:'账户、电表与推送状态',run:()=>{closeCommand();activateTab('meter')}},
+    {group:'导航',icon:'i-key',title:'电表邀请开通',sub:'一次性邀请码与客户管理链接',run:()=>{closeCommand();activateTab('meterInvite')}},
     {group:'导航',icon:'i-send',title:'通知模板',sub:'按板块维护通知文案',run:()=>{closeCommand();activateTab('notify')}},
     {group:'导航',icon:'i-users',title:'用户与权限',sub:'身份、设备、房源接入',run:()=>{closeCommand();activateTab('users')}}
   ];

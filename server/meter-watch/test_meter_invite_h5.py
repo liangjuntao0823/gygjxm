@@ -65,6 +65,14 @@ def test_invite_code_is_hashed_one_time_and_expires(env):
     assert svc.invites.effective_status(svc.invites.get(rec["id"])) == "expired"
 
 
+def test_built_admin_console_embeds_invite_page():
+    index = Path(__file__).resolve().parents[1] / "admin-console" / "admin_static" / "index.html"
+    text = index.read_text(encoding="utf-8")
+    assert 'data-tab="meterInvite"' in text
+    assert 'id="panel-meterInvite"' in text
+    assert "/m/admin?embed=1" in text
+
+
 def test_invite_secret_reload_keeps_code_lookup(tmp_path):
     first = mih.InviteStore(tmp_path)
     _, code = first.create_invite("重启后查询", "1m")

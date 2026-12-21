@@ -1074,6 +1074,8 @@ h1{font-size:21px;margin:4px 0 8px}h2{font-size:16px;margin:0 0 12px}.sub{color:
 input,select,textarea{width:100%;border:1px solid var(--line);border-radius:10px;padding:11px 12px;font-size:15px;background:#fff;color:var(--text)}textarea{min-height:82px;resize:vertical}.row{display:flex;gap:9px;flex-wrap:wrap;align-items:center}.row>*{flex:1;min-width:120px}.btn{border:0;border-radius:11px;padding:11px 14px;font-weight:700;background:var(--blue);color:#fff;cursor:pointer}.btn.secondary{background:#eef2ff;color:#2846c7}.btn.ghost{background:#f1f4f8;color:#334155}.btn.danger{background:#fee2e2;color:var(--red)}.btn.sm{padding:7px 10px;font-size:12px;border-radius:8px;flex:none;min-width:auto}
 .btn:disabled{opacity:.55;cursor:not-allowed}.tag{display:inline-flex;align-items:center;gap:5px;border-radius:999px;padding:3px 9px;font-size:12px;font-weight:700;background:#eef2f7;color:#526071}.tag.green{background:#dcfce7;color:var(--green)}.tag.red{background:#fee2e2;color:var(--red)}.tag.amber{background:#fef3c7;color:var(--amber)}.tag.gray{background:#eef2f7;color:#64748b}
 .meter{border:1px solid var(--line);border-radius:12px;padding:11px;margin:9px 0}.meter b{font-size:15px}.meter .grid{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-top:8px}.num{font-weight:800;font-size:17px}.muted{color:var(--muted);font-size:12px}.events{max-height:260px;overflow:auto}.ev{padding:8px 0;border-bottom:1px solid var(--line);font-size:13px}.ev:last-child{border-bottom:0}.ok{color:var(--green)}.bad{color:var(--red)}.qr{max-width:220px;border:1px solid var(--line);border-radius:12px;padding:8px;background:#fff}.hide{display:none}.toast{position:fixed;left:50%;bottom:24px;transform:translateX(-50%);background:#111827;color:#fff;padding:10px 14px;border-radius:10px;font-size:13px;max-width:90vw;z-index:9}.copybox{background:#0f172a;color:#dbeafe;border-radius:10px;padding:10px;font-size:12px;word-break:break-all}.checkline{display:flex;gap:9px;align-items:flex-start;padding:9px;border:1px solid var(--line);border-radius:10px;margin:8px 0}.checkline input[type=checkbox]{width:auto;margin-top:4px}.checkline .room-input{margin-top:7px;min-width:0}.room-edit{min-width:150px;flex:2}.spark{width:100%;height:48px;margin-top:8px}.spark polyline{fill:none;stroke:#2563eb;stroke-width:2}.spark .area{fill:rgba(37,99,235,.10);stroke:none}.kpi{display:grid;grid-template-columns:repeat(2,1fr);gap:9px}.kpi .box{background:#f8fafc;border:1px solid var(--line);border-radius:12px;padding:11px}.kpi b{display:block;font-size:19px}.admin-table{width:100%;border-collapse:collapse;font-size:13px}.admin-table th,.admin-table td{border-bottom:1px solid var(--line);padding:9px;text-align:left;vertical-align:top}.admin-table th{background:#f8fafc}.tablewrap{overflow:auto}
+.admin-page{background:#fff}.admin-page .wrap{max-width:1280px}
+html.embed-admin body{background:#fff}html.embed-admin .wrap{max-width:none;margin:0;padding:0}html.embed-admin .card{border:0;border-radius:0;box-shadow:none;margin-bottom:12px}
 """
 
 INVITE_HTML = """<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>电表值守开通</title><style>__CSS__</style></head><body><div class="wrap">
@@ -1149,7 +1151,7 @@ loadState();setInterval(loadState,60000);
 </script></body></html>
 """
 
-ADMIN_HTML = """<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>电表邀请码</title><style>__CSS__</style></head><body><div class="wrap">
+ADMIN_HTML = """<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>电表邀请码</title><style>__CSS__</style><script>if(new URLSearchParams(location.search).get('embed')==='1')document.documentElement.classList.add('embed-admin');</script></head><body class="admin-page"><div class="wrap">
 <div class="card"><h1>电表邀请制开通</h1><p class="sub">邀请码 7 天内未使用自动失效；一个码对应一个电表查询身份。创建后只展示一次明文。</p>
 <div class="row"><div class="field"><label>客户备注</label><input id="name" placeholder="例如：张三"></div><div class="field"><label>服务期限</label><select id="period"><option value="1m">1个月</option><option value="3m">3个月</option><option value="6m">6个月</option><option value="12m">12个月</option><option value="permanent">永久</option></select></div></div>
 <div class="row"><div class="field"><label>默认低电量阈值（度）</label><input id="dThreshold" type="number" min="1" value="30"></div><div class="field"><label>默认轮询方式</label><select id="dPollMode" onchange="adminModeChange()"><option value="interval">按间隔</option><option value="fixed">每天固定时间</option></select></div></div>
@@ -1181,6 +1183,8 @@ def _html(handler: Any, html: str, status: int = 200) -> bool:
     handler.send_header("Content-Type", "text/html; charset=utf-8")
     handler.send_header("Content-Length", str(len(body)))
     handler.send_header("Cache-Control", "no-store")
+    handler.send_header("Content-Security-Policy", "frame-ancestors 'self'")
+    handler.send_header("X-Frame-Options", "SAMEORIGIN")
     handler.end_headers()
     try:
         handler.wfile.write(body)

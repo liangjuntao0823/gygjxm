@@ -121,6 +121,7 @@
         <button class="nav-item" data-tab="reminders" data-board="business"><svg class="ico"><use href="#i-message"/></svg><span>经营提醒</span></button>
         <button class="nav-item" data-tab="reminders" data-board="todo"><svg class="ico"><use href="#i-check-circle"/></svg><span>待办事项</span><span class="nav-badge warn" id="nav-todo-count">0</span></button>
         <button class="nav-item" data-tab="meter"><svg class="ico"><use href="#i-gauge"/></svg><span>电表值守</span><span class="nav-badge" id="nav-meter-count">—</span></button>
+        <button class="nav-item" data-tab="meterInvite"><svg class="ico"><use href="#i-key"/></svg><span>电表邀请开通</span></button>
         </details>
         <details class="nav-group" open><summary class="nav-label">附加业务</summary>
         <button class="nav-item" data-tab="mahjong"><svg class="ico"><use href="#i-robot"/></svg><span>麻将助手</span><span class="nav-badge" id="nav-mahjong-count">—</span></button>
@@ -321,7 +322,7 @@
         <section class="panel" id="panel-meter">
           <div class="panel-head">
             <div><h1>电表值守</h1><p>83 块电表的低电量预警与轮询状态</p></div>
-            <div class="page-actions"><a class="btn ghost" href="/m/admin" target="_blank" rel="noopener">邀请开通</a><button class="btn ghost" id="meter-export"><svg class="ico"><use href="#i-download"/></svg>导出快照</button><button class="btn ghost" id="meter-refresh"><svg class="ico"><use href="#i-refresh"/></svg>刷新</button></div>
+            <div class="page-actions"><button class="btn ghost" data-nav="meterInvite">邀请开通</button><button class="btn ghost" id="meter-export"><svg class="ico"><use href="#i-download"/></svg>导出快照</button><button class="btn ghost" id="meter-refresh"><svg class="ico"><use href="#i-refresh"/></svg>刷新</button></div>
           </div>
           <div class="kpis" id="meter-summary"></div>
           <div class="table-card">
@@ -395,6 +396,17 @@
             <div id="eh-status" class="muted" style="margin:8px 0">读取中…</div>
             <div class="meter-progress" style="margin-bottom:10px"><i id="eh-progress-bar" style="width:0"></i></div>
             <div class="table-wrap" style="max-height:360px"><table id="eh-report-table"><thead><tr><th>结束时间</th><th>模式</th><th>疑似空房</th><th>有人居住</th><th>数据不足</th><th>操作</th></tr></thead><tbody></tbody></table></div>
+          </div>
+        </section>
+
+        <!-- 电表邀请开通 -->
+        <section class="panel" id="panel-meterInvite">
+          <div class="panel-head">
+            <div><h1>电表邀请开通</h1><p>生成一次性邀请码、交付客户 H5 管理链接，并处理停用、续期和管理链接吊销</p></div>
+            <div class="page-actions"><button class="btn ghost" id="meter-invite-refresh"><svg class="ico"><use href="#i-refresh"/></svg>刷新列表</button></div>
+          </div>
+          <div class="card meter-invite-frame-card">
+            <iframe id="meter-invite-frame" class="meter-invite-frame" title="电表邀请制管理" data-src="/m/admin?embed=1" loading="lazy"></iframe>
           </div>
         </section>
 
