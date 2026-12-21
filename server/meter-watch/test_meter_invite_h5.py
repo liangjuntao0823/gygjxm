@@ -108,7 +108,18 @@ def test_activation_creates_single_meter_only_tenant(env):
     assert svc.require_manage(result["manageToken"])[2] is None
 
 
-def test_wecom_oauth_state_binds_before_and_after_activation(env):
+def test_wecom_oauth_entry_is_manual_only_by_default(env):
+    _, _, svc = env
+    assert mih.WECOM_OAUTH_ENABLED is False
+    assert "一键获取" not in mih.INVITE_HTML.split("<script>", 1)[0]
+    assert "一键获取" not in mih.MANAGE_HTML.split("<script>", 1)[0]
+    started = svc.oauth_start("http://example.test", "activate", code="MI-TEST")
+    assert started["ok"] is False
+    assert started["error"] == "oauth_disabled"
+
+
+def test_wecom_oauth_state_binds_before_and_after_activation(env, monkeypatch):
+    monkeypatch.setattr(mih, "WECOM_OAUTH_ENABLED", True)
     store, hub, svc = env
     _, code = svc.invites.create_invite("OAuth客户", "1m")
     pre_rec = svc.invites.find_by_code(code)

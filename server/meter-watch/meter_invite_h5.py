@@ -31,6 +31,8 @@ ACTIVATION_CLAIM_SEC = 10 * 60
 MANAGE_TOKEN_TYP = "meter_mgr_v1"
 OAUTH_TOKEN_TYP = "meter_wecom_oauth_v1"
 OAUTH_STATE_SEC = 10 * 60
+# 域名备案、HTTPS 和企业微信授权域名未验收前，页面只开放手动填写 UserID。
+WECOM_OAUTH_ENABLED = False
 CODE_PREFIX = "MI"
 MAX_EVENTS_PER_TENANT = 300
 
@@ -863,6 +865,9 @@ class InviteService:
 
     def oauth_start(self, host_base: str, purpose: str,
                     code: str = "", manage_token: str = "") -> dict[str, Any]:
+        if not WECOM_OAUTH_ENABLED:
+            return {"ok": False, "error": "oauth_disabled",
+                    "message": "当前版本仅支持手动填写企业微信 UserID"}
         if not self.hub:
             return {"ok": False, "error": "notify_unavailable"}
         invite_id = ""
@@ -888,6 +893,9 @@ class InviteService:
         return {"ok": True, "url": res["url"]}
 
     def oauth_callback(self, code: str, state: str) -> dict[str, Any]:
+        if not WECOM_OAUTH_ENABLED:
+            return {"ok": False, "error": "oauth_disabled",
+                    "message": "一键获取未开放，请返回页面手动填写企业微信 UserID。"}
         if not self.hub:
             return {"ok": False, "message": "通知服务不可用"}
         purpose = self._oauth_purpose_unverified(state)
@@ -1005,8 +1013,7 @@ INVITE_HTML = """<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><
 </div>
 <div class="card"><h2>3. 企业微信提醒</h2><p class="sub">填写你的企业微信 UserID。若还没关注企业微信插件，请先扫管理员提供的关注码；UserID 不是姓名或手机号。</p>
 <div id="qrBox" class="hide"><img id="qr" class="qr" alt="企业微信关注码"></div>
-<div class="field"><label>企业微信 UserID（可一键获取，也可开通后再填）</label><input id="wecomUserId" placeholder="例如 ZhangSan"></div>
-<div class="row"><button type="button" class="btn secondary" onclick="startWcOauth()">一键获取 UserID</button></div>
+<div class="field"><label>企业微信 UserID（也可开通后再填）</label><input id="wecomUserId" placeholder="例如 ZhangSan"></div>
 <button class="btn" id="activateBtn" onclick="activate()" style="margin-top:12px">确认开通</button><div id="actMsg" class="sub"></div></div>
 </div>
 <div id="done" class="card hide"><h2>开通成功</h2><p class="sub">请保存下面的管理链接，以后用它查看电量、增减电表和修改设置。链接只显示这一次完整内容，后台也可重新生成。</p><div class="copybox" id="manageUrl"></div><div class="row" style="margin-top:12px"><button class="btn" onclick="copyManage()">复制管理链接</button><a class="btn secondary" id="openManage">进入管理页</a></div></div>
@@ -1031,7 +1038,7 @@ MANAGE_HTML = """<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><
 <div class="card"><h2>增加电表</h2><p class="sub">从同一电表公众号身份下拉取已绑定电表；移除只停止本机轮询，不会在电表平台解绑。</p><div class="row"><button class="btn secondary" onclick="discover()">拉取可添加电表</button></div><div id="discoverBox"></div></div>
 <div class="card"><h2>提醒设置</h2><div class="row"><div class="field"><label>低电量阈值</label><input id="threshold" type="number"></div><div class="field"><label>轮询方式</label><select id="pollMode" onchange="modeChange()"><option value="interval">按间隔</option><option value="fixed">固定时间</option></select></div></div>
 <div class="row"><div class="field" id="ivBox"><label>间隔秒数</label><input id="interval" type="number" min="3600" max="43200" step="3600"></div><div class="field hide" id="ftBox"><label>固定时间</label><input id="fixedTime" type="time"></div></div><button class="btn" onclick="saveSettings()">保存设置</button></div>
-<div class="card"><h2>企业微信通知</h2><div id="wcState" class="sub"></div><div id="qrBox" class="hide"><img id="qr" class="qr"></div><div class="field"><label>企业微信 UserID</label><input id="wcUser"></div><div class="row"><button class="btn secondary" onclick="startWcOauth()">一键获取并绑定</button><button class="btn secondary" onclick="saveWc()">保存并测试</button><button class="btn ghost" onclick="testPush()">发测试消息</button><button class="btn danger sm" onclick="unbindWc()">解绑</button></div></div>
+<div class="card"><h2>企业微信通知</h2><div id="wcState" class="sub"></div><div id="qrBox" class="hide"><img id="qr" class="qr"></div><div class="field"><label>企业微信 UserID</label><input id="wcUser"></div><div class="row"><button class="btn secondary" onclick="saveWc()">保存并测试</button><button class="btn ghost" onclick="testPush()">发测试消息</button><button class="btn danger sm" onclick="unbindWc()">解绑</button></div></div>
 <div class="card"><h2>服务续期</h2><p class="sub">服务到期后自动停止轮询，历史数据保留。拿到新邀请码后可直接续期。</p><div class="row"><input id="renewCode" placeholder="输入新的邀请码"><button class="btn" onclick="renew()">续期</button></div></div>
 <div class="card"><h2>最近事件</h2><div id="events" class="events"></div></div>
 </div><script>
