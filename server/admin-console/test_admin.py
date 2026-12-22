@@ -32,6 +32,11 @@ import house_store as hs            # noqa: E402
 # 假数据源
 # ---------------------------------------------------------------------------
 
+def _recent_delivery_at(minutes_ago: int = 30) -> str:
+    return time.strftime("%Y-%m-%d %H:%M:%S",
+                         time.localtime(time.time() - minutes_ago * 60))
+
+
 class FakeMeterStore:
     def __init__(self, tenants: dict[str, Any], state: dict[str, Any], svc: dict[str, Any]):
         self._tenants = tenants
@@ -858,10 +863,10 @@ class PushAdminOnlyTests(unittest.TestCase):
             "username": "涛", "role": "admin",
             "events": [
                 {"id": "ev_fail", "module": "house", "type": "新增房源",
-                 "title": "新增房源", "at": "2026-12-10 20:39:56",
+                 "title": "新增房源", "at": _recent_delivery_at(30),
                  "status": "user_disabled", "sent": 0, "total": 0, "results": []},
                 {"id": "ev_ok", "module": "house", "type": "新增房源",
-                 "title": "已送达房源", "at": "2026-12-10 20:45:00",
+                 "title": "已送达房源", "at": _recent_delivery_at(25),
                  "status": "sent", "sent": 1, "total": 1,
                  "route": {"used": "robot"}, "robotFinal": "delivered",
                  "results": [{"channel": "robot", "ok": True}]},
@@ -881,15 +886,15 @@ class PushAdminOnlyTests(unittest.TestCase):
             "username": "涛", "role": "admin",
             "events": [
                 {"id": "ev_fail", "module": "house", "type": "新增房源",
-                 "title": "失败房源", "at": "2026-12-10 20:39:56",
+                 "title": "失败房源", "at": _recent_delivery_at(30),
                  "status": "user_disabled", "sent": 0, "total": 0, "results": []},
                 {"id": "ev_ok", "module": "house", "type": "新增房源",
-                 "title": "已送达房源", "at": "2026-12-10 20:45:00",
+                 "title": "已送达房源", "at": _recent_delivery_at(25),
                  "status": "sent", "sent": 1, "total": 1,
                  "route": {"used": "robot"}, "robotFinal": "delivered",
                  "results": [{"channel": "robot", "ok": True}]},
                 {"id": "ev_fb", "module": "house", "type": "新增房源",
-                 "title": "备选送达房源", "at": "2026-12-10 20:46:00",
+                 "title": "备选送达房源", "at": _recent_delivery_at(24),
                  "status": "sent", "sent": 1, "total": 1,
                  "route": {"used": "wecom"}, "results": [{"channel": "wecom", "ok": True}]},
             ]}})
@@ -908,7 +913,7 @@ class PushAdminOnlyTests(unittest.TestCase):
         hub = FakeHub({"hub-admin": {
             "username": "涛", "role": "admin",
             "events": [{"id": "ev_fail", "module": "house", "type": "新增房源",
-                        "title": "新增房源", "body": "1-101", "at": "2026-12-10 20:39:56",
+                        "title": "新增房源", "body": "1-101", "at": _recent_delivery_at(30),
                         "status": "user_disabled", "sent": 0, "total": 0,
                         "results": [], "data": {"roomKey": "1-101"}}],
         }})
@@ -991,11 +996,12 @@ class UserListMergeTests(unittest.TestCase):
 
     def test_overview_with_delivery_event_keeps_at_and_sent(self):
         """回归：概览遍历用户投递事件时不能引用未定义的 at/sent，否则整页 500。"""
+        delivered_at = _recent_delivery_at(20)
         hub = FakeHub({"hub-1": {
             "username": "涛", "role": "admin", "devices": [],
             "events": [{
                 "module": "meter", "status": "sent", "title": "低电量提醒",
-                "at": "2026-12-10 02:30", "sent": 1, "total": 1,
+                "at": delivered_at, "sent": 1, "total": 1,
                 "route": {"used": "bark"},
                 "results": [{"channel": "bark", "ok": True}],
             }],
@@ -1004,7 +1010,7 @@ class UserListMergeTests(unittest.TestCase):
         doc = pc.overview()
         self.assertTrue(doc["ok"])
         row = doc["users"][0]
-        self.assertEqual(row["lastDelivery"]["meter"]["at"], "2026-12-10 02:30")
+        self.assertEqual(row["lastDelivery"]["meter"]["at"], delivered_at)
         self.assertEqual(row["lastDelivery"]["meter"]["sent"], 1)
         self.assertEqual(doc["delivery"]["bad"], 0)
         self.assertEqual(doc["delivery"]["total"], 1)
