@@ -1434,7 +1434,7 @@ INVITE_HTML = """<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><
 <button class="btn" id="checkBtn" onclick="checkCode()">下一步</button><div id="codeMsg" class="sub"></div></div>
 <div id="step2" class="hide">
 <div class="card"><h2>1. 粘贴电表查询链接</h2><p class="sub">在电表公众号里复制查询入口链接，粘贴到下面。服务器只用于查询电量和状态。</p>
-<textarea id="link" placeholder="粘贴包含 openId 的完整链接"></textarea><div class="row"><button class="btn secondary" onclick="loadMeters()">读取电表清单</button></div><div id="linkMsg" class="sub"></div><div id="meterPick"></div></div>
+<textarea id="link" placeholder="粘贴包含 openId 的完整链接"></textarea><div class="row"><button class="btn secondary" id="loadMetersBtn" onclick="loadMeters()">读取电表清单</button></div><div id="linkMsg" class="sub"></div><div id="meterPick"></div></div>
 <div class="card"><h2>2. 提醒设置</h2>
 <div class="row"><div class="field"><label>低电量阈值（度）</label><input id="threshold" type="number" min="1" value="30"></div>
 <div class="field"><label>轮询方式</label><select id="pollMode" onchange="pollModeChange()"><option value="interval">按间隔</option><option value="fixed">每天固定时间</option></select></div></div>
@@ -1460,8 +1460,9 @@ let INV=null, ITEMS=[], ACT_ID=localStorage.getItem('meter_act_id')||'';
 function toast(m){let d=document.createElement('div');d.className='toast';d.textContent=m;document.body.appendChild(d);setTimeout(()=>d.remove(),2600)}
 async function api(url,data){const r=await fetch(url,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data||{})});return r.json()}
 function esc(s){return String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
+function inviteError(d,fallback){const map={invalid_code:'邀请码无效，请核对后重新输入。',code_expired:'邀请码已过期，请联系管理员重新生成。',code_revoked:'邀请码已作废，请联系管理员重新生成。',code_used:'邀请码已使用，请使用对应的管理链接。',code_unavailable:'邀请码当前不可用，可能已过期、已使用，或页面停留在旧邀请码；请重新打开最新邀请链接。',activation_in_progress:'正在读取电表清单，请勿重复点击；若长时间无响应，请刷新页面后重试。',activation_expired:'开通处理已超时，请重新读取电表清单。'};return (d&&d.message)||map[d&&d.error]||(d&&d.error)||fallback}
 function pollModeChange(){const fixed=document.getElementById('pollMode').value==='fixed';document.getElementById('fixedBox').classList.toggle('hide',!fixed);document.getElementById('intervalBox').classList.toggle('hide',fixed)}
-async function checkCode(){const code=document.getElementById('code').value.trim();localStorage.setItem('meter_invite_code',code);const d=await api('/api/meter-h5/inspect',{code});if(!d.ok){document.getElementById('codeMsg').innerHTML='<span class="bad">'+(d.message||d.error||'邀请码无效')+'</span>';return}INV=d;stopActivateBindPoll();document.getElementById('activateBindBox').classList.add('hide');document.getElementById('wecomUserId').value='';document.getElementById('codeMsg').innerHTML='<span class="ok">有效：'+(d.customerName||'电表房东')+' · '+d.servicePeriod+(d.wecomBound?' · 企业微信身份已获取':'')+'</span>';document.getElementById('threshold').value=d.settings.lowThreshold||30;document.getElementById('interval').value=d.settings.pollIntervalSeconds||3600;document.getElementById('pollMode').value=d.settings.pollMode||'interval';document.getElementById('fixedTime').value=d.settings.fixedPollTime||'08:00';pollModeChange();document.getElementById('step2').classList.remove('hide');loadQr()}
+async function checkCode(){const code=document.getElementById('code').value.trim();localStorage.setItem('meter_invite_code',code);const d=await api('/api/meter-h5/inspect',{code});if(!d.ok){INV=null;stopActivateBindPoll();document.getElementById('step2').classList.add('hide');document.getElementById('codeMsg').innerHTML='<span class="bad">'+inviteError(d,'邀请码无效')+'</span>';return}INV=d;INV.code=d.code||code;ACT_ID='';localStorage.removeItem('meter_act_id');document.getElementById('linkMsg').textContent='';document.getElementById('meterPick').innerHTML='';stopActivateBindPoll();document.getElementById('activateBindBox').classList.add('hide');document.getElementById('wecomUserId').value='';document.getElementById('codeMsg').innerHTML='<span class="ok">有效：'+(d.customerName||'电表房东')+' · '+d.servicePeriod+(d.wecomBound?' · 企业微信身份已获取':'')+'</span>';document.getElementById('threshold').value=d.settings.lowThreshold||30;document.getElementById('interval').value=d.settings.pollIntervalSeconds||3600;document.getElementById('pollMode').value=d.settings.pollMode||'interval';document.getElementById('fixedTime').value=d.settings.fixedPollTime||'08:00';pollModeChange();document.getElementById('step2').classList.remove('hide');loadQr()}
 async function loadQr(){const d=await api('/api/meter-h5/wecom-qr',{code:INV.code});if(d.ok&&(d.data||d.url)){document.getElementById('qr').src=d.data||d.url;document.getElementById('qrBox').classList.remove('hide')}}
 let ACT_BIND_TIMER=null;
 function stopActivateBindPoll(){if(ACT_BIND_TIMER){clearInterval(ACT_BIND_TIMER);ACT_BIND_TIMER=null}}
@@ -1498,8 +1499,23 @@ async function pollActivateBind(){
   if(d.ok)renderActivateBind(d);
 }
 function copyActivateBind(){const t=document.getElementById('activateBindCmd').textContent;navigator.clipboard.writeText(t);toast('已复制，请发到企业微信会话')}
-async function loadMeters(){const link=document.getElementById('link').value.trim();document.getElementById('linkMsg').textContent='正在向电表平台验证并拉取清单…';const d=await api('/api/meter-h5/bindings',{code:INV.code,queryLink:link,activationId:ACT_ID});if(!d.ok){document.getElementById('linkMsg').innerHTML='<span class="bad">'+(d.message||d.error||'读取失败')+'</span>';return}ACT_ID=d.activationId||ACT_ID;localStorage.setItem('meter_act_id',ACT_ID);ITEMS=d.items||[];document.getElementById('linkMsg').innerHTML='<span class="ok">读取到 '+ITEMS.length+' 块电表，默认全选</span>';document.getElementById('meterPick').innerHTML=ITEMS.map(x=>'<div class="checkline"><input type="checkbox" value="'+esc(x.uid)+'" checked><span style="flex:1;min-width:0"><div class="muted">户号 '+esc(x.uid)+'</div><input class="room-input" data-room-uid="'+esc(x.uid)+'" placeholder="房号/备注，如 101房" value="'+esc(x.roomDisplay||'')+'"></span></div>').join('')}
-async function activate(){const uids=[...document.querySelectorAll('#meterPick input[type=checkbox]:checked')].map(x=>x.value);if(!ITEMS.length){toast('请先读取电表清单');return}const rooms={};document.querySelectorAll('[data-room-uid]').forEach(i=>{if(uids.includes(i.dataset.roomUid))rooms[i.dataset.roomUid]=i.value});const body={code:INV.code,activationId:ACT_ID,queryLink:document.getElementById('link').value.trim(),uids,rooms,wecomUserId:document.getElementById('wecomUserId').value.trim(),lowThreshold:document.getElementById('threshold').value,pollMode:document.getElementById('pollMode').value,pollIntervalSeconds:document.getElementById('interval').value,fixedPollTime:document.getElementById('fixedTime').value};document.getElementById('activateBtn').disabled=true;const d=await api('/api/meter-h5/activate',body);document.getElementById('activateBtn').disabled=false;if(!d.ok){document.getElementById('actMsg').innerHTML='<span class="bad">'+(d.message||d.error||'开通失败')+'</span>';if(d.activationId){ACT_ID=d.activationId;localStorage.setItem('meter_act_id',ACT_ID)}return}ACT_ID='';stopActivateBindPoll();localStorage.removeItem('meter_act_id');document.getElementById('step2').classList.add('hide');document.getElementById('done').classList.remove('hide');document.getElementById('manageUrl').textContent=d.manageUrl;document.getElementById('openManage').href=d.manageUrl;const wt=d.wecom&&d.wecom.test;document.getElementById('wecomWarn').innerHTML=(d.wecom&&d.wecom.configured&&wt&&wt.ok===false)?'<span class="bad">企业微信已保存，但测试消息未送达：'+esc(wt.error||'请进入管理页检查 UserID/应用可见范围')+'。管理链接仍可正常使用。</span>':'';toast('开通成功，共 '+d.meterCount+' 块表')}
+async function loadMeters(){
+  const btn=document.getElementById('loadMetersBtn');
+  const link=document.getElementById('link').value.trim();
+  if(!INV||!INV.code){document.getElementById('linkMsg').innerHTML='<span class="bad">邀请状态已失效，请重新输入并校验邀请码。</span>';return}
+  if(btn)btn.disabled=true;
+  document.getElementById('linkMsg').textContent='正在向电表平台验证并拉取清单…';
+  try{
+    const d=await api('/api/meter-h5/bindings',{code:INV.code,queryLink:link,activationId:ACT_ID});
+    if(!d.ok){document.getElementById('linkMsg').innerHTML='<span class="bad">'+inviteError(d,'读取失败')+'</span>';return}
+    ACT_ID=d.activationId||ACT_ID;localStorage.setItem('meter_act_id',ACT_ID);ITEMS=d.items||[];
+    document.getElementById('linkMsg').innerHTML='<span class="ok">读取到 '+ITEMS.length+' 块电表，默认全选</span>';
+    document.getElementById('meterPick').innerHTML=ITEMS.map(x=>'<div class="checkline"><input type="checkbox" value="'+esc(x.uid)+'" checked><span style="flex:1;min-width:0"><div class="muted">户号 '+esc(x.uid)+'</div><input class="room-input" data-room-uid="'+esc(x.uid)+'" placeholder="房号/备注，如 101房" value="'+esc(x.roomDisplay||'')+'"></span></div>').join('');
+  }catch(e){
+    document.getElementById('linkMsg').innerHTML='<span class="bad">网络异常，清单读取中断，请重试。</span>';
+  }finally{if(btn)btn.disabled=false}
+}
+async function activate(){const uids=[...document.querySelectorAll('#meterPick input[type=checkbox]:checked')].map(x=>x.value);if(!ITEMS.length){toast('请先读取电表清单');return}const rooms={};document.querySelectorAll('[data-room-uid]').forEach(i=>{if(uids.includes(i.dataset.roomUid))rooms[i.dataset.roomUid]=i.value});const body={code:INV.code,activationId:ACT_ID,queryLink:document.getElementById('link').value.trim(),uids,rooms,wecomUserId:document.getElementById('wecomUserId').value.trim(),lowThreshold:document.getElementById('threshold').value,pollMode:document.getElementById('pollMode').value,pollIntervalSeconds:document.getElementById('interval').value,fixedPollTime:document.getElementById('fixedTime').value};document.getElementById('activateBtn').disabled=true;const d=await api('/api/meter-h5/activate',body);document.getElementById('activateBtn').disabled=false;if(!d.ok){document.getElementById('actMsg').innerHTML='<span class="bad">'+inviteError(d,'开通失败')+'</span>';if(d.activationId){ACT_ID=d.activationId;localStorage.setItem('meter_act_id',ACT_ID)}return}ACT_ID='';stopActivateBindPoll();localStorage.removeItem('meter_act_id');document.getElementById('step2').classList.add('hide');document.getElementById('done').classList.remove('hide');document.getElementById('manageUrl').textContent=d.manageUrl;document.getElementById('openManage').href=d.manageUrl;const wt=d.wecom&&d.wecom.test;document.getElementById('wecomWarn').innerHTML=(d.wecom&&d.wecom.configured&&wt&&wt.ok===false)?'<span class="bad">企业微信已保存，但测试消息未送达：'+esc(wt.error||'请进入管理页检查 UserID/应用可见范围')+'。管理链接仍可正常使用。</span>':'';toast('开通成功，共 '+d.meterCount+' 块表')}
 function copyManage(){navigator.clipboard.writeText(document.getElementById('manageUrl').textContent);toast('已复制')}
 (function(){const u=new URL(location.href);const c=u.searchParams.get('c')||localStorage.getItem('meter_invite_code');if(c){document.getElementById('code').value=c;checkCode()}})();
 </script></body></html>
@@ -1772,7 +1788,8 @@ h2{{color:{color};margin-top:0}}a{{color:#2563eb;font-weight:700}}</style></head
 
     try:
         if path == "/api/meter-h5/inspect":
-            rec = svc.invites.find_by_code(str(body.get("code") or ""))
+            code = svc.invites.normalize_code(str(body.get("code") or ""))
+            rec = svc.invites.find_by_code(code)
             if not rec:
                 return _json(handler, {"ok": False, "error": "invalid_code"}, 403)
             status = svc.invites.effective_status(rec)
@@ -1780,7 +1797,8 @@ h2{{color:{color};margin-top:0}}a{{color:#2563eb;font-weight:700}}</style></head
                 return _json(handler, {"ok": False, "error": status,
                                         "message": {"expired": "邀请码已过期", "revoked": "邀请码已作废",
                                                     "consumed": "邀请码已使用", "activating": "开通正在处理中"}.get(status, status)}, 403)
-            return _json(handler, {"ok": True, "customerName": rec.get("customerName"),
+            return _json(handler, {"ok": True, "code": code,
+                                   "customerName": rec.get("customerName"),
                                    "servicePeriod": rec.get("servicePeriod"),
                                    "wecomBound": bool(rec.get("pendingWecomUserId")),
                                    "settings": rec.get("settings")})

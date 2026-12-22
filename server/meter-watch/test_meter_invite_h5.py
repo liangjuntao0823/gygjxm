@@ -3,6 +3,7 @@
 
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -79,6 +80,44 @@ def test_invite_secret_reload_keeps_code_lookup(tmp_path):
 
     reopened = mih.InviteStore(tmp_path)
     assert reopened.find_by_code(code) is not None
+
+
+class _JsonHandler:
+    def __init__(self, path, body, svc):
+        self.path = path
+        self.command = "POST"
+        self.headers = {"Host": "127.0.0.1:8082"}
+        self.ctx = SimpleNamespace(invite_service=svc)
+        self._body = body
+        self.status = None
+        self.payload = None
+
+    def _read_json(self):
+        return self._body
+
+    def _send(self, payload, status=200):
+        self.status = status
+        self.payload = payload
+
+
+def test_inspect_returns_normalized_code_for_following_h5_requests(env):
+    _, _, svc = env
+    _, code = svc.invites.create_invite("前端续码", "1m")
+
+    inspect_handler = _JsonHandler("/api/meter-h5/inspect", {"code": code}, svc)
+    assert mih.route_request(inspect_handler, "POST", "/api/meter-h5/inspect") is True
+    assert inspect_handler.status == 200
+    assert inspect_handler.payload["ok"] is True
+    normalized = inspect_handler.payload["code"]
+
+    bindings_handler = _JsonHandler("/api/meter-h5/bindings", {
+        "code": normalized,
+        "queryLink": "http://example.test/?openId=openid-test",
+    }, svc)
+    assert mih.route_request(bindings_handler, "POST", "/api/meter-h5/bindings") is True
+    assert bindings_handler.status == 200
+    assert bindings_handler.payload["ok"] is True
+    assert len(bindings_handler.payload["items"]) == 2
 
 
 def test_activation_creates_single_meter_only_tenant(env):
