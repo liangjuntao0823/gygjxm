@@ -503,3 +503,95 @@ def test_service_expiry_stops_engine_but_keeps_data(tmp_path):
     engine.run_tenant("expired-token", {}, tenant, state, False)
     assert state["last_error"] == "service_expired"
     assert [e[1] for e in events if e[1] == "service_expired"] == ["service_expired"]
+
+
+def test_admin_rows_keep_recoverable_code_and_delete_regenerate(env):
+    _, _, svc = env
+    _, code = svc.invites.create_invite("可复制邀请", "1m")
+    invite_id = svc.invites.find_by_code(code)["id"]
+
+    row = next(x for x in svc.admin_rows() if x["id"] == invite_id)
+    assert row["inviteCode"] == code
+
+    svc.invites.issue_bind_ticket(invite_id, "activate")
+    updated, new_code = svc.invites.regenerate_code(invite_id)
+    assert updated["status"] == "unused"
+    assert svc.invites.latest_bind_ticket(updated, "activate")["status"] == "superseded"
+    assert new_code and new_code != code
+    assert svc.invites.find_by_code(code) is None
+    assert svc.invites.find_by_code(new_code)["id"] == invite_id
+
+    assert svc.invites.delete_invite(invite_id) is True
+    assert svc.invites.get(invite_id) is None
+    assert svc.invites.delete_invite(invite_id) is False
+
+
+class _FakeMeterPlatform:
+    def __init__(self, *args, **kwargs):
+        self.bound = {"010401": "bind-010401"}
+        self.unbound = []
+
+    def index_open_id(self, open_id):
+        assert open_id == "openid-test"
+        return "wechat-1"
+
+    def bind_meter(self, wechat_id, uid):
+        assert wechat_id == "wechat-1"
+        if uid in self.bound:
+            return "already"
+        self.bound[uid] = f"bind-{uid}"
+        return "created"
+
+    def fetch_binding_items(self, wechat_id):
+        return [{"uid": uid, "bindId": bind_id} for uid, bind_id in self.bound.items()]
+
+    def unbind_meter(self, wechat_id, bind_id, uid=""):
+        assert bind_id == f"bind-{uid}"
+        self.unbound.append(uid)
+        self.bound.pop(uid, None)
+        return "deleted"
+
+
+def test_manage_real_platform_bind_and_unbind(env, monkeypatch):
+    store, _, svc = env
+    _, code = svc.invites.create_invite("增删电表", "1m")
+    activated = svc.activate({
+        "code": code,
+        "queryLink": "http://example.test/?openId=openid-test",
+        "uids": ["010401"],
+    })
+    assert activated["ok"] is True
+    token = svc.invites.find_by_code(code)["tenantToken"]
+    fake = _FakeMeterPlatform()
+    monkeypatch.setattr(mih.mw, "MeterPlatformClient", lambda *a, **k: fake)
+
+    added = svc.bind_platform_meter(token, "010403", "2342房")
+    assert added["ok"] is True, added
+    assert added["platform"] == "created"
+    tenant = store.load_tenants()[token]
+    assert {m["uid"]: m.get("room") for m in tenant["meters"]}["010403"] == "2342房"
+
+    removed = svc.unbind_platform_meter(token, "010403")
+    assert removed["ok"] is True, removed
+    assert removed["platform"] == "deleted"
+    assert fake.unbound == ["010403"]
+    assert "010403" not in {m["uid"] for m in store.load_tenants()[token]["meters"]}
+
+
+def test_admin_html_has_chinese_status_delete_and_copy_actions():
+    handler = _HtmlHandler()
+    assert mih._html(handler, mih.ADMIN_HTML) is True
+    body = handler.wfile.getvalue().decode("utf-8")
+    assert "待使用" in body and "已开通" in body and "已过期" in body
+    assert "/delete" in body and "deleteInvite" in body
+    assert "复制邀请链接" in body and "regenerateCode" in body
+
+
+def test_manage_html_has_real_bind_unbind_actions():
+    handler = _HtmlHandler()
+    assert mih._html(handler, mih.MANAGE_HTML) is True
+    body = handler.wfile.getvalue().decode("utf-8")
+    assert "/manage/bind-meter" in body
+    assert "/manage/unbind-meter" in body
+    assert "删除并解绑" in body
+    assert "仅停止轮询" in body

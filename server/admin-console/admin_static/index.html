@@ -88,6 +88,7 @@ code,.mono{font-family:var(--mono)}
 .status-mini .st{display:flex;flex-direction:column;gap:2px;min-width:0}
 .status-mini b{font-size:10.5px;color:#E2E8F0;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .status-mini span{font-size:9.5px;color:#64748B;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.side-version{padding:7px 4px 0;font-size:9.5px;color:#475569;text-align:right}
 
 .main{flex:1;min-width:0;height:100vh;display:flex;flex-direction:column;background:var(--canvas)}
 .topbar{height:70px;flex:0 0 70px;background:rgba(255,255,255,.94);border-bottom:1px solid var(--line);display:flex;align-items:center;gap:14px;padding:0 26px;position:sticky;top:0;z-index:20;backdrop-filter:blur(10px)}
@@ -925,6 +926,7 @@ tbody td .subtitle{font-size:9.5px;color:var(--faint);margin-top:2px}
           <span class="dot" id="side-dot"></span>
           <div class="st"><b id="side-status">正在读取服务状态…</b><span id="side-services">meter-watch · nginx · relay</span></div>
         </div>
+        <div class="side-version">管理后台 v1.0</div>
         <button class="side-user" id="side-user" title="账号菜单">
           <span class="avatar" id="side-avatar">涛</span>
           <span class="side-user-txt"><b id="side-name">涛</b><span id="side-role">管理员</span></span>

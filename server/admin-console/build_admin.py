@@ -6,11 +6,13 @@ import sys
 ROOT = Path(__file__).resolve().parent
 SRC = ROOT / "admin_static" / "src"
 OUT = ROOT / "admin_static" / "index.html"
+# 每次发布管理后台手动递增 0.1；测试期构建号不影响此前端版本规则。
+ADMIN_VERSION = "1.0"
 JS_ORDER = ["core.js", "house.js", "meter.js", "push.js", "subscriptions.js", "files.js", "mahjong.js", "robotcmd.js", "ops.js"]
 
 def main() -> int:
     css = (SRC / "admin.css").read_text(encoding="utf-8")
-    body = (SRC / "body.html").read_text(encoding="utf-8")
+    body = (SRC / "body.html").read_text(encoding="utf-8").replace("__ADMIN_VERSION__", ADMIN_VERSION)
     js = "\n\n".join((SRC / name).read_text(encoding="utf-8") for name in JS_ORDER)
     html = f"""<!DOCTYPE html>
 <html lang="zh-CN">
