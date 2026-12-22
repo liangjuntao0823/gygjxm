@@ -3,6 +3,7 @@
 
 import io
 import sys
+import threading
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -78,6 +79,7 @@ def test_built_admin_console_embeds_invite_page():
 class _HtmlHandler:
     def __init__(self):
         self.wfile = io.BytesIO()
+        self.path = "/"
 
     def send_response(self, status):
         self.status = status
@@ -103,6 +105,15 @@ def test_copy_buttons_have_insecure_context_fallback_and_no_element_name_collisi
     admin_body = admin.wfile.getvalue().decode("utf-8")
     assert "document.getElementById('link').textContent=d.inviteUrl" in admin_body
     assert "document.getElementById('link').textContent" in admin_body
+
+
+def test_embedded_admin_login_expiry_breaks_out_of_iframe():
+    handler = _HtmlHandler()
+    handler.path = "/m/admin?embed=1"
+    assert mih.route_request(handler, "GET", "/m/admin") is True
+    assert handler.status == 401
+    body = handler.wfile.getvalue().decode("utf-8")
+    assert "window.top.location.href='/admin/'" in body
 
 
 def test_my_meter_instruction_route():
@@ -299,6 +310,36 @@ def test_manage_settings_whitelist_and_local_remove(env):
     removed = svc.set_meters(rec["tenantToken"], ["010402"])
     assert removed["meterCount"] == 1
     assert [m["uid"] for m in store.load_tenants()[rec["tenantToken"]]["meters"]] == ["010402"]
+
+
+def test_manage_run_force_wakes_only_that_tenant(env):
+    _, _, svc = env
+    _, code = svc.invites.create_invite("手动刷新", "1m")
+    activated = svc.activate({
+        "code": code,
+        "queryLink": "http://x/?openId=openid-test",
+        "uids": ["010401"],
+    })
+    assert activated["ok"] is True, activated
+    rec, _, err = svc.require_manage(activated["manageToken"])
+    assert err is None
+    token = rec["tenantToken"]
+
+    kick_tokens: set[str] = set()
+    kick_lock = threading.Lock()
+    wake = threading.Event()
+    handler = _JsonHandler("/api/meter-h5/manage/run", {
+        "k": activated["manageToken"],
+    }, svc)
+    handler.ctx.kick_tokens = kick_tokens
+    handler.ctx.kick_lock = kick_lock
+    handler.ctx.wake = wake
+
+    assert mih.route_request(handler, "POST", "/api/meter-h5/manage/run") is True
+    assert handler.status == 200
+    assert handler.payload == {"ok": True, "queued": True, "scoped": True}
+    assert token in kick_tokens
+    assert wake.is_set()
 
 
 def test_room_remarks_are_saved_and_preserved_when_adding_meters(env):
@@ -790,6 +831,10 @@ def test_manage_html_has_real_bind_unbind_actions():
     assert "删除并解绑" in body
     assert "仅停止轮询" in body
     assert "lowAlertEnabled" in body
+    assert "meter-table" in body
+    assert "搜索房号 / UID" in body
+    assert "最后抄表时间" in body
+    assert "filterMeters" in body
 
 
 def test_invite_html_lets_landlord_configure_low_alert():

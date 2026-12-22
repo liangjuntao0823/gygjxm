@@ -43,6 +43,9 @@ WECOM_OAUTH_ENABLED = False
 CODE_PREFIX = "MI"
 BIND_CODE_PREFIX = "BD"
 BIND_CODE_TTL_SEC = 10 * 60
+MANUAL_RUN_MIN_INTERVAL_SEC = 10.0
+_manual_run_lock = threading.Lock()
+_manual_run_last: dict[str, float] = {}
 BIND_CODE_MAX_ATTEMPTS = 5
 MAX_EVENTS_PER_TENANT = 500
 MANAGE_LINK_COMMANDS = {
@@ -2025,7 +2028,9 @@ input,select,textarea{width:100%;border:1px solid var(--line);border-radius:10px
 .btn:disabled{opacity:.55;cursor:not-allowed}.tag{display:inline-flex;align-items:center;gap:5px;border-radius:999px;padding:3px 9px;font-size:12px;font-weight:700;background:#eef2f7;color:#526071}.tag.green{background:#dcfce7;color:var(--green)}.tag.red{background:#fee2e2;color:var(--red)}.tag.amber{background:#fef3c7;color:var(--amber)}.tag.gray{background:#eef2f7;color:#64748b}
 .meter{border:1px solid var(--line);border-radius:12px;padding:11px;margin:9px 0}.meter b{font-size:15px}.meter .grid{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-top:8px}.num{font-weight:800;font-size:17px}.muted{color:var(--muted);font-size:12px}.events{max-height:260px;overflow:auto}.ev{padding:8px 0;border-bottom:1px solid var(--line);font-size:13px}.ev:last-child{border-bottom:0}.ok{color:var(--green)}.bad{color:var(--red)}.qr{max-width:220px;border:1px solid var(--line);border-radius:12px;padding:8px;background:#fff}.hide{display:none}.toast{position:fixed;left:50%;bottom:24px;transform:translateX(-50%);background:#111827;color:#fff;padding:10px 14px;border-radius:10px;font-size:13px;max-width:90vw;z-index:9}.copybox{background:#0f172a;color:#dbeafe;border-radius:10px;padding:10px;font-size:12px;word-break:break-all;user-select:text;-webkit-user-select:text;-webkit-touch-callout:default;cursor:text}.checkline{display:flex;gap:9px;align-items:flex-start;padding:9px;border:1px solid var(--line);border-radius:10px;margin:8px 0}.checkline input[type=checkbox]{width:auto;margin-top:4px}.checkline .room-input{margin-top:7px;min-width:0}.room-edit{min-width:150px;flex:2}.spark{width:100%;height:48px;margin-top:8px}.spark polyline{fill:none;stroke:#2563eb;stroke-width:2}.spark .area{fill:rgba(37,99,235,.10);stroke:none}.kpi{display:grid;grid-template-columns:repeat(2,1fr);gap:9px}.kpi .box{background:#f8fafc;border:1px solid var(--line);border-radius:12px;padding:11px}.kpi b{display:block;font-size:19px}.admin-table{width:100%;border-collapse:collapse;font-size:13px}.admin-table th,.admin-table td{border-bottom:1px solid var(--line);padding:9px;text-align:left;vertical-align:top}.admin-table th{background:#f8fafc}.tablewrap{overflow:auto}
 .admin-page{background:#fff}.admin-page .wrap{max-width:1280px}
-html.embed-admin body{background:#fff}html.embed-admin .wrap{max-width:none;margin:0;padding:0}html.embed-admin .card{border:0;border-radius:0;box-shadow:none;margin-bottom:12px}
+.table-card-head{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:10px;flex-wrap:wrap}.table-card-title{font-weight:800;font-size:15px}.table-card-title small{display:block;color:var(--muted);font-weight:400;font-size:12px;margin-top:2px}
+.meter-table{min-width:900px;font-size:12px}.meter-table th,.meter-table td{white-space:nowrap}.meter-table .room-input{width:126px;padding:7px 8px;font-size:12px}.meter-table .room-sub{margin-top:4px;max-width:150px;overflow:hidden;text-overflow:ellipsis}.meter-actions{display:flex;gap:6px;flex-wrap:wrap}.meter-actions .btn{padding:6px 9px;font-size:12px}.meter-search{max-width:240px;height:34px;padding:7px 10px;font-size:13px}
+html.embed-admin body{background:#fff}html.embed-admin .wrap{max-width:none;margin:0;padding:0}html.embed-admin .card{border:0;border-radius:0;box-shadow:none;margin-bottom:12px}html.embed-admin .embed-hide{display:none!important}
 """
 
 COPY_JS = r"""<script>
@@ -2174,7 +2179,7 @@ function copyManage(){return copyValue(document.getElementById('manageUrl').text
 
 MANAGE_HTML = """<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>电表管理</title><style>__CSS__</style></head><body><div class="wrap">
 <div class="card"><h1>我的电表</h1><p class="sub" id="headSub">加载中…</p><div id="statusTags" class="row"></div></div>
-<div class="card"><h2>电表状态</h2><div id="meters" class="sub">加载中…</div><div class="row" style="margin-top:10px"><button class="btn secondary sm" onclick="runNow()">立即刷新</button><button class="btn ghost sm" onclick="loadState()">重新加载</button></div></div>
+<div class="card"><div class="table-card-head"><div class="table-card-title">电表状态<small>剩余电量、累计电量和最近抄表时间</small></div><div class="row" style="gap:6px;margin:0"><input id="meterSearch" class="meter-search" placeholder="搜索房号 / UID" oninput="filterMeters(this.value)"><span id="meterCount" class="tag gray">共 0 块</span></div></div><div class="tablewrap"><table class="admin-table meter-table"><thead><tr><th>房号（可修改）</th><th>UID</th><th>剩余</th><th>累计</th><th>状态</th><th>最后抄表时间</th><th>判定</th><th>操作</th></tr></thead><tbody id="meters"><tr><td colspan="8" class="muted">加载中…</td></tr></tbody></table></div><div class="row" style="margin-top:10px"><button id="runNowBtn" class="btn secondary sm" onclick="runNow(this)">立即刷新</button><button class="btn ghost sm" onclick="loadState()">重新加载</button></div></div>
 <div class="card"><h2>增加 / 删除电表</h2><p class="sub">可从公众号已绑定清单导入，也可输入电表户号直接调用公众号绑定接口。“删除并解绑”会同步调用公众号解绑接口；“仅停止轮询”不会影响公众号绑定。</p><div class="row"><input id="manualUid" placeholder="输入电表户号，如 012342" inputmode="numeric"><input id="manualRoom" placeholder="房号备注（可选）"><button class="btn" onclick="bindManual()">绑定并添加</button><button class="btn secondary" onclick="discover()">拉取已绑定清单</button></div><div id="discoverBox"></div></div>
 <div class="card"><h2>提醒设置</h2><div class="row"><div class="field"><label>低电量阈值</label><input id="threshold" type="number"></div><div class="field"><label>轮询方式</label><select id="pollMode" onchange="modeChange()"><option value="interval">按间隔</option><option value="fixed">固定时间</option></select></div></div>
 <div class="row"><div class="field" id="ivBox"><label>间隔秒数</label><input id="interval" type="number" min="3600" max="43200" step="3600"></div><div class="field hide" id="ftBox"><label>固定时间</label><input id="fixedTime" type="time"></div><div class="field"><label>低电量提醒</label><select id="lowAlertEnabled"><option value="1">开启</option><option value="0">关闭</option></select></div></div><button class="btn" onclick="saveSettings(this)">保存设置</button></div>
@@ -2202,11 +2207,14 @@ function esc(s){return String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;',
 function spark(history){const ps=(history||[]).slice(-30).map(p=>Number(p&&p.s)).filter(v=>Number.isFinite(v));if(ps.length<2)return'';const w=260,h=46,min=Math.min(...ps),max=Math.max(...ps),span=(max-min)||1;const xy=ps.map((v,i)=>[(i/(ps.length-1)*w).toFixed(1),(h-5-(v-min)/span*(h-10)).toFixed(1)]);const line=xy.map(p=>p[0]+','+p[1]).join(' ');const area='0,'+h+' '+line+' '+w+','+h;return '<svg class="spark" viewBox="0 0 '+w+' '+h+'" preserveAspectRatio="none"><polygon class="area" points="'+area+'"></polygon><polyline points="'+line+'"></polyline></svg>'}
 function eventLabel(t){return {activated:'开通完成',settings_saved:'设置已保存',meters_updated:'电表清单已更新',meter_bound:'公众号绑定电表',meter_unbound:'公众号解绑电表',test_push:'测试推送',wecom_oauth:'企业微信绑定',wecom_bind_code:'绑定码绑定',renewed:'服务续期',manual_refresh:'手动刷新',service_expired:'服务到期',poll_ok:'抄表成功',poll_fail:'抄表失败',alert_low:'低电量告警',alert_off:'拉闸告警',alert_recover:'恢复通知'}[t]||'电表事件'}
 function modeChange(){const f=document.getElementById('pollMode').value==='fixed';ftBox.classList.toggle('hide',!f);ivBox.classList.toggle('hide',f)}
+function meterNum(v){const n=Number(v);return Number.isFinite(n)&&n>0?n.toFixed(2):'—'}
+function applyMeterFilter(){const input=document.getElementById('meterSearch');const q=(input&&input.value||'').trim().toLowerCase();const rows=[...document.querySelectorAll('#meters .meter-row')];let shown=0;rows.forEach(r=>{const hit=!q||String(r.dataset.q||'').includes(q);r.style.display=hit?'':'none';if(hit)shown++});const cnt=document.getElementById('meterCount');if(cnt)cnt.textContent=q?('显示 '+shown+' / '+rows.length+' 块'):('共 '+rows.length+' 块')}
+function filterMeters(){applyMeterFilter()}
 async function loadState(){const d=await api('/api/meter-h5/manage/state');if(!d.ok){headSub.textContent=d.message||d.error||'链接无效';return}S=d;headSub.textContent=(d.customerName||'电表房东')+' · 服务期至 '+(d.serviceExpiresAt||'—');let tags=[];tags.push(d.enabled&&!d.serviceExpired&&!d.adminStopped?'<span class="tag green">值守中</span>':'<span class="tag amber">已停止</span>');if(d.serviceExpired)tags.push('<span class="tag red">服务已到期</span>');if(d.adminStopped)tags.push('<span class="tag gray">管理员停用</span>');tags.push(d.wecom.configured?'<span class="tag green">企微已通</span>':'<span class="tag amber">企微未配置</span>');statusTags.innerHTML=tags.join('');
-meters.innerHTML=(d.meters||[]).map(m=>{const uid=esc(m.uid),room=esc(m.room||m.uid);const low=m.shengyu>0&&m.shengyu<=d.settings.lowThreshold;return `<div class="meter"><div class="row"><div><b>${room}</b><div class="muted">${uid}</div></div><span class="tag ${low?'red':'green'}">${m.shengyu>0?esc(m.shengyu)+' 度':'暂无读数'}</span></div><div class="grid"><div><div class="muted">累计电量</div><div class="num">${esc(m.leiji||'—')}</div></div><div><div class="muted">状态</div><div>${esc(m.zhuangtai||'—')}</div></div><div><div class="muted">抄表时间</div><div class="muted">${esc(m.shijian||ts(m.last_ok_ts))}</div></div></div>${spark(m.history)}<div class="row" style="margin-top:8px"><input class="room-edit" data-room-input="${uid}" value="${esc(m.room||'')}" placeholder="房号/备注，如 101房"><button class="btn secondary sm" data-uid="${uid}" onclick="saveRoom(this)">保存备注</button><button class="btn danger sm" data-uid="${uid}" onclick="unbindMeter(this.dataset.uid)">删除并解绑</button><button class="btn ghost sm" data-uid="${uid}" onclick="removeMeter(this.dataset.uid)">仅停止轮询</button></div></div>`}).join('')||'<div class="muted">暂无电表</div>';
+const meterRows=d.meters||[];meterCount.textContent='共 '+meterRows.length+' 块';meters.innerHTML=meterRows.map(m=>{const uid=esc(m.uid);const remain=Number(m.shengyu);const has=Number.isFinite(remain)&&remain>0;const low=has&&remain<=Number(d.settings.lowThreshold);const judge=!has?['gray','暂无读数']:(low?['red','低电量']:['green','正常']);const source=m.roomSource==='manual'?'手动备注':(m.roomAuto?'自动识别':'未识别');const roomSub=m.roomAuto?source+'：'+m.roomAuto:source;return `<tr class="meter-row" data-q="${esc(((m.roomManual||'')+' '+(m.roomAuto||'')+' '+m.room+' '+m.uid).toLowerCase())}"><td><input class="room-input" data-room-input="${uid}" value="${esc(m.roomManual||'')}" placeholder="${esc(m.roomAuto||'自动识别')}"><div class="muted room-sub">${esc(roomSub)}</div></td><td>${uid}</td><td><b>${has?remain.toFixed(2)+' 度':'—'}</b></td><td>${meterNum(m.leiji)}</td><td>${esc(m.zhuangtai||'—')}</td><td class="muted">${esc(m.shijian||ts(m.last_ok_ts))}</td><td><span class="tag ${judge[0]}">${judge[1]}</span></td><td><div class="meter-actions"><button class="btn secondary sm" data-uid="${uid}" onclick="saveRoom(this)">保存房号</button><button class="btn danger sm" data-uid="${uid}" onclick="unbindMeter(this.dataset.uid)">删除并解绑</button><button class="btn ghost sm" data-uid="${uid}" onclick="removeMeter(this.dataset.uid)">仅停止轮询</button></div></td></tr>`}).join('')||'<tr><td colspan="8" class="muted">暂无电表</td></tr>';applyMeterFilter();
 threshold.value=d.settings.lowThreshold;pollMode.value=d.settings.pollMode;interval.value=d.settings.pollIntervalSeconds;fixedTime.value=d.settings.fixedPollTime;lowAlertEnabled.value=d.settings.lowAlertEnabled===false?'0':'1';modeChange();wcUser.value=d.wecom.userId||'';wcState.innerHTML=d.wecom.configured?'<span class="ok">已配置，最近成功：'+(d.wecom.lastOkAt||d.wecom.lastError||'已保存')+'</span>':'<span class="bad">'+(d.wecom.globalEnabled?'尚未填写 UserID':'服务器未开启企业微信通道')+'</span>';if(d.wecom.followQrAvailable){qrBox.classList.remove('hide');api('/api/meter-h5/manage/qr').then(q=>{if(q.ok)qr.src=q.data||q.url})}loadEvents()}
 async function loadEvents(){const d=await api('/api/meter-h5/manage/events');events.innerHTML=(d.events||[]).map(e=>'<div class="ev"><b class="'+(e.ok?'ok':'bad')+'">'+esc(eventLabel(e.type))+'</b> <span class="muted">'+esc(e.ts||'')+'</span><div>'+esc(e.message||'')+'</div></div>').join('')||'<div class="muted">暂无事件</div>'}
-async function runNow(){toast('已请求立即刷新，约几秒后完成');const d=await api('/api/meter-h5/manage/run',{});if(!d.ok)toast(d.message||d.error||'操作失败');setTimeout(loadState,5000)}
+async function runNow(btn){const oldText=btn?btn.textContent:'';if(btn){btn.disabled=true;btn.textContent='刷新中…'}let restoreAt=0;try{const d=await api('/api/meter-h5/manage/run',{});if(!d.ok){toast(d.message||d.error||'操作失败');restoreAt=0}else{toast('已通知服务器立即查询，约 3-10 秒后更新');setTimeout(loadState,4000);setTimeout(loadState,10000);restoreAt=10000}}catch(e){toast('网络异常，请重试')}finally{setTimeout(()=>{if(btn){btn.disabled=false;btn.textContent=oldText}},restoreAt)}}
 async function saveSettings(btn){if(btn)btn.disabled=true;try{const d=await api('/api/meter-h5/manage/settings',{lowThreshold:threshold.value,pollMode:pollMode.value,pollIntervalSeconds:interval.value,fixedPollTime:fixedTime.value,lowAlertEnabled:lowAlertEnabled.value==='1'});toast(d.ok?'已保存':(d.message||'保存失败'));if(d.ok)loadState()}catch(e){toast('网络异常，请重试')}finally{if(btn)btn.disabled=false}}
 async function discover(){discoverBox.innerHTML='<div class="muted">读取中…</div>';const d=await api('/api/meter-h5/manage/discover',{});if(!d.ok){discoverBox.innerHTML='<span class="bad">'+(d.message||d.error)+'</span>';return}const exist=new Set((S.meters||[]).map(m=>m.uid));discoverBox.innerHTML=(d.items||[]).filter(x=>!exist.has(x.uid)).map(x=>'<div class="checkline"><input type="checkbox" value="'+esc(x.uid)+'" checked><span><b>'+esc(x.roomDisplay||x.roomAuto||x.uid)+'</b><div class="muted">'+esc(x.uid)+'</div></span></div>').join('')+'<button class="btn sm" onclick="addSelected()">添加选中电表</button>'}
 async function addSelected(){const uids=[...discoverBox.querySelectorAll('input:checked')].map(x=>x.value);const d=await api('/api/meter-h5/manage/add',{uids});toast(d.ok?'已添加 '+d.added.length+' 块':(d.message||'添加失败'));if(d.ok){discoverBox.innerHTML='';loadState()}}
@@ -2255,14 +2263,14 @@ loadState();setInterval(loadState,60000);
 """
 
 ADMIN_HTML = """<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>电表邀请码</title><style>__CSS__</style><script>if(new URLSearchParams(location.search).get('embed')==='1')document.documentElement.classList.add('embed-admin');</script></head><body class="admin-page"><div class="wrap">
-<div class="card"><h1>电表邀请制开通</h1><p class="sub">邀请码 7 天内未使用自动失效；一个码对应一个电表查询身份。创建后只展示一次明文。</p>
+<div class="card"><h1 class="embed-hide">电表邀请制开通</h1><p class="sub embed-hide">邀请码 7 天内未使用自动失效；一个码对应一个电表查询身份。创建后只展示一次明文。</p>
 <div class="row"><div class="field"><label>房东备注</label><input id="name" placeholder="例如：张三"></div><div class="field"><label>服务期限</label><select id="period"><option value="1m">1个月</option><option value="3m">3个月</option><option value="6m">6个月</option><option value="12m">12个月</option><option value="permanent">永久</option></select></div></div>
 <p class="sub">电量阈值、轮询时间和低电量提醒由房东在开通页或开通后的管理页自行设置；后台只负责邀请码、服务期限和值守状态。通知通道为企业微信，房东可在开通页自动识别，也可开通后在管理页补填和测试。</p>
 <button class="btn" onclick="createInvite(this)">生成邀请码</button><div id="created" class="hide" style="margin-top:12px"><div class="copybox" id="code"></div><div class="copybox" id="link" style="margin-top:8px"></div><button class="btn ghost sm" style="margin-top:8px" onclick="copyCreated()">复制邀请链接</button></div></div>
 <div class="card"><h2>邀请记录</h2><div class="tablewrap"><table class="admin-table"><thead><tr><th>房东/查询身份</th><th>期限/到期</th><th>状态</th><th>电表/最近轮询</th><th>通知</th><th>租户</th><th>操作</th></tr></thead><tbody id="rows"></tbody></table></div></div>
 </div><script>
 function toast(m){let d=document.createElement('div');d.className='toast';d.textContent=m;document.body.appendChild(d);setTimeout(()=>d.remove(),2600)}
-async function api(url,body){const r=await fetch(url,body?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}:{});if(r.status===401){location.href='/admin/';throw new Error('login')}return r.json()}
+async function api(url,body){const r=await fetch(url,body?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}:{});if(r.status===401){try{if(window.top&&window.top!==window.self){window.top.location.href='/admin/'}else{location.href='/admin/'}}catch(e){location.href='/admin/'}throw new Error('login')}return r.json()}
 function esc(s){return String(s==null?'':s).replace(/[&<>\"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','\"':'&quot;',\"'\":'&#39;'}[c]))}
 function adminTime(t){if(!t)return'—';return new Date(t*1000).toLocaleString('zh-CN',{hour12:false})}
 async function load(){const d=await api('/admin/api/meter-invites');rows.innerHTML=(d.invites||[]).map(x=>{const tag={consumed:'green',unused:'',expired:'gray',revoked:'red',activating:'amber'}[x.status]||'';const statusText={unused:'待使用',activating:'开通中',consumed:'已开通',revoked:'已作废',expired:'已过期'}[x.status]||x.status;let acts='';if(x.inviteCode&&x.status!=='consumed'){const inviteUrl=location.origin+'/m/invite?c='+encodeURIComponent(x.inviteCode);acts+='<button class="btn secondary sm" data-url="'+esc(inviteUrl)+'" data-msg="邀请链接已复制" onclick="copyValue(this.dataset.url,this.dataset.msg)">复制邀请链接</button>'}if(x.status!=='consumed')acts+='<button class="btn ghost sm" data-id="'+esc(x.id)+'" onclick="regenerateCode(this.dataset.id)">换发新码</button>';if(x.status==='unused'||x.status==='expired')acts+='<button class="btn danger sm" data-id="'+esc(x.id)+'" data-act="revoke-code" onclick="rowAct(this)">作废码</button>';if(x.status==='consumed'){acts+='<button class="btn secondary sm" data-id="'+esc(x.id)+'" data-revoked="'+(x.manageRevoked?'1':'0')+'" onclick="copyManageLink(this)">'+(x.manageRevoked?'生成管理链接':'复制管理链接')+'</button>';acts+=x.adminStopped?'<button class="btn sm" data-id="'+esc(x.id)+'" data-stop="0" onclick="stop(this)">启用</button>':'<button class="btn danger sm" data-id="'+esc(x.id)+'" data-stop="1" onclick="stop(this)">停用</button>';acts+=x.manageRevoked?'<button class="btn sm" data-id="'+esc(x.id)+'" data-act="restore-link" onclick="rowAct(this)">恢复链接</button>':'<button class="btn danger sm" data-id="'+esc(x.id)+'" data-act="revoke-link" onclick="rowAct(this)">吊销链接</button>'}acts+='<button class="btn danger sm" data-id="'+esc(x.id)+'" onclick="deleteInvite(this.dataset.id)">删除记录</button>';const notify=x.notify||{};const notifyText=x.status==='consumed'?(notify.configured?(notify.enabled===false?'已停用':'企微已配置'):'未配置'):'—';return `<tr><td><b>${esc(x.customerName||'—')}</b><div class="copybox" style="margin:5px 0;max-width:270px">${x.inviteCode?esc(x.inviteCode):'旧码仅存尾号 '+esc(x.codeHint||'')+'，无法反推'}</div><div class="muted">${esc(x.openIdMasked||'未绑定查询身份')}</div></td><td>${esc(x.servicePeriod)}<div class="muted">${esc(x.serviceExpiresAt||x.inviteExpiresAt||'')}</div></td><td><span class="tag ${tag}">${esc(statusText)}</span>${x.adminStopped?'<div class="tag gray" style="margin-top:4px">管理员停用</div>':''}${x.manageRevoked?'<div class="tag red" style="margin-top:4px">链接已吊销</div>':''}</td><td>${esc(x.meterCount||0)} 块<div class="muted">${esc(adminTime(x.lastOkAt))}</div>${x.lastError?'<div class="bad">'+esc(x.lastError)+'</div>':''}</td><td class="muted">${notifyText}</td><td class="muted">${esc(x.tenantTokenMasked||'—')}</td><td><div class="row">${acts}</div></td></tr>`}).join('')||'<tr><td colspan="7" class="muted">暂无邀请</td></tr>'}
@@ -2364,13 +2372,23 @@ def _service(handler: Any) -> InviteService | None:
     return svc
 
 
-def _wake(handler: Any, token: str, new_uids: set[str] | None = None) -> None:
+def _wake(handler: Any, token: str, new_uids: set[str] | None = None,
+          force: bool = False) -> None:
     ctx = handler.ctx
     if new_uids:
         try:
             handler._refresh_new_meters(token, set(new_uids))
         except Exception:
             pass
+    if force:
+        kick_tokens = getattr(ctx, "kick_tokens", None)
+        kick_lock = getattr(ctx, "kick_lock", None)
+        if isinstance(kick_tokens, set):
+            if kick_lock is not None:
+                with kick_lock:
+                    kick_tokens.add(token)
+            else:
+                kick_tokens.add(token)
     wake = getattr(ctx, "wake", None)
     if wake is not None:
         wake.set()
@@ -2388,7 +2406,17 @@ def route_request(handler: Any, method: str, path: str) -> bool:
         return _html(handler, MANAGE_HTML)
     if method == "GET" and path in ("/m/admin", "/m/admin/"):
         if not _admin_user(handler):
-            return _html(handler, "<h3>请先登录管理后台</h3><a href='/admin/'>前往登录</a>", 401)
+            query = urllib.parse.urlparse(getattr(handler, "path", "")).query
+            embedded = urllib.parse.parse_qs(query).get("embed", [""])[0] == "1"
+            if embedded:
+                login_html = """<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><title>登录已过期</title></head>
+<body style="font-family:sans-serif;padding:24px;color:#172033">
+<h3>管理后台登录已过期</h3><p>正在返回完整后台登录页…</p>
+<script>try{if(window.top&&window.top!==window.self){window.top.location.href='/admin/'}else{location.href='/admin/'}}catch(e){location.href='/admin/'}</script>
+<noscript><a href="/admin/" target="_top">前往登录</a></noscript></body></html>"""
+            else:
+                login_html = "<h3>请先登录管理后台</h3><a href='/admin/'>前往登录</a>"
+            return _html(handler, login_html, 401)
         return _html(handler, ADMIN_HTML)
     if method == "GET" and path in ("/m/wecom/callback", "/m/wecom/callback/"):
         svc = _service(handler)
@@ -2578,15 +2606,13 @@ h2{{color:{color};margin-top:0}}a{{color:#2563eb;font-weight:700}}</style></head
                 return _json(handler, {"ok": False, "error": "service_stopped",
                                         "message": "值守已停止或服务已到期"}, 409)
             now = time.time()
-            lock = type(handler)._run_now_lock
-            last_map = type(handler)._run_now_last
-            with lock:
-                if now - float(last_map.get(ttoken, 0)) < 10:
+            with _manual_run_lock:
+                if now - float(_manual_run_last.get(ttoken, 0)) < MANUAL_RUN_MIN_INTERVAL_SEC:
                     return _json(handler, {"ok": False, "error": "too_frequent"}, 429)
-                last_map[ttoken] = now
-            _wake(handler, ttoken)
+                _manual_run_last[ttoken] = now
+            _wake(handler, ttoken, force=True)
             svc.events.add(ttoken, "manual_refresh", True, len(tenant.get("meters") or []), "房东手动刷新")
-            return _json(handler, {"ok": True, "queued": True})
+            return _json(handler, {"ok": True, "queued": True, "scoped": True})
         if path == "/api/meter-h5/manage/wecom":
             res = svc.save_wecom(tenant, str(body.get("userId") or ""),
                                  bool(body.get("enabled", True)))
