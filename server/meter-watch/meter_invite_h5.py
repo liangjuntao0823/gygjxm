@@ -34,6 +34,8 @@ ACTIVATION_CLAIM_SEC = 10 * 60
 MANAGE_TOKEN_TYP = "meter_mgr_v1"
 OAUTH_TOKEN_TYP = "meter_wecom_oauth_v1"
 OAUTH_STATE_SEC = 10 * 60
+# 企微消息指令回链接时，内部回调拿到的 Host 可能是 127.0.0.1，需使用公网入口拼链接。
+DEFAULT_PUBLIC_BASE_URL = "http://114.132.200.210"
 # 域名备案、HTTPS 和企业微信授权域名未验收前，页面只开放手动填写 UserID。
 WECOM_OAUTH_ENABLED = False
 CODE_PREFIX = "MI"
@@ -41,6 +43,10 @@ BIND_CODE_PREFIX = "BD"
 BIND_CODE_TTL_SEC = 10 * 60
 BIND_CODE_MAX_ATTEMPTS = 5
 MAX_EVENTS_PER_TENANT = 500
+MANAGE_LINK_COMMANDS = {
+    "我的电表", "电表管理", "管理电表", "电表链接", "管理链接", "管理地址",
+    "我的管理链接", "电表管理链接", "电表管理地址", "电表入口",
+}
 
 SERVICE_PERIODS: dict[str, dict[str, Any]] = {
     "1m": {"label": "1个月", "days": 30},
@@ -1080,6 +1086,139 @@ class InviteService:
         except Exception:
             return {"configured": False, "globalEnabled": False}
 
+    @staticmethod
+    def parse_manage_link_command(content: str) -> bool:
+        text = re.sub(r"\s+", "", str(content or ""))
+        text = text.strip("，。.!！?？~～")
+        return text in MANAGE_LINK_COMMANDS
+
+    @staticmethod
+    def _manage_base_url(host_base: str = "") -> str:
+        base = str(host_base or "").strip().rstrip("/")
+        if base:
+            return base
+        env_base = str(
+            os.environ.get("METER_PUBLIC_BASE_URL")
+            or os.environ.get("METER_H5_BASE_URL")
+            or ""
+        ).strip().rstrip("/")
+        return env_base or DEFAULT_PUBLIC_BASE_URL
+
+    def _account_label(self, rec: dict[str, Any], tenant: dict[str, Any]) -> str:
+        names: list[str] = []
+        meters = tenant.get("meters") if isinstance(tenant.get("meters"), list) else []
+        for meter in meters:
+            if not isinstance(meter, dict):
+                continue
+            name = mw.meter_label(
+                str(meter.get("uid") or ""),
+                str(meter.get("room") or meter.get("roomManual") or ""),
+            )
+            if name and name not in names:
+                names.append(name)
+            if len(names) >= 3:
+                break
+        if names:
+            extra = len(meters) - len(names)
+            suffix = f" 等{len(meters)}块表" if extra > 0 or len(meters) > len(names) else ""
+            return "、".join(names) + suffix
+        return str(rec.get("customerName") or "电表账号")
+
+    def find_manage_accounts_by_wecom(self, user_id: str, host_base: str = "") -> dict[str, list[dict[str, str]]]:
+        """按通知中台保存的企微 UserID 反查当前仍可进入的房东管理会话。"""
+        user_id = str(user_id or "").strip()
+        base = self._manage_base_url(host_base)
+        available: list[dict[str, str]] = []
+        blocked: list[dict[str, str]] = []
+        if not self.hub or not user_id:
+            return {"available": available, "blocked": blocked}
+
+        tenants = self.store.load_tenants()
+        for rec in self.invites.list_raw_admin():
+            if str(rec.get("status") or "") != "consumed":
+                continue
+            tenant_token = str(rec.get("tenantToken") or "")
+            tenant = tenants.get(tenant_token)
+            if not isinstance(tenant, dict):
+                continue
+            notify_token = str(tenant.get("notify_user_token") or "")
+            if not notify_token:
+                continue
+            try:
+                notify_user = self.hub.store.get_user(notify_token)
+                wecom = notify_user.get("wecom") if isinstance(notify_user, dict) else None
+                bound_user_id = str((wecom or {}).get("userId") or "").strip()
+            except Exception:
+                continue
+            if not bound_user_id or bound_user_id != user_id:
+                continue
+
+            label = self._account_label(rec, tenant)
+            invite_id = str(rec.get("id") or "")
+            token = self.invites.manage_token_for(invite_id)
+            if self.invites.verify_manage_token(token):
+                available.append({
+                    "inviteId": invite_id,
+                    "label": label,
+                    "url": f"{base}/m/manage?k={urllib.parse.quote(token)}",
+                })
+            else:
+                blocked.append({"inviteId": invite_id, "label": label})
+        return {"available": available, "blocked": blocked}
+
+    def handle_manage_link_request(self, user_id: str, host_base: str = "") -> dict[str, Any]:
+        if not self.hub:
+            return {"ok": False, "error": "notify_unavailable",
+                    "reply": "通知服务暂时不可用，请稍后再试，或联系管理员重新发送管理链接。"}
+
+        accounts = self.find_manage_accounts_by_wecom(user_id, host_base)
+        available = accounts.get("available") or []
+        blocked = accounts.get("blocked") or []
+
+        if not available:
+            if blocked:
+                labels = "、".join(str(x.get("label") or "电表账号") for x in blocked[:3])
+                return {
+                    "ok": False,
+                    "error": "manage_revoked",
+                    "matched": True,
+                    "reply": f"{labels} 的管理链接已被停用或吊销，请联系管理员恢复后再获取。",
+                }
+            return {
+                "ok": True,
+                "matched": False,
+                "reply": "未查到当前微信绑定的电表管理账号。请先在开通页完成微信绑定，"
+                         "或发送页面上的 BD 绑定指令；若已更换微信，请联系管理员重新生成绑定码。",
+            }
+
+        if len(available) == 1:
+            item = available[0]
+            reply = (
+                f"【{item['label']}】电表管理链接：\n"
+                f"{item['url']}\n"
+                "链接等同管理凭证，请勿转发给他人。"
+            )
+        else:
+            lines = [f"找到 {len(available)} 个电表管理账号，请点对应链接进入："]
+            for index, item in enumerate(available[:8], 1):
+                lines.append(f"{index}. {item['label']}\n{item['url']}")
+            if len(available) > 8:
+                lines.append(f"其余 {len(available) - 8} 个账号请联系管理员获取链接。")
+            lines.append("链接等同管理凭证，请勿转发给他人。")
+            reply = "\n".join(lines)
+
+        if blocked:
+            labels = "、".join(str(x.get("label") or "电表账号") for x in blocked[:3])
+            reply += f"\n另有 {labels} 的管理链接已停用，需联系管理员恢复。"
+
+        return {
+            "ok": True,
+            "matched": True,
+            "accountCount": len(available),
+            "blockedCount": len(blocked),
+            "reply": reply[:1900],
+        }
+
     def update_settings(self, tenant_token: str, body: dict[str, Any]) -> dict[str, Any]:
         tenant = self.store.load_tenants().get(tenant_token)
         if not isinstance(tenant, dict):
@@ -1334,7 +1473,7 @@ class InviteService:
             self._inbound_failures[user_id] = rows
             return True
 
-    def handle_wecom_inbound(self, payload: dict[str, Any]) -> dict[str, Any]:
+    def handle_wecom_inbound(self, payload: dict[str, Any], host_base: str = "") -> dict[str, Any]:
         user_id = str((payload or {}).get("userId") or (payload or {}).get("fromUserName") or "").strip()
         msg_id = str((payload or {}).get("msgId") or "").strip()
         content = str((payload or {}).get("content") or "")
@@ -1346,6 +1485,8 @@ class InviteService:
 
         code = InviteStore.parse_bind_message(content)
         if not code:
+            if self.parse_manage_link_command(content):
+                return self.handle_manage_link_request(user_id, host_base)
             if re.search(r"BD|绑定", content, flags=re.IGNORECASE):
                 return {"ok": True, "reply": "请发送页面上的 8 位绑定指令，例如 BD12345678。"}
             return {"ok": True, "reply": "", "ignored": True}
@@ -1782,6 +1923,15 @@ load();
 </script></body></html>
 """
 
+MY_HTML = """<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>我的电表</title><style>__CSS__</style></head><body><div class="wrap">
+<div class="card"><h1>我的电表</h1><p class="sub">已绑定微信的房东，不用记管理链接。</p>
+<div class="copybox" id="cmd">我的电表</div>
+<div class="row" style="margin-top:12px"><button class="btn" onclick="copyValue('我的电表','指令已复制，请回到电表推送会话发送')">复制指令</button></div>
+</div>
+<div class="card"><h2>使用方法</h2><p class="sub">1. 回到收到电表预警、充值通知的微信会话；<br>2. 发送“我的电表”；<br>3. 系统识别发送身份后，会自动回复对应电表管理链接。</p><p class="sub">如果回复“未查到绑定账号”，请在开通页重新生成 BD 绑定指令并发送，或联系管理员处理。</p></div>
+</div></body></html>
+"""
+
 
 def _html(handler: Any, html: str, status: int = 200) -> bool:
     rendered = html.replace("__CSS__", H5_CSS)
@@ -1877,6 +2027,8 @@ def route_request(handler: Any, method: str, path: str) -> bool:
 
     if method == "GET" and path in ("/m", "/m/", "/m/invite"):
         return _html(handler, INVITE_HTML)
+    if method == "GET" and path in ("/m/my", "/m/my/"):
+        return _html(handler, MY_HTML)
     if method == "GET" and path in ("/m/manage", "/m/manage/"):
         return _html(handler, MANAGE_HTML)
     if method == "GET" and path in ("/m/admin", "/m/admin/"):
@@ -1944,6 +2096,7 @@ h2{{color:{color};margin-top:0}}a{{color:#2563eb;font-weight:700}}</style></head
         token = handler.headers.get("X-Setup-Token", "") if hasattr(handler, "headers") else ""
         if not valid_internal_relay_token(token):
             return _json(handler, {"ok": False, "error": "unauthorized"}, 401)
+        # 中继在本机转发时 Host 可能是回环地址；消息内链接使用服务端公网基准配置。
         result = svc.handle_wecom_inbound(body if isinstance(body, dict) else {})
         return _json(handler, result, 200 if result.get("ok") else 400)
 

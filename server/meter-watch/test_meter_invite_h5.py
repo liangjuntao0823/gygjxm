@@ -90,7 +90,7 @@ class _HtmlHandler:
 
 
 def test_copy_buttons_have_insecure_context_fallback_and_no_element_name_collision():
-    for template in (mih.INVITE_HTML, mih.MANAGE_HTML, mih.ADMIN_HTML):
+    for template in (mih.INVITE_HTML, mih.MANAGE_HTML, mih.ADMIN_HTML, mih.MY_HTML):
         handler = _HtmlHandler()
         assert mih._html(handler, template) is True
         body = handler.wfile.getvalue().decode("utf-8")
@@ -103,6 +103,15 @@ def test_copy_buttons_have_insecure_context_fallback_and_no_element_name_collisi
     admin_body = admin.wfile.getvalue().decode("utf-8")
     assert "document.getElementById('link').textContent=d.inviteUrl" in admin_body
     assert "document.getElementById('link').textContent" in admin_body
+
+
+def test_my_meter_instruction_route():
+    handler = _HtmlHandler()
+    assert mih.route_request(handler, "GET", "/m/my") is True
+    body = handler.wfile.getvalue().decode("utf-8")
+    assert handler.status == 200
+    assert "发送“我的电表”" in body
+    assert "/m/manage?k=" not in body
 
 
 def test_invite_secret_reload_keeps_code_lookup(tmp_path):
@@ -479,6 +488,126 @@ def test_manage_bind_inbound_saves_user_and_revoked_version_fails(env, monkeypat
         "userId": "OtherWx", "content": "BD" + raw2, "msgId": "wx-msg-2"})
     assert revoked["ok"] is False
     assert revoked["error"] == "manage_unavailable"
+
+
+def _activate_meter_invite(svc, customer="房东", uid="010401"):
+    _, code = svc.invites.create_invite(customer, "1m")
+    result = svc.activate({
+        "code": code,
+        "queryLink": "http://x/?openId=openid-test",
+        "uids": [uid],
+    }, "http://activate.example")
+    assert result["ok"] is True, result
+    rec = svc.invites.find_by_code(code)
+    return rec, result
+
+
+def _bind_notify_user(store, hub, rec, user_id):
+    tenant = store.load_tenants()[rec["tenantToken"]]
+    notify_token = tenant["notify_user_token"]
+    saved = hub.set_wecom(notify_token, {
+        "enabled": True,
+        "userId": user_id,
+        "modules": {"meter": True},
+    })
+    assert saved["userId"] == user_id
+    return notify_token
+
+
+def test_manage_link_command_returns_signed_url_for_bound_wecom(env):
+    store, hub, svc = env
+    rec, _activated = _activate_meter_invite(svc, "1座401房东")
+    _bind_notify_user(store, hub, rec, "LandlordCmd")
+
+    result = svc.handle_wecom_inbound({
+        "userId": "LandlordCmd",
+        "content": "我的电表",
+        "msgId": "cmd-1",
+    }, "http://meter.example")
+
+    assert result["ok"] is True, result
+    assert result["matched"] is True
+    assert result["accountCount"] == 1
+    assert "http://meter.example/m/manage?k=" in result["reply"]
+    token = result["reply"].split("/m/manage?k=", 1)[1].splitlines()[0]
+    payload = svc.invites.verify_manage_token(token)
+    assert payload and payload["iid"] == rec["id"]
+
+
+def test_manage_link_command_without_binding_guides_bd(env):
+    _, _, svc = env
+    result = svc.handle_wecom_inbound({
+        "userId": "StrangerWx",
+        "content": "管理链接",
+        "msgId": "cmd-unknown",
+    })
+    assert result["ok"] is True
+    assert result["matched"] is False
+    assert "BD 绑定指令" in result["reply"]
+
+
+def test_manage_link_command_lists_multiple_accounts(env):
+    store, hub, svc = env
+    rec1, _ = _activate_meter_invite(svc, "房东甲", "010401")
+    rec2, _ = _activate_meter_invite(svc, "房东乙", "010402")
+    _bind_notify_user(store, hub, rec1, "SameWx")
+    _bind_notify_user(store, hub, rec2, "SameWx")
+
+    result = svc.handle_wecom_inbound({
+        "userId": "SameWx",
+        "content": "电表管理",
+        "msgId": "cmd-multi",
+    }, "http://meter.example")
+
+    assert result["ok"] is True, result
+    assert result["accountCount"] == 2
+    assert result["reply"].count("http://meter.example/m/manage?k=") == 2
+    assert "1座401" in result["reply"]
+    assert "1座402" in result["reply"]
+
+
+def test_revoked_manage_link_is_not_reissued_by_command(env):
+    store, hub, svc = env
+    rec, _ = _activate_meter_invite(svc, "吊销房东")
+    _bind_notify_user(store, hub, rec, "RevokedWx")
+    svc.invites.revoke_manage_link(rec["id"])
+
+    result = svc.handle_wecom_inbound({
+        "userId": "RevokedWx",
+        "content": "我的电表",
+        "msgId": "cmd-revoked",
+    }, "http://meter.example")
+
+    assert result["ok"] is False
+    assert result["error"] == "manage_revoked"
+    assert result["matched"] is True
+    assert "/m/manage?k=" not in result["reply"]
+    assert "联系管理员" in result["reply"]
+
+
+def test_internal_inbound_route_dispatches_manage_command(env, monkeypatch):
+    store, hub, svc = env
+    rec, _ = _activate_meter_invite(svc, "路由测试房东")
+    _bind_notify_user(store, hub, rec, "RouteWx")
+    monkeypatch.setenv("WECOM_SETUP_TOKEN", "relay-token")
+
+    handler = _JsonHandler("/api/meter-h5/internal/wecom/inbound", {
+        "userId": "RouteWx",
+        "content": "我的电表",
+        "msgId": "route-cmd-1",
+    }, svc)
+    handler.headers["X-Setup-Token"] = "relay-token"
+
+    assert mih.route_request(handler, "POST", "/api/meter-h5/internal/wecom/inbound") is True
+    assert handler.status == 200
+    assert handler.payload["ok"] is True
+    assert "/m/manage?k=" in handler.payload["reply"]
+
+
+def test_manage_command_parser_keeps_bd_priority():
+    assert mih.InviteStore.parse_bind_message("BD12345678") == "12345678"
+    assert mih.InviteService.parse_manage_link_command(" 我的电表。") is True
+    assert mih.InviteService.parse_manage_link_command("电表余额不足") is False
 
 
 def test_internal_relay_token_compare(monkeypatch):
