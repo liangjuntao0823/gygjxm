@@ -869,6 +869,46 @@ def test_manage_bd_message_saves_wecom_nickname_and_web_device(env, monkeypatch)
     assert tenant["username"] == "梁房东"
 
 
+def test_admin_rows_and_manage_state_resolve_historical_wecom_name(env):
+    store, hub, svc = env
+    rec, _ = _activate_meter_invite(svc, "")
+    notify_token = _bind_notify_user(store, hub, rec, "HistoryWx")
+    hub.set_wecom(notify_token, {
+        "enabled": True,
+        "userId": "HistoryWx",
+        "nickname": "AA米兰公馆房屋租赁梁涛",
+        "modules": {"meter": True},
+    })
+
+    row = next(x for x in svc.admin_rows() if x["id"] == rec["id"])
+    assert row["customerName"] == ""
+    assert row["displayName"] == "AA米兰公馆房屋租赁梁涛"
+
+    tenant = store.load_tenants()[rec["tenantToken"]]
+    state = svc.public_manage_state(rec, tenant)
+    assert state["displayName"] == "AA米兰公馆房屋租赁梁涛"
+    assert state["customerName"] == "AA米兰公馆房屋租赁梁涛"
+
+
+def test_activation_does_not_overwrite_auto_wecom_name_with_empty_remark(env):
+    store, _, svc = env
+    _, code = svc.invites.create_invite("", "1m")
+    claim = svc.invites.wecom_claim_for("ClaimWx", "AA米兰公馆梁涛")
+    bound = svc.bind_wecom_claim_to_invite(code, claim)
+    assert bound["ok"] is True
+
+    result = svc.activate({
+        "code": code,
+        "queryLink": "http://x/?openId=openid-test",
+        "uids": ["010401"],
+    }, "http://activate.example")
+
+    assert result["ok"] is True, result
+    rec = svc.invites.find_by_code(code)
+    tenant = store.load_tenants()[rec["tenantToken"]]
+    assert tenant["username"] == "AA米兰公馆梁涛"
+
+
 def test_stop_invite_stops_tenant_polling(env):
     store, _, svc = env
     rec, _ = _activate_meter_invite(svc, "停用房东")

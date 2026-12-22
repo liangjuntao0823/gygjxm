@@ -1306,6 +1306,45 @@ class WeComRemovalListTests(unittest.TestCase):
         self.assertTrue(result["removed"])
         self.assertEqual(self.push.robot_info()["users"], [])
 
+    def test_meter_placeholder_name_falls_back_to_wecom_nickname(self) -> None:
+        self.hub.set_wecom(self.token, {
+            "enabled": True,
+            "userId": "LandlordWx",
+            "nickname": "AA米兰公馆梁涛",
+            "modules": {"meter": True},
+        })
+
+        row = next(x for x in self.push.overview()["users"]
+                   if x["userToken"] == self.token)
+        self.assertEqual(row["username"], "AA米兰公馆梁涛")
+        self.assertTrue(row["accountName"].startswith("meter_"))
+
+    def test_delivery_row_uses_resolved_meter_name(self) -> None:
+        self.hub.set_wecom(self.token, {
+            "enabled": True,
+            "userId": "LandlordWx",
+            "nickname": "AA米兰公馆梁涛",
+            "modules": {"meter": True},
+        })
+        now = time.strftime("%Y-%m-%d %H:%M:%S")
+        with self.hub.store.lock:
+            doc = self.hub.store.doc()
+            doc["users"][self.token]["events"] = [{
+                "id": "ev-meter-name",
+                "module": "meter",
+                "type": "low_balance",
+                "title": "低电量提醒",
+                "at": now,
+                "status": "sent",
+                "sent": 1,
+                "total": 1,
+            }]
+            self.hub.store.save(doc)
+
+        row = self.push.deliveries()["rows"][0]
+        self.assertEqual(row["username"], "AA米兰公馆梁涛")
+        self.assertTrue(row["accountName"].startswith("meter_"))
+
 
 if __name__ == "__main__":
     unittest.main()

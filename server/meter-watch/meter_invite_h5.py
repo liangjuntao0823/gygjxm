@@ -114,6 +114,39 @@ def _mask_link(value: str) -> str:
     return mw.mask_secret(text, 12, 6)
 
 
+_AUTO_METER_NAME_RE = re.compile(r"^meter_[0-9a-f]{8}$", re.IGNORECASE)
+_GENERIC_METER_NAMES = {"电表房东", "电表用户"}
+
+
+def _clean_display_name(value: Any) -> str:
+    return " ".join(str(value or "").split())[:40]
+
+
+def _is_auto_meter_name(value: str) -> bool:
+    return bool(_AUTO_METER_NAME_RE.fullmatch(value or ""))
+
+
+def resolve_meter_display_name(*groups: dict[str, Any] | None) -> str:
+    """从企微昵称、开通备注、租户名中选一个可展示名称，跳过 meter_xxx 内部账号。"""
+    preferred_keys = ("nickname", "customerName", "username", "name")
+    for key in preferred_keys:
+        for group in groups:
+            if not isinstance(group, dict):
+                continue
+            name = _clean_display_name(group.get(key))
+            if (name and not _is_auto_meter_name(name)
+                    and name not in _GENERIC_METER_NAMES):
+                return name
+    for key in ("customerName", "username", "name"):
+        for group in groups:
+            if not isinstance(group, dict):
+                continue
+            name = _clean_display_name(group.get(key))
+            if name and not _is_auto_meter_name(name):
+                return name
+    return ""
+
+
 def internal_relay_token() -> str:
     """读取企微中继与电表 H5 之间的本机共享密钥；不写入日志或页面。"""
     env_token = str(os.environ.get("WECOM_SETUP_TOKEN") or "").strip()
@@ -917,7 +950,10 @@ class InviteService:
             row["lastOkAt"] = float(state.get("last_ok_at") or 0)
             row["lastRoundAt"] = float(state.get("last_round_at") or 0)
             row["lastError"] = str(state.get("last_error") or "")
-            row["notify"] = self._wecom_public(str(tenant.get("notify_user_token") or "")) if tenant else {}
+            notify_view = self._wecom_public(str(tenant.get("notify_user_token") or "")) if tenant else {}
+            row["notify"] = notify_view
+            row["displayName"] = resolve_meter_display_name(
+                notify_view, {"customerName": rec.get("customerName")}, tenant)
         return rows
 
     def platform_items(self, query_link: str) -> tuple[str, list[dict[str, str]]]:
@@ -1002,9 +1038,9 @@ class InviteService:
             if not wecom_user_id:
                 wecom_user_id = str(rec.get("pendingWecomUserId") or "").strip()[:128]
             wecom_name = str(rec.get("pendingWecomUserName") or "").strip()[:40]
-            display_name = wecom_name or customer
-            if wecom_name:
-                tenant["username"] = wecom_name
+            previous_name = resolve_meter_display_name(tenant)
+            display_name = wecom_name or previous_name or customer
+            tenant["username"] = display_name
             if wecom_user_id:
                 tenant["device"] = "网页"
             wecom_result: dict[str, Any] = {}
@@ -1040,7 +1076,7 @@ class InviteService:
             self.store.upsert_config(token, {
                 "enabled": True,
                 "house_access": False,
-                "username": customer,
+                "username": display_name,
                 "userToken": notify_token,
                 "settings": {
                     "queryLink": query_link,
@@ -1116,9 +1152,13 @@ class InviteService:
                 meter.update(fields)
                 enriched.append(meter)
             meters = enriched
+        wecom_view = self._wecom_public(str(tenant.get("notify_user_token") or ""))
+        display_name = resolve_meter_display_name(
+            wecom_view, {"customerName": rec.get("customerName")}, tenant)
         return {
             "ok": True,
-            "customerName": rec.get("customerName"),
+            "customerName": display_name or rec.get("customerName"),
+            "displayName": display_name,
             "servicePeriod": rec.get("servicePeriod"),
             "serviceExpiresAt": _iso(expires) if expires else "永久",
             "serviceExpired": not mw.Engine.service_active(tenant),
@@ -1138,7 +1178,7 @@ class InviteService:
             "lastOkAt": (snapshot or {}).get("last_ok_at", 0),
             "lastRoundAt": (snapshot or {}).get("last_round_at", 0),
             "consecutiveFailures": (snapshot or {}).get("consecutive_failures", 0),
-            "wecom": self._wecom_public(str(tenant.get("notify_user_token") or "")),
+            "wecom": wecom_view,
         }
 
     def _wecom_public(self, notify_token: str) -> dict[str, Any]:
@@ -1149,10 +1189,14 @@ class InviteService:
             if not isinstance(user, dict):
                 return {"configured": False, "globalEnabled": False}
             view = self.hub._wecom_public(user)
+            wecom_cfg = user.get("wecom") if isinstance(user.get("wecom"), dict) else {}
             return {
                 "configured": bool(view.get("channelConfigured")),
                 "enabled": bool(view.get("enabled")),
                 "userId": view.get("userId", ""),
+                "nickname": str(wecom_cfg.get("nickname") or user.get("nickname") or ""),
+                "customerName": str(user.get("customerName") or ""),
+                "accountName": str(user.get("username") or ""),
                 "globalEnabled": bool(view.get("globalEnabled")),
                 "followQrAvailable": bool(view.get("followQrAvailable")),
                 "lastError": view.get("lastError", ""),
@@ -2273,7 +2317,7 @@ function toast(m){let d=document.createElement('div');d.className='toast';d.text
 async function api(url,body){const r=await fetch(url,body?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}:{});if(r.status===401){try{if(window.top&&window.top!==window.self){window.top.location.href='/admin/'}else{location.href='/admin/'}}catch(e){location.href='/admin/'}throw new Error('login')}return r.json()}
 function esc(s){return String(s==null?'':s).replace(/[&<>\"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','\"':'&quot;',\"'\":'&#39;'}[c]))}
 function adminTime(t){if(!t)return'—';return new Date(t*1000).toLocaleString('zh-CN',{hour12:false})}
-async function load(){const d=await api('/admin/api/meter-invites');rows.innerHTML=(d.invites||[]).map(x=>{const tag={consumed:'green',unused:'',expired:'gray',revoked:'red',activating:'amber'}[x.status]||'';const statusText={unused:'待使用',activating:'开通中',consumed:'已开通',revoked:'已作废',expired:'已过期'}[x.status]||x.status;let acts='';if(x.inviteCode&&x.status!=='consumed'){const inviteUrl=location.origin+'/m/invite?c='+encodeURIComponent(x.inviteCode);acts+='<button class="btn secondary sm" data-url="'+esc(inviteUrl)+'" data-msg="邀请链接已复制" onclick="copyValue(this.dataset.url,this.dataset.msg)">复制邀请链接</button>'}if(x.status!=='consumed')acts+='<button class="btn ghost sm" data-id="'+esc(x.id)+'" onclick="regenerateCode(this.dataset.id)">换发新码</button>';if(x.status==='unused'||x.status==='expired')acts+='<button class="btn danger sm" data-id="'+esc(x.id)+'" data-act="revoke-code" onclick="rowAct(this)">作废码</button>';if(x.status==='consumed'){acts+='<button class="btn secondary sm" data-id="'+esc(x.id)+'" data-revoked="'+(x.manageRevoked?'1':'0')+'" onclick="copyManageLink(this)">'+(x.manageRevoked?'生成管理链接':'复制管理链接')+'</button>';acts+=x.adminStopped?'<button class="btn sm" data-id="'+esc(x.id)+'" data-stop="0" onclick="stop(this)">启用</button>':'<button class="btn danger sm" data-id="'+esc(x.id)+'" data-stop="1" onclick="stop(this)">停用</button>';acts+=x.manageRevoked?'<button class="btn sm" data-id="'+esc(x.id)+'" data-act="restore-link" onclick="rowAct(this)">恢复链接</button>':'<button class="btn danger sm" data-id="'+esc(x.id)+'" data-act="revoke-link" onclick="rowAct(this)">吊销链接</button>'}acts+='<button class="btn danger sm" data-id="'+esc(x.id)+'" onclick="deleteInvite(this.dataset.id)">删除记录</button>';const notify=x.notify||{};const notifyText=x.status==='consumed'?(notify.configured?(notify.enabled===false?'已停用':'企微已配置'):'未配置'):'—';return `<tr><td><b>${esc(x.customerName||'—')}</b><div class="copybox" style="margin:5px 0;max-width:270px">${x.inviteCode?esc(x.inviteCode):'旧码仅存尾号 '+esc(x.codeHint||'')+'，无法反推'}</div><div class="muted">${esc(x.openIdMasked||'未绑定查询身份')}</div></td><td>${esc(x.servicePeriod)}<div class="muted">${esc(x.serviceExpiresAt||x.inviteExpiresAt||'')}</div></td><td><span class="tag ${tag}">${esc(statusText)}</span>${x.adminStopped?'<div class="tag gray" style="margin-top:4px">管理员停用</div>':''}${x.manageRevoked?'<div class="tag red" style="margin-top:4px">链接已吊销</div>':''}</td><td>${esc(x.meterCount||0)} 块<div class="muted">${esc(adminTime(x.lastOkAt))}</div>${x.lastError?'<div class="bad">'+esc(x.lastError)+'</div>':''}</td><td class="muted">${notifyText}</td><td class="muted">${esc(x.tenantTokenMasked||'—')}</td><td><div class="row">${acts}</div></td></tr>`}).join('')||'<tr><td colspan="7" class="muted">暂无邀请</td></tr>'}
+async function load(){const d=await api('/admin/api/meter-invites');rows.innerHTML=(d.invites||[]).map(x=>{const tag={consumed:'green',unused:'',expired:'gray',revoked:'red',activating:'amber'}[x.status]||'';const statusText={unused:'待使用',activating:'开通中',consumed:'已开通',revoked:'已作废',expired:'已过期'}[x.status]||x.status;let acts='';if(x.inviteCode&&x.status!=='consumed'){const inviteUrl=location.origin+'/m/invite?c='+encodeURIComponent(x.inviteCode);acts+='<button class="btn secondary sm" data-url="'+esc(inviteUrl)+'" data-msg="邀请链接已复制" onclick="copyValue(this.dataset.url,this.dataset.msg)">复制邀请链接</button>'}if(x.status!=='consumed')acts+='<button class="btn ghost sm" data-id="'+esc(x.id)+'" onclick="regenerateCode(this.dataset.id)">换发新码</button>';if(x.status==='unused'||x.status==='expired')acts+='<button class="btn danger sm" data-id="'+esc(x.id)+'" data-act="revoke-code" onclick="rowAct(this)">作废码</button>';if(x.status==='consumed'){acts+='<button class="btn secondary sm" data-id="'+esc(x.id)+'" data-revoked="'+(x.manageRevoked?'1':'0')+'" onclick="copyManageLink(this)">'+(x.manageRevoked?'生成管理链接':'复制管理链接')+'</button>';acts+=x.adminStopped?'<button class="btn sm" data-id="'+esc(x.id)+'" data-stop="0" onclick="stop(this)">启用</button>':'<button class="btn danger sm" data-id="'+esc(x.id)+'" data-stop="1" onclick="stop(this)">停用</button>';acts+=x.manageRevoked?'<button class="btn sm" data-id="'+esc(x.id)+'" data-act="restore-link" onclick="rowAct(this)">恢复链接</button>':'<button class="btn danger sm" data-id="'+esc(x.id)+'" data-act="revoke-link" onclick="rowAct(this)">吊销链接</button>'}acts+='<button class="btn danger sm" data-id="'+esc(x.id)+'" onclick="deleteInvite(this.dataset.id)">删除记录</button>';const notify=x.notify||{};const notifyText=x.status==='consumed'?(notify.configured?(notify.enabled===false?'已停用':'企微已配置'):'未配置'):'—';return `<tr><td><b>${esc(x.displayName||x.customerName||'—')}</b><div class="copybox" style="margin:5px 0;max-width:270px">${x.inviteCode?esc(x.inviteCode):'旧码仅存尾号 '+esc(x.codeHint||'')+'，无法反推'}</div><div class="muted">${esc(x.openIdMasked||'未绑定查询身份')}</div></td><td>${esc(x.servicePeriod)}<div class="muted">${esc(x.serviceExpiresAt||x.inviteExpiresAt||'')}</div></td><td><span class="tag ${tag}">${esc(statusText)}</span>${x.adminStopped?'<div class="tag gray" style="margin-top:4px">管理员停用</div>':''}${x.manageRevoked?'<div class="tag red" style="margin-top:4px">链接已吊销</div>':''}</td><td>${esc(x.meterCount||0)} 块<div class="muted">${esc(adminTime(x.lastOkAt))}</div>${x.lastError?'<div class="bad">'+esc(x.lastError)+'</div>':''}</td><td class="muted">${notifyText}</td><td class="muted">${esc(x.tenantTokenMasked||'—')}</td><td><div class="row">${acts}</div></td></tr>`}).join('')||'<tr><td colspan="7" class="muted">暂无邀请</td></tr>'}
 async function rowAct(btn){return act(btn.dataset.act,btn.dataset.id)}
 async function stop(btn){const v=btn.dataset.stop==='1';const d=await api('/admin/api/meter-invites/set-enabled',{id:btn.dataset.id,stopped:v});toast(d.ok?'已更新':(d.error||'失败'));load()}
 async function createInvite(btn){if(btn)btn.disabled=true;try{const d=await api('/admin/api/meter-invites/create',{customerName:name.value,servicePeriod:period.value});if(!d.ok){toast(d.message||d.error||'创建失败');return}created.classList.remove('hide');document.getElementById('code').textContent='邀请码：'+d.code;document.getElementById('link').textContent=d.inviteUrl;toast('已创建，请立即复制');load()}catch(e){toast('网络异常，请重试')}finally{if(btn)btn.disabled=false}}

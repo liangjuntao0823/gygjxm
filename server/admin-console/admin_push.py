@@ -14,6 +14,7 @@
 from __future__ import annotations
 
 import base64
+import re
 import time
 from typing import Any
 
@@ -45,6 +46,52 @@ def _mask(t: str, head: int = 6, tail: int = 4) -> str:
     if len(t) <= head + tail + 1:
         return "****" if t else ""
     return f"{t[:head]}…{t[-tail:]}"
+
+
+_AUTO_METER_NAME_RE = re.compile(r"^meter_[0-9a-f]{8}$", re.IGNORECASE)
+_GENERIC_METER_NAMES = {"电表房东", "电表用户"}
+
+
+def _clean_name(value: Any) -> str:
+    return " ".join(str(value or "").split())[:40]
+
+
+def _is_auto_meter_name(value: str) -> bool:
+    return bool(_AUTO_METER_NAME_RE.fullmatch(value or ""))
+
+
+def display_user_name(user: dict[str, Any] | None = None,
+                      tenant: dict[str, Any] | None = None) -> str:
+    """统一后台展示名。
+
+    邀请建档时 hub 的登录名会先生成 ``meter_xxxx``，它只是唯一索引，不是房东名称。
+    已验证的企微昵称、开通备注和电表租户名优先；都没有时才回退到通用称呼。
+    """
+    user = user if isinstance(user, dict) else {}
+    tenant = tenant if isinstance(tenant, dict) else {}
+    wecom = user.get("wecom") if isinstance(user.get("wecom"), dict) else {}
+
+    preferred = [
+        wecom.get("nickname"),
+        user.get("nickname"),
+        user.get("customerName"),
+        tenant.get("username"),
+        tenant.get("name"),
+    ]
+    for raw in preferred:
+        name = _clean_name(raw)
+        if name and not _is_auto_meter_name(name) and name not in _GENERIC_METER_NAMES:
+            return name
+
+    account_name = _clean_name(user.get("username"))
+    if account_name and not _is_auto_meter_name(account_name):
+        return account_name
+
+    for raw in (user.get("customerName"), tenant.get("username"), tenant.get("name")):
+        name = _clean_name(raw)
+        if name and not _is_auto_meter_name(name):
+            return name
+    return ""
 
 
 def _delivery_ref(token: str, event_id: str) -> str:
@@ -296,7 +343,8 @@ class PushConsole:
             items.append({
                 "userToken": str(token),
                 "tokenMasked": _mask(str(token)),
-                "username": str(user.get("username") or ""),
+                "username": display_user_name(user, tenant),
+                "accountName": str(user.get("username") or ""),
                 "role": _role(user),
                 "enabled": push_enabled,
                 "pushEnabled": push_enabled,
@@ -340,7 +388,8 @@ class PushConsole:
             items.append({
                 "userToken": token,
                 "tokenMasked": _mask(token),
-                "username": str(tenant.get("username") or tenant.get("name") or ""),
+                "username": display_user_name(None, tenant),
+                "accountName": str(tenant.get("username") or tenant.get("name") or ""),
                 "role": _role(tenant),
                 "enabled": True,
                 "pushEnabled": True,
@@ -576,7 +625,8 @@ class PushConsole:
             items.append({
                 "tenantToken": _mask(str(token)),
                 "device": str(tenant.get("device") or ""),
-                "username": str((hub_user or {}).get("username") or ""),
+                "username": display_user_name(hub_user, tenant),
+                "accountName": str((hub_user or {}).get("username") or ""),
                 "notifyTokenMasked": _mask(notify_token),
                 "notifyBound": isinstance(hub_user, dict),
                 "houseAccess": bool(access),
@@ -1001,6 +1051,7 @@ class PushConsole:
             return {"ok": False, "error": "notify_hub_unavailable"}
         doc = self.hub.store.doc()
         users = doc.get("users") if isinstance(doc.get("users"), dict) else {}
+        tenant_by_hub = self._tenant_map()
         try:
             days = max(1, min(int(days), 90))
         except (TypeError, ValueError):
@@ -1042,7 +1093,8 @@ class PushConsole:
                     "ref": (_delivery_ref(str(token), str(ev.get("id") or ""))
                             if ev.get("id") else ""),
                     "result": result,
-                    "username": str(user.get("username") or ""),
+                    "username": display_user_name(user, tenant_by_hub.get(str(token))),
+                    "accountName": str(user.get("username") or ""),
                     "tokenMasked": _mask(str(token)),
                     "module": str(ev.get("module") or ""),
                     "type": str(ev.get("type") or ""),
