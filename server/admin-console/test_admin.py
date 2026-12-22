@@ -745,6 +745,29 @@ class RouteTests(unittest.TestCase):
         self.assertTrue(aw.route_request(missing, "GET", "/admin/api/house/media/1-2059/none.jpg", admin))
         self.assertEqual(missing.status, 404)
 
+    def test_delete_app_user_is_not_misrouted_to_meter_tenant_delete(self) -> None:
+        admin = self._admin()
+        deleted: list[str] = []
+
+        def delete_user(token: str) -> dict[str, Any]:
+            deleted.append(token)
+            return {"ok": True, "removedTenants": 1, "revokedTokens": 2}
+
+        admin.push = type("PushStub", (), {"delete_user": staticmethod(delete_user)})()
+
+        login = FakeHandler("/admin/api/login", {"username": "admin", "password": "admin"})
+        aw.route_request(login, "POST", "/admin/api/login", admin)
+        cookie = f"admin_session={login.cookies['admin_session']}"
+        token = "nt_" + "a" * 40
+        handler = FakeHandler(f"/admin/api/users/{token}", cookie=cookie)
+
+        self.assertTrue(aw.route_request(
+            handler, "DELETE", f"/admin/api/users/{token}", admin))
+
+        self.assertEqual(handler.status, 200)
+        self.assertEqual(deleted, [token])
+        self.assertEqual(handler.json_body()["removedTenants"], 1)
+
     def test_non_admin_path_returns_false(self) -> None:
         self.assertFalse(aw.route_request(FakeHandler("/api/meter/health"), "GET",
                                           "/api/meter/health", self._admin()))

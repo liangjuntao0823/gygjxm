@@ -651,8 +651,13 @@ def route_request(handler: Any, method: str, path: str, admin: Any) -> bool:
         _send_file(handler, 200, data, fname, "application/json; charset=utf-8")
         return True
 
-    rest = path[len(PREFIX + "/api/meter/tenants"):]
-    segs = [urllib.parse.unquote(s) for s in rest.strip("/").split("/") if s]
+    meter_tenants_prefix = PREFIX + "/api/meter/tenants"
+    if path.startswith(meter_tenants_prefix):
+        rest = path[len(meter_tenants_prefix):]
+        segs = [urllib.parse.unquote(s) for s in rest.strip("/").split("/") if s]
+    else:
+        rest = ""
+        segs = []
     if len(segs) == 1 and method == "DELETE":
         res = admin.meter.delete_tenant(segs[0])
         if res.get("ok"):
