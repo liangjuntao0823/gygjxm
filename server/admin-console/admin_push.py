@@ -733,6 +733,10 @@ class PushConsole:
             if not isinstance(user, dict):
                 continue
             cfg = self.hub._wecom_user_cfg(user)
+            # 企微列表只显示“已接入/手动停用但仍保留 UserID”的账户。
+            # 从未接入或已点“移除”的空档案不应以“未填写”行长期留在列表里。
+            if not cfg.get("userId") and not cfg.get("enabled"):
+                continue
             users.append({
                 "userToken": str(token),
                 "tokenMasked": _mask(str(token)),

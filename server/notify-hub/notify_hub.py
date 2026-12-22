@@ -4343,8 +4343,29 @@ class HubRuntime:
         return self.get_wecom(user_token)
 
     def clear_wecom_user(self, user_token: str) -> dict[str, Any]:
-        """后台移除某用户的企业微信接入（关闭用户开关并清空 UserID）。"""
-        return self.set_wecom(str(user_token or ""), {"enabled": False, "userId": ""})
+        """后台移除某用户的企业微信接入。
+
+        关闭开关只代表暂停投递，UserID、昵称和板块订阅仍保留；“移除”必须清掉
+        整条企微绑定档案，后台接入列表才不会继续把该用户显示成未接入记录。
+        """
+        token = str(user_token or "")
+        disabled = self.set_wecom(token, {
+            "enabled": False,
+            "userId": "",
+            "nickname": "",
+        })
+        if not disabled.get("ok"):
+            return disabled
+        with self.store.lock:
+            doc = self.store.doc()
+            user = doc["users"].get(token)
+            if not isinstance(user, dict):
+                return {"ok": False, "error": "unknown_user"}
+            user.pop("wecom", None)
+            user["updated_at"] = iso_now()
+            doc["users"][token] = user
+            self.store.save(doc)
+        return {"ok": True, "removed": True, "wecom": self.get_wecom(token)}
 
     def test_wecom(self, user_token: str) -> dict[str, Any]:
         user = self.store.get_user(user_token)

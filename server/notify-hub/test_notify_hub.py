@@ -1177,6 +1177,20 @@ class TestWeComChannel(unittest.TestCase):
         self.assertFalse(r["ok"])
         self.assertEqual(r["error"], "wecom_user_id_required")
 
+    def test_clear_wecom_user_removes_binding_instead_of_only_disabling(self):
+        self._bind(self.t1, "tao")
+        self.hub.set_wecom(self.t1, {"nickname": "涛"})
+
+        result = self.hub.clear_wecom_user(self.t1)
+
+        self.assertTrue(result["ok"])
+        self.assertTrue(result["removed"])
+        user = self.hub.store.get_user(self.t1)
+        self.assertNotIn("wecom", user)
+        cfg = self.hub._wecom_user_cfg(user)
+        self.assertEqual(cfg["userId"], "")
+        self.assertFalse(cfg["enabled"])
+
     def test_wecom_global_off_does_not_send_even_if_user_on(self):
         self._bind(self.t1, "tao")
         self.hub.set_admin_settings({"wecom": {"enabled": False}})

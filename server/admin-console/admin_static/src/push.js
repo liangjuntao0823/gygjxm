@@ -625,7 +625,7 @@ async function testWeComRobotAlert(){
   loadWeCom();
 }
 async function removeWeComUser(token){
-  if(!await uiConfirm('移除该用户的企业微信接入？\n\nBark/微信不受影响。',{okText:'移除接入'}))return;
+  if(!await uiConfirm('移除该用户的企业微信接入？\n\n将清空 UserID、昵称和接入状态，列表中也不再显示；如果只是暂时停止推送，请取消并用列表里的开关关闭。\nBark/微信不受影响。',{okText:'确认移除'}))return;
   const r=await api('/admin/api/push/wecom/users/'+encodeURIComponent(token)+'/remove',{method:'POST'});
   if(r.ok){toast('已移除企业微信接入');loadWeCom();loadPush()}else toast(r.error||'移除失败',true);
 }

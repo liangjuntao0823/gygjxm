@@ -1248,5 +1248,35 @@ class EmptyHouseRouteTests(unittest.TestCase):
         self.assertEqual(json_h.json_body()["report"]["id"], "r-1")
 
 
+class WeComRemovalListTests(unittest.TestCase):
+    def setUp(self) -> None:
+        import notify_hub as nh
+        self.tmp = tempfile.TemporaryDirectory()
+        self.hub = nh.HubRuntime(Path(self.tmp.name) / "notify.json")
+        self.push = apush.PushConsole(self.hub, None)
+        view, err = self.hub.provision_meter_tenant_user("meter-token", "房东")
+        self.assertIsNone(err)
+        self.token = view["token"]
+
+    def tearDown(self) -> None:
+        self.tmp.cleanup()
+
+    def test_removed_wecom_user_disappears_from_admin_list(self) -> None:
+        self.assertEqual(self.push.wecom_info()["users"], [])
+
+        saved = self.push.set_wecom_user(self.token, {
+            "enabled": True,
+            "userId": "LandlordWx",
+            "modules": {"meter": True},
+        })
+        self.assertTrue(saved["enabled"])
+        self.assertEqual(len(self.push.wecom_info()["users"]), 1)
+
+        removed = self.push.remove_wecom_user(self.token)
+        self.assertTrue(removed["ok"])
+        self.assertTrue(removed["removed"])
+        self.assertEqual(self.push.wecom_info()["users"], [])
+
+
 if __name__ == "__main__":
     unittest.main()
