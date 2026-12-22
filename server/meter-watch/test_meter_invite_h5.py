@@ -169,6 +169,7 @@ def test_activation_creates_single_meter_only_tenant(env):
         "uids": ["010401", "010402"],
         "pollMode": "interval",
         "pollIntervalSeconds": 7200,
+        "lowAlertEnabled": False,
     }, "http://127.0.0.1:8082")
     assert result["ok"] is True, result
     assert result["meterCount"] == 2
@@ -185,6 +186,7 @@ def test_activation_creates_single_meter_only_tenant(env):
     assert {m["uid"] for m in tenant["meters"]} == {"010401", "010402"}
     assert tenant["settings"]["lowThreshold"] == 22
     assert tenant["settings"]["pollIntervalSeconds"] == 7200
+    assert tenant["settings"]["lowAlertEnabled"] is False
 
     user = hub.store.get_user(tenant["notify_user_token"])
     assert user["role"] == "single"
@@ -284,7 +286,7 @@ def test_manage_settings_whitelist_and_local_remove(env):
     assert bad["ok"] is False
     ok = svc.update_settings(rec["tenantToken"], {
         "lowThreshold": 18.5, "pollMode": "fixed", "fixedPollTime": "09:30",
-        "pollIntervalSeconds": 1,  # 超下限应夹回 3600
+        "pollIntervalSeconds": 1, "lowAlertEnabled": False,  # 超下限应夹回 3600
     })
     assert ok["ok"] is True
     updated = store.load_tenants()[rec["tenantToken"]]
@@ -292,6 +294,7 @@ def test_manage_settings_whitelist_and_local_remove(env):
     assert updated["settings"]["pollMode"] == "fixed"
     assert updated["settings"]["fixedPollTime"] == "09:30"
     assert updated["settings"]["pollIntervalSeconds"] == 3600
+    assert updated["settings"]["lowAlertEnabled"] is False
 
     removed = svc.set_meters(rec["tenantToken"], ["010402"])
     assert removed["meterCount"] == 1
@@ -771,6 +774,11 @@ def test_admin_html_has_chinese_status_delete_and_copy_actions():
     assert "待使用" in body and "已开通" in body and "已过期" in body
     assert "/delete" in body and "deleteInvite" in body
     assert "复制邀请链接" in body and "regenerateCode" in body
+    assert "dThreshold" not in body and "dPollMode" not in body
+    assert "dInterval" not in body and "dLowAlert" not in body
+    # Python 普通三引号里的 \n 会变成真实换行并截断 JS 单引号字符串，曾导致整页按钮失效。
+    assert "事件记录。删除前服务端会自动备份" in body
+    assert "事件记录。\n删除前" not in body
 
 
 def test_manage_html_has_real_bind_unbind_actions():
@@ -781,6 +789,15 @@ def test_manage_html_has_real_bind_unbind_actions():
     assert "/manage/unbind-meter" in body
     assert "删除并解绑" in body
     assert "仅停止轮询" in body
+    assert "lowAlertEnabled" in body
+
+
+def test_invite_html_lets_landlord_configure_low_alert():
+    handler = _HtmlHandler()
+    assert mih._html(handler, mih.INVITE_HTML) is True
+    body = handler.wfile.getvalue().decode("utf-8")
+    assert "lowAlertEnabled" in body
+    assert "低电量提醒" in body
 
 
 def test_manage_bd_message_saves_wecom_nickname_and_web_device(env, monkeypatch):
