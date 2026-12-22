@@ -724,3 +724,126 @@ def test_manage_html_has_real_bind_unbind_actions():
     assert "/manage/unbind-meter" in body
     assert "删除并解绑" in body
     assert "仅停止轮询" in body
+
+
+def test_manage_bd_message_saves_wecom_nickname_and_web_device(env, monkeypatch):
+    store, hub, svc = env
+    rec, _ = _activate_meter_invite(svc, "昵称房东")
+    _ticket, raw = svc.invites.issue_bind_ticket(rec["id"], "manage", rec["manageVersion"])
+    monkeypatch.setattr(hub, "test_wecom", lambda token: {"ok": True})
+
+    result = svc.handle_wecom_inbound({
+        "userId": "NickWx",
+        "userName": "梁房东",
+        "content": "BD" + raw,
+        "msgId": "nick-msg-1",
+    })
+
+    assert result["ok"] is True, result
+    token = rec["tenantToken"]
+    tenant = store.load_tenants()[token]
+    user = hub.store.get_user(tenant["notify_user_token"])
+    assert user["wecom"]["nickname"] == "梁房东"
+    assert tenant["device"] == "网页"
+    assert tenant["username"] == "梁房东"
+
+
+def test_stop_invite_stops_tenant_polling(env):
+    store, _, svc = env
+    rec, _ = _activate_meter_invite(svc, "停用房东")
+    token = rec["tenantToken"]
+    assert store.load_tenants()[token]["enabled"] is True
+
+    updated = svc.set_invite_stopped(rec["id"], True)
+    assert updated["adminStopped"] is True
+    tenant = store.load_tenants()[token]
+    assert tenant["admin_stopped"] is True
+    assert tenant["enabled"] is False
+
+    svc.set_invite_stopped(rec["id"], False)
+    tenant = store.load_tenants()[token]
+    assert tenant["admin_stopped"] is False
+    assert tenant["enabled"] is True
+
+
+def test_delete_invite_cascade_removes_tenant_state_and_events(env):
+    store, _, svc = env
+    rec, _ = _activate_meter_invite(svc, "删除房东")
+    token = rec["tenantToken"]
+    svc.events.add(token, "poll_ok", True, 1, "测试事件")
+    state_doc = store.load_state_doc()
+    state_doc.setdefault("tenants", {})[token] = {"last_ok_at": 123}
+    store.save_state_doc(state_doc)
+
+    result = svc.delete_invite_cascade(rec["id"])
+
+    assert result["ok"] is True, result
+    assert result["removedTenant"] is True
+    assert result["removedState"] is True
+    assert result["removedEvents"] >= 1
+    assert token not in store.load_tenants()
+    assert token not in store.load_state_doc().get("tenants", {})
+    assert svc.events.list(token) == []
+    assert svc.invites.get(rec["id"]) is None
+    assert Path(result["backup"]).exists()
+
+
+def test_app_wecom_user_gets_app_only_reply_without_manage_link(env):
+    _, hub, svc = env
+    view, err = hub.provision_meter_tenant_user("app-tenant-token", "App用户")
+    assert err is None and view
+    with hub.store.lock:
+        doc = hub.store.doc()
+        doc["users"][view["token"]]["meterInviteOnly"] = False
+        hub.store.save(doc)
+    hub.set_wecom(view["token"], {
+        "enabled": True,
+        "userId": "AppWx",
+        "modules": {"meter": True},
+    })
+
+    result = svc.handle_wecom_inbound({
+        "userId": "AppWx",
+        "content": "我的电表",
+        "msgId": "app-cmd-1",
+    })
+
+    assert result["ok"] is True
+    assert result.get("appOnly") is True
+    assert "App" in result["reply"]
+    assert "/m/manage?k=" not in result["reply"]
+
+
+def test_wecom_direct_meter_query_uses_bound_tenant(env, monkeypatch):
+    store, hub, svc = env
+    rec, _ = _activate_meter_invite(svc, "直查房东", "010401")
+    _bind_notify_user(store, hub, rec, "QueryWx")
+
+    def fake_query(token, tenant, uid):
+        assert uid == "010401"
+        return {
+            "ok": True,
+            "uid": uid,
+            "room": "1-401",
+            "shengyu": 22.8,
+            "threshold": 30,
+            "reading": {"leiji": "100.2", "zhuangtai": "合闸", "shijian": "12-22 11:00"},
+        }
+
+    monkeypatch.setattr(svc, "_query_tenant_meter", fake_query)
+    result = svc.handle_wecom_inbound({
+        "userId": "QueryWx",
+        "content": "直接查 010401",
+        "msgId": "query-1",
+    })
+
+    assert result["ok"] is True, result
+    assert "22.8 度" in result["reply"]
+    assert "1-401" in result["reply"]
+
+
+def test_wecom_direct_meter_query_requires_six_digit_uid(env):
+    _, _, svc = env
+    result = svc.query_meter_for_wecom("nobody", "直接查电表")
+    assert result is not None
+    assert "6 位电表户号" in result["reply"]

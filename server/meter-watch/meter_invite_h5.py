@@ -47,6 +47,8 @@ MANAGE_LINK_COMMANDS = {
     "我的电表", "电表管理", "管理电表", "电表链接", "管理链接", "管理地址",
     "我的管理链接", "电表管理链接", "电表管理地址", "电表入口",
 }
+DIRECT_METER_COMMAND_RE = re.compile(r"^(?:直接查|查电表)\s*(?P<arg>.+)$")
+METER_UID_RE = re.compile(r"(?<!\d)(\d{6})(?!\d)")
 
 SERVICE_PERIODS: dict[str, dict[str, Any]] = {
     "1m": {"label": "1个月", "days": 30},
@@ -161,6 +163,19 @@ class MeterEventLog:
             except (TypeError, ValueError):
                 limit = 100
             return [r for r in rows[-limit:] if isinstance(r, dict)][::-1]
+
+    def delete_tenant(self, token: str) -> bool:
+        token = str(token or "").strip()
+        if not token:
+            return False
+        with self._lock:
+            doc = self._doc()
+            tenants = doc.get("tenants")
+            if not isinstance(tenants, dict) or token not in tenants:
+                return False
+            del tenants[token]
+            mw.atomic_write_json(self.path, doc)
+            return True
 
 
 class InviteStore:
@@ -302,14 +317,17 @@ class InviteStore:
         except Exception:
             return None
 
-    def attach_pending_wecom(self, invite_id: str, user_id: str) -> dict[str, Any] | None:
+    def attach_pending_wecom(self, invite_id: str, user_id: str,
+                             user_name: str = "") -> dict[str, Any] | None:
         user_id = str(user_id or "").strip()[:128]
         if not user_id:
             return None
+        user_name = str(user_name or "").strip()[:40]
 
         def change(r: dict[str, Any]) -> None:
             if self.effective_status(r) in ("unused", "activating"):
                 r["pendingWecomUserId"] = user_id
+                r["pendingWecomUserName"] = user_name
                 r["pendingWecomAt"] = _iso()
         return self._mutate(invite_id, change)
 
@@ -417,11 +435,12 @@ class InviteStore:
         return ticket
 
     def consume_bind_code(self, code: str, user_id: str, msg_id: str = "",
-                          now: float | None = None) -> tuple[dict[str, Any] | None,
+                          now: float | None = None, user_name: str = "") -> tuple[dict[str, Any] | None,
                                                                dict[str, Any] | None, str, bool]:
         """原子消费绑定码。返回 rec、ticket、错误码、是否为企微重试幂等命中。"""
         code = self.normalize_bind_code(code)
         user_id = str(user_id or "").strip()[:128]
+        user_name = str(user_name or "").strip()[:40]
         msg_id = str(msg_id or "").strip()[:128]
         if not code or not user_id:
             return None, None, "invalid_message", False
@@ -469,6 +488,8 @@ class InviteStore:
 
                     ticket["status"] = "used"
                     ticket["boundUserId"] = user_id
+                    if user_name:
+                        ticket["boundUserName"] = user_name
                     ticket["msgId"] = msg_id
                     ticket["usedAt"] = _iso(current)
                     ticket["usedEpoch"] = int(current)
@@ -637,6 +658,7 @@ class InviteStore:
             r["pendingTenantToken"] = ""
             r["pendingNotifyToken"] = ""
             r["pendingWecomUserId"] = ""
+            r["pendingWecomUserName"] = ""
             r["pendingWecomAt"] = ""
             r["serviceExpiresAt"] = float(service_expires_at or 0)
             r["activationExpiresEpoch"] = 0
@@ -685,6 +707,7 @@ class InviteStore:
             r["activationExpiresEpoch"] = 0
             r["revokedAt"] = ""
             r["pendingWecomUserId"] = ""
+            r["pendingWecomUserName"] = ""
             r["pendingWecomAt"] = ""
             for ticket in r.get("wecomBindTickets") or []:
                 if isinstance(ticket, dict) and ticket.get("purpose") == "activate" \
@@ -829,6 +852,7 @@ class InviteService:
         self.events = self.invites.events
         self._inbound_rate_lock = threading.Lock()
         self._inbound_failures: dict[str, list[float]] = {}
+        self._meter_sessions: dict[str, str] = {}
 
     def admin_rows(self) -> list[dict[str, Any]]:
         records = self.invites.list_raw_admin()
@@ -930,20 +954,27 @@ class InviteService:
             self.invites.attach_activation_tenant(invite_id, activation_id, token)
 
             notify_token = str(rec.get("notifyToken") or rec.get("pendingNotifyToken") or "")
+            wecom_user_id = str(payload.get("wecomUserId") or "").strip()[:128]
+            if not wecom_user_id:
+                wecom_user_id = str(rec.get("pendingWecomUserId") or "").strip()[:128]
+            wecom_name = str(rec.get("pendingWecomUserName") or "").strip()[:40]
+            display_name = wecom_name or customer
+            if wecom_name:
+                tenant["username"] = wecom_name
+            if wecom_user_id:
+                tenant["device"] = "网页"
             wecom_result: dict[str, Any] = {}
             if self.hub is not None:
-                view, herr = self.hub.provision_meter_tenant_user(token, customer)
+                view, herr = self.hub.provision_meter_tenant_user(token, display_name)
                 if herr:
                     raise RuntimeError(f"通知身份创建失败：{herr}")
                 notify_token = str((view or {}).get("token") or notify_token)
                 self.invites.attach_activation_tenant(invite_id, activation_id, token, notify_token)
-                user_id = str(payload.get("wecomUserId") or "").strip()[:128]
-                if not user_id:
-                    user_id = str(rec.get("pendingWecomUserId") or "").strip()[:128]
-                if user_id:
+                if wecom_user_id:
                     wc = self.hub.set_wecom(notify_token, {
                         "enabled": True,
-                        "userId": user_id,
+                        "userId": wecom_user_id,
+                        "nickname": wecom_name,
                         "modules": {"meter": True},
                     })
                     wecom_result["configured"] = bool(wc.get("userId")) and wc.get("enabled") is not False
@@ -1124,6 +1155,136 @@ class InviteService:
             return "、".join(names) + suffix
         return str(rec.get("customerName") or "电表账号")
 
+    def _wecom_user_matches(self, user: Any, user_id: str) -> bool:
+        if not isinstance(user, dict):
+            return False
+        wc = user.get("wecom") if isinstance(user.get("wecom"), dict) else {}
+        return str(wc.get("userId") or "").strip() == user_id
+
+    def _iter_wecom_users(self, user_id: str):
+        if not self.hub or not user_id:
+            return
+        try:
+            users = self.hub.store.doc().get("users") or {}
+        except Exception:
+            return
+        for token, user in users.items():
+            if self._wecom_user_matches(user, user_id):
+                yield str(token), user
+
+    def has_app_wecom_user(self, user_id: str) -> bool:
+        """App 登录用户（非邀请制单一房东账号）已绑定该企微身份。"""
+        for _token, user in self._iter_wecom_users(user_id):
+            if user.get("meterInviteOnly") is not True:
+                return True
+        return False
+
+    def _wecom_tenant_candidates(self, user_id: str) -> list[tuple[str, dict[str, Any], dict[str, Any]]]:
+        if not self.hub or not user_id:
+            return []
+        matched_tokens = {token for token, _user in self._iter_wecom_users(user_id)}
+        if not matched_tokens:
+            return []
+        out = []
+        for tenant_token, tenant in self.store.load_tenants().items():
+            if not isinstance(tenant, dict):
+                continue
+            notify_token = str(tenant.get("notify_user_token") or "")
+            if notify_token in matched_tokens:
+                out.append((tenant_token, tenant,
+                            self.hub.store.get_user(notify_token) or {}))
+        return out
+
+    def query_meter_for_wecom(self, user_id: str, content: str) -> dict[str, Any] | None:
+        """企微会话内直接查询单表；返回 None 表示不是直查指令。"""
+        text = str(content or "").strip()
+        match = DIRECT_METER_COMMAND_RE.match(text)
+        if not match:
+            return None
+        arg = str(match.group("arg") or "").strip()
+        uid_match = METER_UID_RE.search(arg)
+        if not uid_match:
+            return {"ok": True, "reply": "请发送 6 位电表户号，例如：直接查 012348。"}
+        uid = uid_match.group(1)
+        candidates = self._wecom_tenant_candidates(user_id)
+        if not candidates:
+            if self.has_app_wecom_user(user_id):
+                return {"ok": True, "reply": "App 用户请在公寓管家 App 的电表页面查询；若需在微信里直查，请联系管理员绑定电表查询身份。"}
+            return {"ok": True, "reply": "未查到当前微信绑定的电表账号，请先发送页面上的 BD 绑定指令。"}
+
+        errors: list[str] = []
+        for tenant_token, tenant, _user in candidates[:8]:
+            try:
+                result = self._query_tenant_meter(tenant_token, tenant, uid)
+            except Exception as exc:
+                errors.append(str(exc)[:120])
+                continue
+            if result.get("ok"):
+                return {"ok": True, "matched": True, "reply": self._format_direct_meter_reply(uid, tenant, result)}
+            errors.append(str(result.get("message") or result.get("error") or "查询失败")[:120])
+        detail = errors[-1] if errors else "当前绑定身份下没有可查询的电表链接"
+        return {"ok": False, "matched": True,
+                "reply": f"【直查电表 {uid}】\n{detail}\n请确认户号正确，且该表已绑定到你的电表查询链接。"}
+
+    def _query_tenant_meter(self, tenant_token: str, tenant: dict[str, Any], uid: str) -> dict[str, Any]:
+        settings = tenant.get("settings") if isinstance(tenant.get("settings"), dict) else {}
+        open_id = str(settings.get("openId") or "").strip()
+        query_link = str(settings.get("queryLink") or "")
+        if not open_id and query_link:
+            open_id = mw.parse_open_id(query_link)
+        if not open_id:
+            return {"ok": False, "error": "missing_query_link",
+                    "message": "还没有电表查询链接，请先在 App 或房东管理页绑定。"}
+        client = mw.MeterPlatformClient(
+            base=str(self.store.svc.get("platform_base") or mw.DEFAULT_BASE),
+            timeout=float(self.store.svc.get("request_timeout_seconds", 12)),
+            request_interval=float(self.store.svc.get("request_interval_seconds", 1.5)),
+        )
+        try:
+            wechat_id = self._meter_sessions.get(tenant_token)
+            if not wechat_id:
+                wechat_id = client.index_open_id(open_id)
+                self._meter_sessions[tenant_token] = wechat_id
+            reading = client.query_meter(wechat_id, uid)
+        except (mw.PlatformError, mw.PlatformMeterError) as exc:
+            self._meter_sessions.pop(tenant_token, None)
+            try:
+                wechat_id = client.index_open_id(open_id)
+                self._meter_sessions[tenant_token] = wechat_id
+                reading = client.query_meter(wechat_id, uid)
+            except Exception as retry_exc:
+                return {"ok": False, "error": "meter_query_failed", "message": str(retry_exc)}
+        try:
+            shengyu = float(str(reading.get("shengyu")).strip())
+        except (TypeError, ValueError):
+            return {"ok": False, "error": "meter_query_failed", "message": "平台没有返回有效剩余电量"}
+        room = ""
+        for meter in tenant.get("meters") or []:
+            if isinstance(meter, dict) and str(meter.get("uid") or "") == uid:
+                room = str(meter.get("room") or "")
+                break
+        if not room:
+            room = mw.format_uid_room(uid)
+        return {"ok": True, "uid": uid, "room": room, "reading": reading,
+                "shengyu": shengyu,
+                "threshold": float(settings.get("lowThreshold") or 30.0)}
+
+    @staticmethod
+    def _format_direct_meter_reply(uid: str, tenant: dict[str, Any], result: dict[str, Any]) -> str:
+        reading = result.get("reading") if isinstance(result.get("reading"), dict) else {}
+        room = str(result.get("room") or uid)
+        shengyu = float(result.get("shengyu") or 0)
+        threshold = float(result.get("threshold") or 30)
+        warn = "，电量偏低，请及时充值" if 0 < shengyu <= threshold else ""
+        return "\n".join([
+            f"【电表查询 · {room}】",
+            f"户号：{uid}",
+            f"剩余：{shengyu:g} 度{warn}",
+            f"累计：{reading.get('leiji') or '—'} 度",
+            f"状态：{reading.get('zhuangtai') or '—'}",
+            f"时间：{reading.get('shijian') or '—'}",
+        ])
+
     def find_manage_accounts_by_wecom(self, user_id: str, host_base: str = "") -> dict[str, list[dict[str, str]]]:
         """按通知中台保存的企微 UserID 反查当前仍可进入的房东管理会话。"""
         user_id = str(user_id or "").strip()
@@ -1183,6 +1344,13 @@ class InviteService:
                     "error": "manage_revoked",
                     "matched": True,
                     "reply": f"{labels} 的管理链接已被停用或吊销，请联系管理员恢复后再获取。",
+                }
+            if self.has_app_wecom_user(user_id):
+                return {
+                    "ok": True,
+                    "matched": True,
+                    "appOnly": True,
+                    "reply": "你当前绑定的是 App 电表账号，没有网页管理链接；请打开公寓管家 App，在电表页面查看和管理。",
                 }
             return {
                 "ok": True,
@@ -1372,7 +1540,8 @@ class InviteService:
         result.update({"platform": platform_status, "uid": uid})
         return result
 
-    def save_wecom(self, tenant: dict[str, Any], user_id: str, enabled: bool = True) -> dict[str, Any]:
+    def save_wecom(self, tenant: dict[str, Any], user_id: str, enabled: bool = True,
+                   nickname: str = "") -> dict[str, Any]:
         if not self.hub:
             return {"ok": False, "error": "notify_unavailable"}
         notify_token = str(tenant.get("notify_user_token") or "")
@@ -1381,12 +1550,76 @@ class InviteService:
         user_id = str(user_id or "").strip()[:128]
         if enabled and not user_id:
             return {"ok": False, "error": "wecom_user_id_required"}
-        res = self.hub.set_wecom(notify_token, {
+        payload = {
             "enabled": bool(enabled),
             "userId": user_id,
             "modules": {"meter": True},
-        })
+        }
+        if nickname:
+            payload["nickname"] = nickname
+        res = self.hub.set_wecom(notify_token, payload)
         return {"ok": True, "wecom": self._wecom_public(notify_token), "raw": res}
+
+    def set_invite_stopped(self, invite_id: str, stopped: bool) -> dict[str, Any] | None:
+        """邀请停用状态与运行中租户轮询开关一起切换。"""
+        rec = self.invites.set_admin_stopped(invite_id, stopped)
+        if not rec:
+            return None
+        token = str(rec.get("tenantToken") or "")
+        if token:
+            tenants = self.store.load_tenants()
+            tenant = tenants.get(token)
+            if isinstance(tenant, dict):
+                tenant["admin_stopped"] = bool(stopped)
+                tenant["enabled"] = ((not stopped)
+                                     and mw.Engine.service_active(tenant))
+                self.store.save_tenants(tenants)
+        return rec
+
+    def delete_invite_cascade(self, invite_id: str) -> dict[str, Any]:
+        """删除邀请并移除对应轮询租户、运行快照和本租户事件。"""
+        invite = next((r for r in self.invites.list_raw_admin()
+                       if str(r.get("id") or "") == invite_id), None)
+        if not invite:
+            return {"ok": False, "error": "invite_not_found"}
+        token = str(invite.get("tenantToken") or "")
+        backup_dir = self.store.home / "delete-backups"
+        backup_dir.mkdir(parents=True, exist_ok=True)
+        stamp = time.strftime("%Y%m%d-%H%M%S")
+        backup_path = backup_dir / f"invite-{invite_id[-8:]}-{stamp}.json"
+
+        tenants = self.store.load_tenants()
+        tenant = tenants.pop(token, None) if token else None
+        state_doc = self.store.load_state_doc()
+        tenant_state = None
+        states = state_doc.get("tenants") if isinstance(state_doc.get("tenants"), dict) else None
+        if token and isinstance(states, dict):
+            tenant_state = states.pop(token, None)
+        event_rows = self.events.list(token, limit=MAX_EVENTS_PER_TENANT) if token else []
+        try:
+            mw.atomic_write_json(backup_path, {
+                "deletedAt": _iso(),
+                "invite": invite,
+                "tenantToken": token,
+                "tenant": tenant,
+                "state": tenant_state,
+                "events": event_rows,
+            })
+            os.chmod(backup_path, 0o600)
+        except Exception:
+            return {"ok": False, "error": "backup_failed"}
+
+        if token:
+            self.store.save_tenants(tenants)
+            if isinstance(states, dict):
+                self.store.save_state_doc(state_doc)
+            self.events.delete_tenant(token)
+        deleted = self.invites.delete_invite(invite_id)
+        if not deleted:
+            return {"ok": False, "error": "invite_delete_failed", "backup": str(backup_path)}
+        return {"ok": True, "removedTenant": bool(tenant),
+                "removedState": tenant_state is not None,
+                "removedEvents": len(event_rows), "backup": str(backup_path)}
 
     @staticmethod
     def bind_command(code: str) -> str:
@@ -1477,6 +1710,8 @@ class InviteService:
         user_id = str((payload or {}).get("userId") or (payload or {}).get("fromUserName") or "").strip()
         msg_id = str((payload or {}).get("msgId") or "").strip()
         content = str((payload or {}).get("content") or "")
+        user_name = str((payload or {}).get("userName")
+                        or (payload or {}).get("nickname") or "").strip()[:40]
         if not user_id:
             return {"ok": False, "error": "missing_user_id", "reply": ""}
         if not self._inbound_rate_allowed(user_id):
@@ -1485,13 +1720,17 @@ class InviteService:
 
         code = InviteStore.parse_bind_message(content)
         if not code:
+            direct_query = self.query_meter_for_wecom(user_id, content)
+            if direct_query is not None:
+                return direct_query
             if self.parse_manage_link_command(content):
                 return self.handle_manage_link_request(user_id, host_base)
             if re.search(r"BD|绑定", content, flags=re.IGNORECASE):
                 return {"ok": True, "reply": "请发送页面上的 8 位绑定指令，例如 BD12345678。"}
             return {"ok": True, "reply": "", "ignored": True}
 
-        rec, ticket, err, duplicate = self.invites.consume_bind_code(code, user_id, msg_id)
+        rec, ticket, err, duplicate = self.invites.consume_bind_code(
+            code, user_id, msg_id, user_name=user_name)
         if duplicate:
             return {"ok": True, "duplicate": True, "reply": ""}
         if err or not rec or not ticket:
@@ -1508,7 +1747,7 @@ class InviteService:
         invite_id = str(rec.get("id") or "")
         purpose = str(ticket.get("purpose") or "activate")
         if purpose == "activate":
-            updated = self.invites.attach_pending_wecom(invite_id, user_id)
+            updated = self.invites.attach_pending_wecom(invite_id, user_id, user_name)
             if not updated:
                 return {"ok": False, "error": "invite_unavailable",
                         "reply": "开通状态已变化，请返回开通页面刷新后重试。"}
@@ -1521,7 +1760,17 @@ class InviteService:
             return {"ok": False, "error": "manage_unavailable",
                     "reply": "管理链接已失效，请重新打开管理页后再试。"}
         tenant["__token"] = str(rec.get("tenantToken") or "")
-        save = self.save_wecom(tenant, user_id, True)
+        bound_name = user_name or str(ticket.get("boundUserName") or "")
+        if bound_name:
+            tenant["device"] = "网页"
+            tenant["username"] = bound_name
+            tenant_token = str(rec.get("tenantToken") or "")
+            stored_tenants = self.store.load_tenants()
+            if tenant_token in stored_tenants and isinstance(stored_tenants[tenant_token], dict):
+                stored_tenants[tenant_token]["device"] = "网页"
+                stored_tenants[tenant_token]["username"] = bound_name
+                self.store.save_tenants(stored_tenants)
+        save = self.save_wecom(tenant, user_id, True, nickname=bound_name)
         notify_token = str(tenant.get("notify_user_token") or "")
         if not save.get("ok"):
             self.events.add(str(tenant["__token"]), "wecom_bind_code", False, 0,
@@ -1918,7 +2167,7 @@ function copyCreated(){return copyValue(document.getElementById('link').textCont
 async function act(a,id){if(!confirm('确认执行？'))return;const d=await api('/admin/api/meter-invites/'+a,{id});toast(d.ok?'已完成':(d.error||'失败'));load()}
 async function copyManageLink(btn){const d=await api('/admin/api/meter-invites/manage-link',{id:btn.dataset.id,rotate:btn.dataset.revoked==='1'});if(!d.ok){toast(d.error||'获取失败');return}copyValue(d.manageUrl,d.rotated?'已生成并复制新管理链接':'管理链接已复制')}
 async function regenerateCode(id){if(!confirm('换发后旧邀请码立即失效，确定生成新邀请链接？'))return;const d=await api('/admin/api/meter-invites/regenerate-code',{id});if(!d.ok){toast(d.error||'换发失败');return}copyValue(d.inviteUrl,'新邀请链接已复制');load()}
-async function deleteInvite(id){if(!confirm('只删除后台邀请记录；已开通的电表轮询和推送不会自动解绑。确定删除？'))return;const d=await api('/admin/api/meter-invites/delete',{id});toast(d.ok?'邀请记录已删除':(d.error||'删除失败'));load()}
+async function deleteInvite(id){if(!confirm('将删除邀请码，并移除对应电表轮询账户、运行状态和事件记录。\n删除前服务端会自动备份，确定继续？'))return;const d=await api('/admin/api/meter-invites/delete',{id});toast(d.ok?`已删除，并移除 ${d.removedTenant?1:0} 个轮询账户`:(d.error||'删除失败'));load()}
 load();
 </script></body></html>
 """
@@ -2273,8 +2522,11 @@ def _admin_api(handler: Any, method: str, path: str, svc: InviteService) -> bool
         rec = svc.invites.revoke_unused(invite_id)
         return _json(handler, {"ok": bool(rec)})
     if path == base + "/delete":
-        deleted = svc.invites.delete_invite(invite_id)
-        return _json(handler, {"ok": deleted}, 200 if deleted else 404)
+        result = svc.delete_invite_cascade(invite_id)
+        if result.get("ok"):
+            return _json(handler, result)
+        status = 404 if result.get("error") == "invite_not_found" else 409
+        return _json(handler, result, status)
     if path == base + "/regenerate-code":
         rec, code = svc.invites.regenerate_code(invite_id)
         if not rec or not code:
@@ -2297,15 +2549,8 @@ def _admin_api(handler: Any, method: str, path: str, svc: InviteService) -> bool
                                "manageUrl": _base_url(handler) + manage_path})
     if path == base + "/set-enabled":
         stopped = bool(body.get("stopped"))
-        rec = svc.invites.set_admin_stopped(invite_id, stopped)
+        rec = svc.set_invite_stopped(invite_id, stopped)
         if not rec:
             return _json(handler, {"ok": False}, 404)
-        token = str(rec.get("tenantToken") or "")
-        tenants = svc.store.load_tenants()
-        if token in tenants:
-            tenants[token]["admin_stopped"] = stopped
-            # 管理员停用优先；恢复时若服务期仍有效则重新打开。
-            tenants[token]["enabled"] = (not stopped) and mw.Engine.service_active(tenants[token])
-            svc.store.save_tenants(tenants)
         return _json(handler, {"ok": True})
     return _json(handler, {"ok": False, "error": "not_found"}, 404)

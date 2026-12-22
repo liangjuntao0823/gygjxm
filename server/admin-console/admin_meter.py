@@ -115,6 +115,10 @@ class MeterConsole:
             return {"bound": False, "notifyToken": _mask_token(notify_token)}
         prefs = user.get("prefs") if isinstance(user.get("prefs"), dict) else {}
         modules = prefs.get("modules") if isinstance(prefs.get("modules"), dict) else {}
+        wecom_cfg = user.get("wecom") if isinstance(user.get("wecom"), dict) else {}
+        nickname = str(wecom_cfg.get("nickname") or user.get("nickname") or "").strip()
+        customer_name = str(user.get("customerName") or "").strip()
+        display_name = nickname or customer_name or str(user.get("username") or "")
         devices = user.get("devices") or []
         recent = list(user.get("events", []) or [])[-3:]
         push_enabled = prefs.get("enabled", True) is not False
@@ -131,20 +135,32 @@ class MeterConsole:
             push_ok = meter_enabled and bool(active_channels)
         else:
             push_ok = push_enabled and meter_enabled and len(devices) > 0
+        device_views = [{
+            "name": d.get("name", ""), "platform": d.get("platform", ""),
+            "keyMasked": d.get("keyMasked") if "keyMasked" in d else "",
+            "lastOkAt": d.get("last_ok_at", 0), "lastError": d.get("last_error", ""),
+        } for d in devices if isinstance(d, dict)]
+        wecom_user_id = str(wecom_cfg.get("userId") or "").strip()
+        if wecom_user_id and not device_views:
+            device_views.append({
+                "name": "网页", "platform": "web", "keyMasked": "",
+                "lastOkAt": str(wecom_cfg.get("lastOkAt") or ""),
+                "lastError": str(wecom_cfg.get("lastError") or ""),
+            })
         return {
             "bound": True,
-            "username": user.get("username", ""),
+            "username": display_name,
+            "accountName": user.get("username", ""),
+            "nickname": nickname,
+            "customerName": customer_name,
+            "wecomUserId": wecom_user_id,
             "notifyToken": _mask_token(notify_token),
             "pushEnabled": bool(push_enabled),
             "meterModuleEnabled": bool(meter_enabled),
             "devicesCount": len(devices),
             "activeChannels": active_channels,
             "channels": channel_view.get("channels") or [],
-            "devices": [{
-                "name": d.get("name", ""), "platform": d.get("platform", ""),
-                "keyMasked": d.get("keyMasked") if "keyMasked" in d else "",
-                "lastOkAt": d.get("last_ok_at", 0), "lastError": d.get("last_error", ""),
-            } for d in devices if isinstance(d, dict)],
+            "devices": device_views,
             "recentEvents": [{
                 "at": e.get("at", ""), "title": e.get("title", ""),
                 "status": e.get("status", ""), "sent": e.get("sent", 0),
@@ -207,9 +223,13 @@ class MeterConsole:
                 push_ok += 1
             elif hub_view.get("bound"):
                 push_bad += 1
+            device_name = str(tenant.get("device") or "")
+            if (tenant.get("meterInviteOnly") is True
+                    and str((hub_view or {}).get("wecomUserId") or "").strip()):
+                device_name = "网页"
             items.append({
                 "token": _mask_token(token),
-                "device": str(tenant.get("device") or ""),
+                "device": device_name,
                 "enabled": enabled,
                 "settings": {
                     "openId": str(settings.get("openId") or ""),

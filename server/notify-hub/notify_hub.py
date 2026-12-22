@@ -1171,6 +1171,7 @@ class HubRuntime:
         return {
             "enabled": cfg.get("enabled") is True,
             "userId": str(cfg.get("userId") or "").strip()[:128],
+            "nickname": str(cfg.get("nickname") or "").strip()[:40],
             "modules": clean_modules,
             "verifiedAt": str(cfg.get("verifiedAt") or ""),
             "lastOkAt": str(cfg.get("lastOkAt") or ""),
@@ -1203,6 +1204,7 @@ class HubRuntime:
         return {
             "enabled": cfg["enabled"],
             "userId": cfg["userId"],
+            "nickname": cfg.get("nickname", ""),
             "modules": cfg["modules"],
             "verifiedAt": cfg["verifiedAt"],
             "lastOkAt": cfg["lastOkAt"],
@@ -4300,15 +4302,21 @@ class HubRuntime:
             # 旧档案里可能有 system=False；升级后统一强制开启，避免老账号收不到系统通知。
             copy_modules["system"] = True
             changed_id = user_id != old_cfg["userId"]
+            nickname = str(old_cfg.get("nickname") or user.get("nickname") or "").strip()[:40]
+            if "nickname" in payload:
+                nickname = str(payload.get("nickname") or "").strip()[:40]
             user["wecom"] = {
                 "enabled": enabled,
                 "userId": user_id,
+                "nickname": nickname,
                 "modules": copy_modules,
                 "verifiedAt": "" if changed_id else old_cfg["verifiedAt"],
                 "lastOkAt": "" if changed_id else old_cfg["lastOkAt"],
                 "lastError": "" if changed_id else old_cfg["lastError"],
                 "updatedAt": iso_now(),
             }
+            if nickname:
+                user["nickname"] = nickname
             # 只开企微时，关掉企微板块也要像 Bark/微信一样清掉待办/经营提醒，
             # 否则 run_due_reminders 会因为没有可用通道而永远跳过这些待发项。
             g = self._wecom_global(doc)

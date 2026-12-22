@@ -51,6 +51,9 @@ _token_lock = threading.Lock()
 _token_cache: dict[str, Any] = {"value": "", "expires_at": 0.0, "key": ""}
 _rate_lock = threading.Lock()
 _rate_bucket: dict[str, list[float]] = {}
+_name_lock = threading.Lock()
+_name_cache: dict[str, tuple[float, str]] = {}
+NAME_CACHE_SEC = 6 * 3600
 
 
 def load_state() -> dict[str, Any]:
@@ -195,6 +198,7 @@ def forward_meter_inbound(message: dict[str, str]) -> dict[str, Any]:
         return {"ok": False, "error": "meter inbound url missing"}
     payload = {
         "userId": message.get("userId", ""),
+        "userName": message.get("userName", ""),
         "content": message.get("content", ""),
         "msgId": message.get("msgId", ""),
         "agentId": message.get("agentId", ""),
@@ -309,6 +313,40 @@ def get_access_token(force: bool = False) -> tuple[str, str | None]:
         _token_cache.update({"value": token, "expires_at": now + max(300, expires_in - 120),
                              "key": cache_key})
     return token, None
+
+
+def get_user_name(user_id: str) -> str:
+    """读取企业成员通讯录昵称；外部微信用户或无通讯录权限时静默返回空串。"""
+    user_id = str(user_id or "").strip()[:128]
+    if not user_id:
+        return ""
+    now = time.time()
+    with _name_lock:
+        cached = _name_cache.get(user_id)
+        if cached:
+            ttl = NAME_CACHE_SEC if cached[1] else 60
+            if now - cached[0] < ttl:
+                return cached[1]
+
+    def request(force_token: bool = False) -> str:
+        token, err = get_access_token(force=force_token)
+        if err or not token:
+            return ""
+        qs = urllib.parse.urlencode({"access_token": token, "userid": user_id})
+        obj = _http_json(f"{QYAPI}/user/get?{qs}", timeout=6)
+        code = int(obj.get("errcode") or 0)
+        if code in (40014, 42001) and not force_token:
+            return request(True)
+        if code != 0:
+            # 60011/40029 等常见于微信插件外部身份；不能阻断 BD 绑定主流程。
+            print("wecom user/get skipped: %s %s" % (code, obj.get("errmsg") or ""), flush=True)
+            return ""
+        return str(obj.get("name") or obj.get("english_name") or "").strip()[:40]
+
+    name = request()
+    with _name_lock:
+        _name_cache[user_id] = (now, name)
+    return name
 
 
 def truncate_utf8(text: str, max_bytes: int) -> str:
@@ -634,6 +672,10 @@ class Handler(BaseHTTPRequestHandler):
             except Exception:
                 pass
             if message.get("msgType") == "text" and message.get("userId"):
+                try:
+                    message["userName"] = get_user_name(message["userId"])
+                except Exception:
+                    message["userName"] = ""
                 result = forward_meter_inbound(message)
                 reply = str((result or {}).get("reply") or "").strip()
                 if reply and not result.get("duplicate"):
