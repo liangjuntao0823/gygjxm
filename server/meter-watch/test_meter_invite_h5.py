@@ -835,6 +835,8 @@ def test_manage_html_has_real_bind_unbind_actions():
     assert "搜索房号 / UID" in body
     assert "最后抄表时间" in body
     assert "filterMeters" in body
+    assert "api('/api/meter-h5/manage/events',{})" in body
+    assert "api('/api/meter-h5/manage/qr',{})" in body
 
 
 def test_invite_html_lets_landlord_configure_low_alert():
