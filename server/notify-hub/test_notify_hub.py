@@ -1374,6 +1374,43 @@ class TestRobotAppChannel(unittest.TestCase):
         self.assertFalse(v["configured"])
         self.assertEqual(v["state"], "gray")
 
+    def test_meter_invite_only_user_hidden_from_robot_list(self):
+        meter_view, err = self.hub.provision_meter_tenant_user("tenant-meter", "网页房东")
+        self.assertIsNone(err)
+
+        info = self.hub.robot_info()
+        tokens = {u["userToken"] for u in info["users"]}
+        self.assertIn(self.token, tokens)
+        self.assertNotIn(meter_view["token"], tokens)
+        self.assertEqual(info["configuredUsers"], 1)
+
+    def test_remove_robot_user_unbinds_hides_and_allows_rebind(self):
+        result = self.hub.remove_robot_user(self.token)
+
+        self.assertTrue(result["ok"])
+        self.assertTrue(result["removed"])
+        self.assertTrue(result["bindingRemoved"])
+        self.assertIsNone(self.q.bindings.binding_for_user(self.token))
+        self.assertEqual(self.hub.robot_info()["users"], [])
+
+        raw_robot = self.hub._admin_push().get("robot") or {}
+        self.assertNotIn(self.token, raw_robot.get("users") or {})
+        self.assertIn(self.token, raw_robot.get("removedUsers") or {})
+
+        # 后台保存其他机器人设置时，不能把“已移除”标记冲掉。
+        self.hub.set_robot({"enabled": True, "users": []})
+        raw_robot = self.hub._admin_push().get("robot") or {}
+        self.assertIn(self.token, raw_robot.get("removedUsers") or {})
+
+        # 用户以后重新完成微信绑定，应作为新的真实接入重新显示。
+        self.q.bindings.doc["bindings"][self.token] = {
+            "wxid": "wxid_rebound", "wxName": "涛", "enabled": True,
+            "boundAt": "2026-12-22 16:30:00",
+        }
+        self.q.bindings._save()
+        tokens = {u["userToken"] for u in self.hub.robot_info()["users"]}
+        self.assertIn(self.token, tokens)
+
 
 class TestSubscriptions(unittest.TestCase):
     """统一订阅：板块主/备通道、接收人和故障切换。"""

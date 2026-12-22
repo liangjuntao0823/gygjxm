@@ -857,6 +857,14 @@ class PushConsole:
             return {"ok": False, "error": "missing_user_token"}
         return self.hub.unbind_robot_user(user_token)
 
+    def remove_robot(self, payload: dict[str, Any]) -> dict[str, Any]:
+        if self.hub is None:
+            return {"ok": False, "error": "notify_hub_unavailable"}
+        user_token = str((payload or {}).get("userToken") or "").strip()
+        if not user_token:
+            return {"ok": False, "error": "missing_user_token"}
+        return self.hub.remove_robot_user(user_token)
+
     # ---- b62：三通道测试 / 移除 ----
     def channels_status(self) -> dict[str, Any]:
         data = self.overview()

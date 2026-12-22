@@ -1277,6 +1277,12 @@ class WeComRemovalListTests(unittest.TestCase):
         self.assertTrue(removed["removed"])
         self.assertEqual(self.push.wecom_info()["users"], [])
 
+    def test_robot_remove_wrapper_clears_robot_access(self) -> None:
+        result = self.push.remove_robot({"userToken": self.token})
+        self.assertTrue(result["ok"])
+        self.assertTrue(result["removed"])
+        self.assertEqual(self.push.robot_info()["users"], [])
+
 
 if __name__ == "__main__":
     unittest.main()

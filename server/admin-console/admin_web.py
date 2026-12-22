@@ -962,6 +962,11 @@ def route_request(handler: Any, method: str, path: str, admin: Any) -> bool:
         res = admin.push.unbind_robot(body)
         _send_json(handler, 200 if res.get("ok") else 400, res)
         return True
+    if path == PREFIX + "/api/push/robot/remove" and method == "POST":
+        body = _read_body(handler)
+        res = admin.push.remove_robot(body)
+        _send_json(handler, 200 if res.get("ok") else 400, res)
+        return True
     if path == PREFIX + "/api/push/wecom" and method == "GET":
         _send_json(handler, 200, admin.push.wecom_info())
         return True

@@ -926,7 +926,7 @@ tbody td .subtitle{font-size:9.5px;color:var(--faint);margin-top:2px}
           <span class="dot" id="side-dot"></span>
           <div class="st"><b id="side-status">正在读取服务状态…</b><span id="side-services">meter-watch · nginx · relay</span></div>
         </div>
-        <div class="side-version">管理后台 v1.2</div>
+        <div class="side-version">管理后台 v1.3</div>
         <button class="side-user" id="side-user" title="账号菜单">
           <span class="avatar" id="side-avatar">涛</span>
           <span class="side-user-txt"><b id="side-name">涛</b><span id="side-role">管理员</span></span>
@@ -3994,7 +3994,7 @@ function renderRobotUsers(users){
       <td><div class="room-txt">${wx}</div></td>
       <td><label class="chk"><input type="checkbox" class="robot-user-enabled" data-token="${esc(u.userToken||'')}" ${u.enabled!==false?'checked':''}>${u.enabled!==false?'开':'关'}</label></td>
       <td>${st}${bound&&u.boundAt?`<div class="subtitle">${esc(u.boundAt)}</div>`:''}</td>
-      <td><div class="row-actions">${bound?`<button class="row-btn" onclick="testRobotUser('${esc(u.userToken||'')}')">测试私聊</button><button class="row-btn danger" onclick="unbindRobotUser('${esc(u.userToken||'')}')">解绑</button>`:'<span class="muted">等待绑定</span>'}</div></td></tr>`;
+      <td><div class="row-actions">${bound?`<button class="row-btn" onclick="testRobotUser('${esc(u.userToken||'')}')">测试私聊</button>`:'<span class="muted">等待绑定</span>'}<button class="row-btn danger" onclick="removeRobotUser('${esc(u.userToken||'')}',${bound?'true':'false'})">${bound?'解绑并移除':'移除'}</button></div></td></tr>`;
   }).join('')||'<tr><td colspan="5"><div class="empty">暂无接入用户</div></td></tr>';
 }
 function collectRobotUsers(){
@@ -4028,6 +4028,15 @@ async function unbindRobotUser(token){
   if(!confirm('确定解绑这个微信？解绑后该用户的非房源通知不再私聊发送。'))return;
   const r=await api('/admin/api/push/robot/unbind',{method:'POST',body:JSON.stringify({userToken:token})});
   if(r.ok){toast('已解绑');loadRobot()}else toast(r.message||r.error||'解绑失败',true);
+}
+async function removeRobotUser(token,bound){
+  const message=bound
+    ? '移除该用户的机器人接入？\n\n会解绑当前微信并清空本通道设置，列表中也不再显示；账号本身和其他推送通道不会删除。用户以后重新发送「绑定」后会再次出现。'
+    : '从机器人列表移除该用户？\n\n不会删除账号，也不影响 Bark、企微和微信公众号；用户以后重新发送「绑定」后会再次出现。';
+  if(!await uiConfirm(message,{title:'移除机器人接入',okText:'确认移除'}))return;
+  const r=await api('/admin/api/push/robot/remove',{method:'POST',body:JSON.stringify({userToken:token})});
+  if(r.ok){toast('已移除机器人接入');loadRobot();loadPush()}
+  else toast(r.message||r.error||'移除失败',true);
 }
 async function testRobotAdmin(){
   $('robot-test-result').textContent='写入队列中…';

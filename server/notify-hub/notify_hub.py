@@ -823,6 +823,7 @@ class HubRuntime:
         q = getattr(self, "robot_queue", None)
         st = q.stats() if q is not None else {"ok": False, "error": "robot_unavailable"}
         cfg = self._admin_push().get("robot") or {}
+        removed_users = cfg.get("removedUsers") if isinstance(cfg.get("removedUsers"), dict) else {}
         enabled = cfg.get("enabled", True) is not False
         threshold = self._robot_offline_threshold(cfg)
         age = int(st.get("pullAgeSec", -1)) if isinstance(st, dict) else -1
@@ -844,10 +845,18 @@ class HubRuntime:
             ucfg = ucfg if isinstance(ucfg, dict) else {}
             b = by_token.get(str(token)) or {}
             wxid = str(b.get("wxid") or "")
+            username = str(user.get("username") or user.get("name") or "")
+            meter_only = (user.get("meterInviteOnly") is True
+                          or (str(user.get("role") or "") == "single"
+                              and username.startswith("meter_")))
+            # 邀请制网页/企微电表账户不是机器人私聊用户；未绑机器人微信时不占列表。
+            # 已绑定的异常数据仍显示，方便管理员解绑，不能直接藏到无法处理。
+            if not wxid and (meter_only or str(token) in removed_users):
+                continue
             robot_users.append({
                 "userToken": str(token),
                 "tokenMasked": str(token)[:8] + "…",
-                "username": str(user.get("username") or user.get("name") or "未命名"),
+                "username": username or "未命名",
                 "enabled": ucfg.get("enabled", True) is not False,
                 "groupId": str(ucfg.get("groupId") or ""),
                 "groupName": str(ucfg.get("groupName") or ""),
@@ -961,6 +970,51 @@ class HubRuntime:
         res = bindings.unbind_user(user_token)
         res["info"] = self.robot_info()
         return res
+
+    def remove_robot_user(self, user_token: str) -> dict[str, Any]:
+        """后台“移除”机器人接入：解绑微信、清掉本通道配置并从列表隐藏。
+
+        不删除通知账号、电表租户或其他通道；用户以后重新私聊机器人完成绑定时，
+        因为存在真实绑定记录，会重新出现在机器人列表。
+        """
+        token = str(user_token or "").strip()
+        if not token:
+            return {"ok": False, "error": "missing_user_token"}
+        q = getattr(self, "robot_queue", None)
+        bindings = getattr(q, "bindings", None) if q is not None else None
+        binding_removed = False
+        if bindings is not None:
+            try:
+                binding_removed = bool(bindings.unbind_user(token).get("removed"))
+            except Exception:
+                log.exception("移除机器人用户绑定失败 token=%s", mask_key(token))
+        with self.store.lock:
+            doc = self.store.doc()
+            user = (doc.get("users") or {}).get(token)
+            if not isinstance(user, dict) and not binding_removed:
+                return {"ok": False, "error": "unknown_user"}
+            admin_push = doc.setdefault("adminPush", {})
+            if not isinstance(admin_push, dict):
+                admin_push = {}
+                doc["adminPush"] = admin_push
+            robot = admin_push.setdefault("robot", {})
+            if not isinstance(robot, dict):
+                robot = {}
+                admin_push["robot"] = robot
+            users_cfg = robot.get("users") if isinstance(robot.get("users"), dict) else {}
+            users_cfg.pop(token, None)
+            robot["users"] = users_cfg
+            removed = robot.get("removedUsers")
+            if not isinstance(removed, dict):
+                removed = {}
+            removed[token] = {"at": iso_now(), "bindingRemoved": binding_removed}
+            robot["removedUsers"] = removed
+            robot["updatedAt"] = iso_now()
+            if isinstance(user, dict):
+                user["updated_at"] = iso_now()
+            self.store.save(doc)
+        return {"ok": True, "removed": True, "bindingRemoved": binding_removed,
+                "info": self.robot_info()}
 
     @staticmethod
     def _robot_mask_wxid(wxid: str) -> str:
@@ -2740,6 +2794,15 @@ class HubRuntime:
                 "modules": {m: (mods_raw.get(m, True) is not False) for m in ROBOT_MODULES},
                 "updatedAt": str(cfg.get("updatedAt") or ""),
             }
+        removed_users_raw = robot_raw.get("removedUsers") if isinstance(robot_raw.get("removedUsers"), dict) else {}
+        removed_users = {
+            str(token): {
+                "at": str((cfg or {}).get("at") or "")[:40],
+                "bindingRemoved": bool((cfg or {}).get("bindingRemoved")),
+            }
+            for token, cfg in removed_users_raw.items()
+            if str(token or "").strip()
+        }
         # 四通道通道级板块订阅。老数据只存了 robot.modules，读取时兼容迁移；
         # 保存时统一落 channelModules，robot.modules 继续同步保留给旧接口。
         channel_modules_raw = raw.get("channelModules") if isinstance(raw.get("channelModules"), dict) else {}
@@ -2781,6 +2844,7 @@ class HubRuntime:
                 "robotName": str(robot_raw.get("robotName") or "").strip()[:80],
                 "modules": robot_modules,
                 "users": robot_users,
+                "removedUsers": removed_users,
                 "updatedAt": str(robot_raw.get("updatedAt") or ""),
             },
             "wecom": {
