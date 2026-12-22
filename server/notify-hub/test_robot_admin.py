@@ -365,6 +365,20 @@ class RobotAdminTest(unittest.TestCase):
         self.assertTrue(res.get("ignored"))
         self.assertEqual(res.get("reply"), "")
 
+    def test_unbound_wechat_meter_commands_are_denied_with_bind_guide(self):
+        for text in ("我的电表", "直接查 011122", "查电表 011122"):
+            with self.subTest(text=text):
+                res = self.admin.handle("removed-wxid", "陌生人", text)
+                self.assertFalse(res.get("ignored"))
+                self.assertTrue(res.get("accessRequired"))
+                self.assertIn("还没有接入", res["reply"])
+                self.assertIn("发送「绑定」", res["reply"])
+
+    def test_unbound_wechat_casual_chat_stays_silent(self):
+        res = self.admin.handle("removed-wxid", "陌生人", "你好")
+        self.assertTrue(res.get("ignored"))
+        self.assertEqual(res.get("reply"), "")
+
     def test_unknown_command_like_text_gets_menu(self):
         res = self.admin.handle(self.hub.wxid, "涛", "房源 3座")
         self.assertIn("共", res["reply"])

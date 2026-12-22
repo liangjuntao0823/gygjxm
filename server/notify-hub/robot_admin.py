@@ -26,6 +26,14 @@ _COMMANDISH = re.compile(
     r"测试推送|麻将|麻将助手|新增电表|绑定电表|直接查)(\s|$)",
     re.IGNORECASE,
 )
+_METER_ACCESS_COMMAND = re.compile(
+    r"^(?:我的电表|查电表|直接查|电表查询|电表余额|电表明细|新增电表|绑定电表|电表)(?:\s|$)",
+    re.IGNORECASE,
+)
+ROBOT_ACCESS_DENIED_REPLY = (
+    "你还没有接入公寓管家电表服务，暂时不能查询或管理电表。\n"
+    "请先私聊机器人发送「绑定」，按回复的链接完成接入后再使用。"
+)
 
 
 def _clip(text: str, limit: int = 900) -> str:
@@ -101,6 +109,10 @@ class RobotAdmin:
         新增指令时只改本文件的正则和 handle，不需要重新编译插件。
         """
         return bool(_COMMANDISH.match(str(cmd or "").strip()))
+
+    @staticmethod
+    def _is_meter_access_command(cmd: str) -> bool:
+        return bool(_METER_ACCESS_COMMAND.match(str(cmd or "").strip()))
 
     # ---- 格式化 ----
     def _house_stats(self) -> dict[str, Any]:
@@ -667,12 +679,16 @@ class RobotAdmin:
 
     # ---- 入口 ----
     def handle(self, wxid: str, wx_name: str, text: str) -> dict[str, Any]:
-        binding = self._binding(str(wxid or ""))
-        if not binding:
-            return {"ok": True, "reply": "", "admin": False, "ignored": True}
         raw = str(text or "").strip()
         cmd = raw.lstrip("/").strip()
         if not cmd:
+            return {"ok": True, "reply": "", "admin": False, "ignored": True}
+
+        binding = self._binding(str(wxid or ""))
+        if not binding:
+            if self._is_meter_access_command(cmd):
+                return {"ok": True, "reply": ROBOT_ACCESS_DENIED_REPLY,
+                        "admin": False, "ignored": False, "accessRequired": True}
             return {"ok": True, "reply": "", "admin": False, "ignored": True}
         admin = self._is_admin(binding)
         scope = "private_admin" if admin else "private_user"

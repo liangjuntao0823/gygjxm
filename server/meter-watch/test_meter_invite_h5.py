@@ -534,16 +534,73 @@ def test_manage_link_command_returns_signed_url_for_bound_wecom(env):
     assert payload and payload["iid"] == rec["id"]
 
 
-def test_manage_link_command_without_binding_guides_bd(env):
+def test_manage_link_command_without_binding_guides_onboarding(env):
     _, _, svc = env
     result = svc.handle_wecom_inbound({
         "userId": "StrangerWx",
+        "userName": "陌生房东",
         "content": "管理链接",
         "msgId": "cmd-unknown",
-    })
+    }, "http://meter.example")
     assert result["ok"] is True
     assert result["matched"] is False
-    assert "BD 绑定指令" in result["reply"]
+    assert result["accessRequired"] is True
+    assert "发送「开通」" in result["reply"]
+    assert "/m/invite?claim=" not in result["reply"]
+
+
+def test_onboard_command_returns_signed_claim_and_skips_bd(env):
+    _, _, svc = env
+    result = svc.handle_wecom_inbound({
+        "userId": "NewLandlordWx",
+        "userName": "新房东",
+        "content": "开通",
+        "msgId": "onboard-1",
+    }, "http://meter.example")
+
+    assert result["ok"] is True, result
+    assert result["onboard"] is True
+    assert "http://meter.example/m/invite?claim=" in result["reply"]
+    assert "不需要再发送 BD" in result["reply"]
+    claim = result["reply"].split("claim=", 1)[1].splitlines()[0]
+    payload = svc.invites.verify_wecom_claim(claim)
+    assert payload["uid"] == "NewLandlordWx"
+    assert payload["name"] == "新房东"
+
+
+def test_claim_can_attach_to_unused_invite(env):
+    _, _, svc = env
+    _, code = svc.invites.create_invite("待开通房东", "1m")
+    claim = svc.invites.wecom_claim_for("ClaimWx", "待开通房东")
+
+    result = svc.bind_wecom_claim_to_invite(code, claim)
+
+    assert result["ok"] is True, result
+    rec = svc.invites.find_by_code(code)
+    assert rec["pendingWecomUserId"] == "ClaimWx"
+    assert rec["pendingWecomUserName"] == "待开通房东"
+
+
+def test_invalid_claim_cannot_attach(env):
+    _, _, svc = env
+    _, code = svc.invites.create_invite("待开通房东", "1m")
+
+    result = svc.bind_wecom_claim_to_invite(code, "bad.claim")
+
+    assert result["ok"] is False
+    assert result["error"] == "claim_invalid"
+
+
+def test_claim_bind_route_attaches_identity(env):
+    _, _, svc = env
+    _, code = svc.invites.create_invite("路由身份房东", "1m")
+    claim = svc.invites.wecom_claim_for("RouteClaimWx", "路由身份房东")
+    handler = _JsonHandler("/api/meter-h5/claim-bind", {"code": code, "claim": claim}, svc)
+
+    assert mih.route_request(handler, "POST", "/api/meter-h5/claim-bind") is True
+    assert handler.status == 200
+    assert handler.payload["ok"] is True
+    assert svc.invites.find_by_code(code)["pendingWecomUserId"] == "RouteClaimWx"
 
 
 def test_manage_link_command_lists_multiple_accounts(env):
@@ -847,3 +904,17 @@ def test_wecom_direct_meter_query_requires_six_digit_uid(env):
     result = svc.query_meter_for_wecom("nobody", "直接查电表")
     assert result is not None
     assert "6 位电表户号" in result["reply"]
+
+
+def test_unbound_wecom_meter_commands_use_same_access_reply(env):
+    _, _, svc = env
+    direct = svc.handle_wecom_inbound({
+        "userId": "RemovedWx", "content": "直接查 011122", "msgId": "deny-1"})
+    mine = svc.handle_wecom_inbound({
+        "userId": "RemovedWx", "content": "我的电表", "msgId": "deny-2"})
+
+    expected = mih.WECOM_ACCESS_DENIED_REPLY
+    assert direct["reply"] == expected
+    assert mine["reply"] == expected
+    assert direct.get("accessRequired") is True
+    assert mine.get("accessRequired") is True

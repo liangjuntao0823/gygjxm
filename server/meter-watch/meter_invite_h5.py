@@ -34,6 +34,8 @@ ACTIVATION_CLAIM_SEC = 10 * 60
 MANAGE_TOKEN_TYP = "meter_mgr_v1"
 OAUTH_TOKEN_TYP = "meter_wecom_oauth_v1"
 OAUTH_STATE_SEC = 10 * 60
+WECOM_CLAIM_TYP = "meter_wecom_claim_v1"
+WECOM_CLAIM_SEC = 2 * 60 * 60
 # 企微消息指令回链接时，内部回调拿到的 Host 可能是 127.0.0.1，需使用公网入口拼链接。
 DEFAULT_PUBLIC_BASE_URL = "http://114.132.200.210"
 # 域名备案、HTTPS 和企业微信授权域名未验收前，页面只开放手动填写 UserID。
@@ -47,7 +49,15 @@ MANAGE_LINK_COMMANDS = {
     "我的电表", "电表管理", "管理电表", "电表链接", "管理链接", "管理地址",
     "我的管理链接", "电表管理链接", "电表管理地址", "电表入口",
 }
+ONBOARD_COMMANDS = {
+    "开通", "开通电表", "电表开通", "开通值守", "开通电表值守", "电表值守开通",
+    "我要开通电表", "申请开通电表", "绑定", "绑定微信", "微信绑定",
+}
 DIRECT_METER_COMMAND_RE = re.compile(r"^(?:直接查|查电表)\s*(?P<arg>.+)$")
+WECOM_ACCESS_DENIED_REPLY = (
+    "你还没有接入电表服务，暂时不能查询或管理电表。\n"
+    "请先发送「开通」获取开通地址；已开通但更换过微信，请联系管理员重新绑定。"
+)
 METER_UID_RE = re.compile(r"(?<!\d)(\d{6})(?!\d)")
 
 SERVICE_PERIODS: dict[str, dict[str, Any]] = {
@@ -313,6 +323,37 @@ class InviteStore:
             else:
                 return None
             payload["rec"] = rec
+            return payload
+        except Exception:
+            return None
+
+    def wecom_claim_for(self, user_id: str, user_name: str = "") -> str:
+        """聊天“开通”指令生成的短期身份凭证。
+
+        它不是邀请码，也不授予服务期；只在房东打开开通页并输入有效邀请码后，
+        把消息回调里已经验证过的企微 UserID 挂到该邀请上，省掉 BD 指令。
+        """
+        user_id = str(user_id or "").strip()[:128]
+        if not user_id:
+            raise ValueError("missing_user_id")
+        return self._sign({
+            "typ": WECOM_CLAIM_TYP,
+            "uid": user_id,
+            "name": str(user_name or "").strip()[:40],
+            "exp": int(_now()) + WECOM_CLAIM_SEC,
+        })
+
+    def verify_wecom_claim(self, token: str) -> dict[str, Any] | None:
+        try:
+            body, sig = str(token or "").split(".", 1)
+            expected = hmac.new(self._secret, body.encode("ascii"), hashlib.sha256).digest()
+            if not hmac.compare_digest(_b64url_encode(expected), sig):
+                return None
+            payload = json.loads(_b64url_decode(body).decode("utf-8"))
+            if payload.get("typ") != WECOM_CLAIM_TYP or not payload.get("uid"):
+                return None
+            if int(payload.get("exp") or 0) < int(_now()):
+                return None
             return payload
         except Exception:
             return None
@@ -1124,6 +1165,12 @@ class InviteService:
         return text in MANAGE_LINK_COMMANDS
 
     @staticmethod
+    def parse_onboard_command(content: str) -> bool:
+        text = re.sub(r"\s+", "", str(content or ""))
+        text = text.strip("，。.!！?？~～")
+        return text in ONBOARD_COMMANDS
+
+    @staticmethod
     def _manage_base_url(host_base: str = "") -> str:
         base = str(host_base or "").strip().rstrip("/")
         if base:
@@ -1209,8 +1256,9 @@ class InviteService:
         candidates = self._wecom_tenant_candidates(user_id)
         if not candidates:
             if self.has_app_wecom_user(user_id):
-                return {"ok": True, "reply": "App 用户请在公寓管家 App 的电表页面查询；若需在微信里直查，请联系管理员绑定电表查询身份。"}
-            return {"ok": True, "reply": "未查到当前微信绑定的电表账号，请先发送页面上的 BD 绑定指令。"}
+                return {"ok": True, "reply": "App 用户请在公寓管家 App 的电表页面查询；若需在微信里直查，请联系管理员开通电表值守身份。"}
+            return {"ok": True, "matched": False, "accessRequired": True,
+                    "reply": WECOM_ACCESS_DENIED_REPLY}
 
         errors: list[str] = []
         for tenant_token, tenant, _user in candidates[:8]:
@@ -1355,8 +1403,8 @@ class InviteService:
             return {
                 "ok": True,
                 "matched": False,
-                "reply": "未查到当前微信绑定的电表管理账号。请先在开通页完成微信绑定，"
-                         "或发送页面上的 BD 绑定指令；若已更换微信，请联系管理员重新生成绑定码。",
+                "accessRequired": True,
+                "reply": WECOM_ACCESS_DENIED_REPLY,
             }
 
         if len(available) == 1:
@@ -1386,6 +1434,49 @@ class InviteService:
             "blockedCount": len(blocked),
             "reply": reply[:1900],
         }
+
+    def handle_onboard_request(self, user_id: str, user_name: str = "",
+                              host_base: str = "") -> dict[str, Any]:
+        """“开通”指令：已有账号走管理链接，新用户返回带身份凭证的开通页。"""
+        existing = self.handle_manage_link_request(user_id, host_base)
+        if not existing.get("ok") or existing.get("accountCount") or existing.get("appOnly"):
+            return existing
+
+        base = self._manage_base_url(host_base)
+        try:
+            claim = self.invites.wecom_claim_for(user_id, user_name)
+        except ValueError:
+            return {"ok": False, "error": "missing_user_id", "reply": "无法识别当前微信身份，请稍后再试。"}
+        url = f"{base}/m/invite?claim={urllib.parse.quote(claim)}"
+        display_name = user_name or "你"
+        return {
+            "ok": True,
+            "matched": True,
+            "onboard": True,
+            "reply": (
+                f"{display_name}，点下面链接开通电表值守：\n{url}\n\n"
+                "打开后输入管理员提供的邀请码并按页面提示完成开通，系统会自动识别当前微信，"
+                "不需要再发送 BD 绑定码。链接 2 小时内有效，仅限本次开通使用。"
+            ),
+        }
+
+    def bind_wecom_claim_to_invite(self, code: str, claim_token: str) -> dict[str, Any]:
+        payload = self.invites.verify_wecom_claim(claim_token)
+        if not payload:
+            return {"ok": False, "error": "claim_invalid",
+                    "message": "微信身份凭证已失效，请回到微信重新发送「开通」。"}
+        normalized = InviteStore.normalize_code(code)
+        rec = self.invites.find_by_code(normalized)
+        if not rec or self.invites.effective_status(rec) not in ("unused", "activating"):
+            return {"ok": False, "error": "code_unavailable",
+                    "message": "邀请码当前不可用，请确认邀请码未使用、未过期或已作废。"}
+        user_id = str(payload.get("uid") or "")
+        user_name = str(payload.get("name") or "")
+        updated = self.invites.attach_pending_wecom(rec["id"], user_id, user_name)
+        if not updated:
+            return {"ok": False, "error": "bind_failed", "message": "开通状态已变化，请刷新后重试。"}
+        return {"ok": True, "wecomBound": True,
+                "customerName": updated.get("customerName") or rec.get("customerName") or ""}
 
     def update_settings(self, tenant_token: str, body: dict[str, Any]) -> dict[str, Any]:
         tenant = self.store.load_tenants().get(tenant_token)
@@ -1725,8 +1816,10 @@ class InviteService:
                 return direct_query
             if self.parse_manage_link_command(content):
                 return self.handle_manage_link_request(user_id, host_base)
+            if self.parse_onboard_command(content):
+                return self.handle_onboard_request(user_id, user_name, host_base)
             if re.search(r"BD|绑定", content, flags=re.IGNORECASE):
-                return {"ok": True, "reply": "请发送页面上的 8 位绑定指令，例如 BD12345678。"}
+                return {"ok": True, "reply": "请发送「开通」获取开通地址；若页面已生成 BD 指令，请直接发送完整的 BD 开头内容。"}
             return {"ok": True, "reply": "", "ignored": True}
 
         rec, ticket, err, duplicate = self.invites.consume_bind_code(
@@ -1983,9 +2076,10 @@ INVITE_HTML = """<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><
 <div class="row"><div class="field" id="intervalBox"><label>间隔（秒，3600-43200）</label><input id="interval" type="number" min="3600" max="43200" step="3600" value="3600"></div>
 <div class="field hide" id="fixedBox"><label>固定时间</label><input id="fixedTime" type="time" value="08:00"></div></div>
 </div>
-<div class="card"><h2>3. 房东微信提醒</h2><p class="sub">电表余额不足、拉闸等告警会发给房东本人。推荐用一次性绑定码自动识别微信身份，不需要手动找 UserID。</p>
+<div class="card"><h2>3. 房东微信提醒</h2><p class="sub">从微信发送「开通」进入时会自动识别当前微信；若自动识别失败，可生成一次性 BD 绑定指令，不需要手动找 UserID。</p>
 <div id="qrBox" class="hide"><img id="qr" class="qr" alt="企业微信微信插件二维码"></div>
-<div class="field"><button class="btn secondary" type="button" onclick="createActivateBind()">生成微信绑定指令</button></div>
+<div id="claimOkBox" class="checkline hide"><span class="ok">当前微信身份已自动获取，可直接确认开通。</span></div>
+<div class="field"><button class="btn secondary" type="button" onclick="createActivateBind()">生成 BD 绑定指令</button></div>
 <div id="activateBindBox" class="hide">
   <div class="copybox" id="activateBindCmd"></div>
   <div class="row" style="margin:9px 0"><button class="btn ghost sm" type="button" onclick="copyActivateBind()">复制指令</button><button class="btn ghost sm" type="button" onclick="createActivateBind()">重新生成</button></div>
@@ -1998,14 +2092,28 @@ INVITE_HTML = """<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><
 </div>
 <div id="done" class="card hide"><h2>开通成功</h2><p class="sub">请保存下面的管理链接，以后用它查看电量、增减电表和修改设置。链接只显示这一次完整内容，后台也可重新生成。</p><div id="wecomWarn" class="sub"></div><div class="copybox" id="manageUrl"></div><div class="row" style="margin-top:12px"><button class="btn" onclick="copyManage()">复制管理链接</button><a class="btn secondary" id="openManage">进入管理页</a></div></div>
 </div><script>
-let INV=null, ITEMS=[], ACT_ID=localStorage.getItem('meter_act_id')||'';
+let INV=null, ITEMS=[], ACT_ID=localStorage.getItem('meter_act_id')||'', CLAIM='', CLAIM_BOUND=false;
 function toast(m){let d=document.createElement('div');d.className='toast';d.textContent=m;document.body.appendChild(d);setTimeout(()=>d.remove(),2600)}
 async function api(url,data){const r=await fetch(url,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data||{})});return r.json()}
 function esc(s){return String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
 function inviteError(d,fallback){const map={invalid_code:'邀请码无效，请核对后重新输入。',code_expired:'邀请码已过期，请联系管理员重新生成。',code_revoked:'邀请码已作废，请联系管理员重新生成。',code_used:'邀请码已使用，请使用对应的管理链接。',code_unavailable:'邀请码当前不可用，可能已过期、已使用，或页面停留在旧邀请码；请重新打开最新邀请链接。',activation_in_progress:'正在读取电表清单，请勿重复点击；若长时间无响应，请刷新页面后重试。',activation_expired:'开通处理已超时，请重新读取电表清单。'};return (d&&d.message)||map[d&&d.error]||(d&&d.error)||fallback}
 function pollModeChange(){const fixed=document.getElementById('pollMode').value==='fixed';document.getElementById('fixedBox').classList.toggle('hide',!fixed);document.getElementById('intervalBox').classList.toggle('hide',fixed)}
-async function checkCode(){const code=document.getElementById('code').value.trim();localStorage.setItem('meter_invite_code',code);const d=await api('/api/meter-h5/inspect',{code});if(!d.ok){INV=null;stopActivateBindPoll();document.getElementById('step2').classList.add('hide');document.getElementById('codeMsg').innerHTML='<span class="bad">'+inviteError(d,'邀请码无效')+'</span>';return}INV=d;INV.code=d.code||code;ACT_ID='';localStorage.removeItem('meter_act_id');document.getElementById('linkMsg').textContent='';document.getElementById('meterPick').innerHTML='';stopActivateBindPoll();document.getElementById('activateBindBox').classList.add('hide');document.getElementById('wecomUserId').value='';document.getElementById('codeMsg').innerHTML='<span class="ok">有效：'+(d.customerName||'电表房东')+' · '+d.servicePeriod+(d.wecomBound?' · 企业微信身份已获取':'')+'</span>';document.getElementById('threshold').value=d.settings.lowThreshold||30;document.getElementById('interval').value=d.settings.pollIntervalSeconds||3600;document.getElementById('pollMode').value=d.settings.pollMode||'interval';document.getElementById('fixedTime').value=d.settings.fixedPollTime||'08:00';pollModeChange();document.getElementById('step2').classList.remove('hide');loadQr()}
+async function checkCode(){const code=document.getElementById('code').value.trim();localStorage.setItem('meter_invite_code',code);const d=await api('/api/meter-h5/inspect',{code});if(!d.ok){INV=null;stopActivateBindPoll();document.getElementById('step2').classList.add('hide');document.getElementById('codeMsg').innerHTML='<span class="bad">'+inviteError(d,'邀请码无效')+'</span>';return}INV=d;INV.code=d.code||code;ACT_ID='';localStorage.removeItem('meter_act_id');document.getElementById('linkMsg').textContent='';document.getElementById('meterPick').innerHTML='';stopActivateBindPoll();document.getElementById('activateBindBox').classList.add('hide');document.getElementById('claimOkBox').classList.add('hide');CLAIM_BOUND=false;document.getElementById('wecomUserId').value='';document.getElementById('codeMsg').innerHTML='<span class="ok">有效：'+(d.customerName||'电表房东')+' · '+d.servicePeriod+(d.wecomBound?' · 企业微信身份已获取':'')+'</span>';document.getElementById('threshold').value=d.settings.lowThreshold||30;document.getElementById('interval').value=d.settings.pollIntervalSeconds||3600;document.getElementById('pollMode').value=d.settings.pollMode||'interval';document.getElementById('fixedTime').value=d.settings.fixedPollTime||'08:00';pollModeChange();document.getElementById('step2').classList.remove('hide');loadQr();if(CLAIM)bindClaim()}
 async function loadQr(){const d=await api('/api/meter-h5/wecom-qr',{code:INV.code});if(d.ok&&(d.data||d.url)){document.getElementById('qr').src=d.data||d.url;document.getElementById('qrBox').classList.remove('hide')}}
+async function bindClaim(){
+  if(!CLAIM||CLAIM_BOUND||!INV||!INV.code)return;
+  const box=document.getElementById('activateBindBox'),status=document.getElementById('activateBindStatus');
+  box.classList.remove('hide');status.innerHTML='正在识别微信身份…';
+  const d=await api('/api/meter-h5/claim-bind',{code:INV.code,claim:CLAIM});
+  if(d.ok){
+    CLAIM_BOUND=true;INV.wecomBound=true;
+    document.getElementById('claimOkBox').classList.remove('hide');
+    status.innerHTML='<span class="ok">已通过微信开通指令自动识别，可直接确认开通。</span>';
+    document.getElementById('codeMsg').innerHTML='<span class="ok">有效：'+esc(INV.customerName||'电表房东')+' · '+esc(INV.servicePeriod||'')+' · 企业微信身份已获取</span>';
+  }else{
+    status.innerHTML='<span class="bad">'+esc(d.message||'自动识别失败，可使用下方 BD 指令。')+'</span>';
+  }
+}
 let ACT_BIND_TIMER=null;
 function stopActivateBindPoll(){if(ACT_BIND_TIMER){clearInterval(ACT_BIND_TIMER);ACT_BIND_TIMER=null}}
 function bindStatusText(st){
@@ -2059,7 +2167,7 @@ async function loadMeters(){
 }
 async function activate(){const uids=[...document.querySelectorAll('#meterPick input[type=checkbox]:checked')].map(x=>x.value);if(!ITEMS.length){toast('请先读取电表清单');return}const rooms={};document.querySelectorAll('[data-room-uid]').forEach(i=>{if(uids.includes(i.dataset.roomUid))rooms[i.dataset.roomUid]=i.value});const body={code:INV.code,activationId:ACT_ID,queryLink:document.getElementById('link').value.trim(),uids,rooms,wecomUserId:document.getElementById('wecomUserId').value.trim(),lowThreshold:document.getElementById('threshold').value,pollMode:document.getElementById('pollMode').value,pollIntervalSeconds:document.getElementById('interval').value,fixedPollTime:document.getElementById('fixedTime').value};document.getElementById('activateBtn').disabled=true;const d=await api('/api/meter-h5/activate',body);document.getElementById('activateBtn').disabled=false;if(!d.ok){document.getElementById('actMsg').innerHTML='<span class="bad">'+inviteError(d,'开通失败')+'</span>';if(d.activationId){ACT_ID=d.activationId;localStorage.setItem('meter_act_id',ACT_ID)}return}ACT_ID='';stopActivateBindPoll();localStorage.removeItem('meter_act_id');document.getElementById('step2').classList.add('hide');document.getElementById('done').classList.remove('hide');document.getElementById('manageUrl').textContent=d.manageUrl;document.getElementById('openManage').href=d.manageUrl;const wt=d.wecom&&d.wecom.test;document.getElementById('wecomWarn').innerHTML=(d.wecom&&d.wecom.configured&&wt&&wt.ok===false)?'<span class="bad">企业微信已保存，但测试消息未送达：'+esc(wt.error||'请进入管理页检查 UserID/应用可见范围')+'。管理链接仍可正常使用。</span>':'';toast('开通成功，共 '+d.meterCount+' 块表')}
 function copyManage(){return copyValue(document.getElementById('manageUrl').textContent,'管理链接已复制')}
-(function(){const u=new URL(location.href);const c=u.searchParams.get('c')||localStorage.getItem('meter_invite_code');if(c){document.getElementById('code').value=c;checkCode()}})();
+(function(){const u=new URL(location.href);CLAIM=u.searchParams.get('claim')||'';const c=u.searchParams.get('c')||localStorage.getItem('meter_invite_code');if(c){document.getElementById('code').value=c;checkCode()}})();
 </script></body></html>
 """
 
@@ -2365,6 +2473,10 @@ h2{{color:{color};margin-top:0}}a{{color:#2563eb;font-weight:700}}</style></head
                                    "servicePeriod": rec.get("servicePeriod"),
                                    "wecomBound": bool(rec.get("pendingWecomUserId")),
                                    "settings": rec.get("settings")})
+        if path == "/api/meter-h5/claim-bind":
+            result = svc.bind_wecom_claim_to_invite(
+                str(body.get("code") or ""), str(body.get("claim") or ""))
+            return _json(handler, result, 200 if result.get("ok") else 400)
         if path == "/api/meter-h5/wecom-qr":
             if not svc.invites.find_by_code(str(body.get("code") or "")):
                 return _json(handler, {"ok": False, "error": "invalid_code"}, 403)
