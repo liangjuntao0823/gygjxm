@@ -1423,10 +1423,45 @@ H5_CSS = """
 h1{font-size:21px;margin:4px 0 8px}h2{font-size:16px;margin:0 0 12px}.sub{color:var(--muted);font-size:13px;margin:0 0 14px}.field{margin-bottom:12px}label{display:block;font-weight:600;font-size:13px;margin-bottom:6px}
 input,select,textarea{width:100%;border:1px solid var(--line);border-radius:10px;padding:11px 12px;font-size:15px;background:#fff;color:var(--text)}textarea{min-height:82px;resize:vertical}.row{display:flex;gap:9px;flex-wrap:wrap;align-items:center}.row>*{flex:1;min-width:120px}.btn{border:0;border-radius:11px;padding:11px 14px;font-weight:700;background:var(--blue);color:#fff;cursor:pointer}.btn.secondary{background:#eef2ff;color:#2846c7}.btn.ghost{background:#f1f4f8;color:#334155}.btn.danger{background:#fee2e2;color:var(--red)}.btn.sm{padding:7px 10px;font-size:12px;border-radius:8px;flex:none;min-width:auto}
 .btn:disabled{opacity:.55;cursor:not-allowed}.tag{display:inline-flex;align-items:center;gap:5px;border-radius:999px;padding:3px 9px;font-size:12px;font-weight:700;background:#eef2f7;color:#526071}.tag.green{background:#dcfce7;color:var(--green)}.tag.red{background:#fee2e2;color:var(--red)}.tag.amber{background:#fef3c7;color:var(--amber)}.tag.gray{background:#eef2f7;color:#64748b}
-.meter{border:1px solid var(--line);border-radius:12px;padding:11px;margin:9px 0}.meter b{font-size:15px}.meter .grid{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-top:8px}.num{font-weight:800;font-size:17px}.muted{color:var(--muted);font-size:12px}.events{max-height:260px;overflow:auto}.ev{padding:8px 0;border-bottom:1px solid var(--line);font-size:13px}.ev:last-child{border-bottom:0}.ok{color:var(--green)}.bad{color:var(--red)}.qr{max-width:220px;border:1px solid var(--line);border-radius:12px;padding:8px;background:#fff}.hide{display:none}.toast{position:fixed;left:50%;bottom:24px;transform:translateX(-50%);background:#111827;color:#fff;padding:10px 14px;border-radius:10px;font-size:13px;max-width:90vw;z-index:9}.copybox{background:#0f172a;color:#dbeafe;border-radius:10px;padding:10px;font-size:12px;word-break:break-all}.checkline{display:flex;gap:9px;align-items:flex-start;padding:9px;border:1px solid var(--line);border-radius:10px;margin:8px 0}.checkline input[type=checkbox]{width:auto;margin-top:4px}.checkline .room-input{margin-top:7px;min-width:0}.room-edit{min-width:150px;flex:2}.spark{width:100%;height:48px;margin-top:8px}.spark polyline{fill:none;stroke:#2563eb;stroke-width:2}.spark .area{fill:rgba(37,99,235,.10);stroke:none}.kpi{display:grid;grid-template-columns:repeat(2,1fr);gap:9px}.kpi .box{background:#f8fafc;border:1px solid var(--line);border-radius:12px;padding:11px}.kpi b{display:block;font-size:19px}.admin-table{width:100%;border-collapse:collapse;font-size:13px}.admin-table th,.admin-table td{border-bottom:1px solid var(--line);padding:9px;text-align:left;vertical-align:top}.admin-table th{background:#f8fafc}.tablewrap{overflow:auto}
+.meter{border:1px solid var(--line);border-radius:12px;padding:11px;margin:9px 0}.meter b{font-size:15px}.meter .grid{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-top:8px}.num{font-weight:800;font-size:17px}.muted{color:var(--muted);font-size:12px}.events{max-height:260px;overflow:auto}.ev{padding:8px 0;border-bottom:1px solid var(--line);font-size:13px}.ev:last-child{border-bottom:0}.ok{color:var(--green)}.bad{color:var(--red)}.qr{max-width:220px;border:1px solid var(--line);border-radius:12px;padding:8px;background:#fff}.hide{display:none}.toast{position:fixed;left:50%;bottom:24px;transform:translateX(-50%);background:#111827;color:#fff;padding:10px 14px;border-radius:10px;font-size:13px;max-width:90vw;z-index:9}.copybox{background:#0f172a;color:#dbeafe;border-radius:10px;padding:10px;font-size:12px;word-break:break-all;user-select:text;-webkit-user-select:text;-webkit-touch-callout:default;cursor:text}.checkline{display:flex;gap:9px;align-items:flex-start;padding:9px;border:1px solid var(--line);border-radius:10px;margin:8px 0}.checkline input[type=checkbox]{width:auto;margin-top:4px}.checkline .room-input{margin-top:7px;min-width:0}.room-edit{min-width:150px;flex:2}.spark{width:100%;height:48px;margin-top:8px}.spark polyline{fill:none;stroke:#2563eb;stroke-width:2}.spark .area{fill:rgba(37,99,235,.10);stroke:none}.kpi{display:grid;grid-template-columns:repeat(2,1fr);gap:9px}.kpi .box{background:#f8fafc;border:1px solid var(--line);border-radius:12px;padding:11px}.kpi b{display:block;font-size:19px}.admin-table{width:100%;border-collapse:collapse;font-size:13px}.admin-table th,.admin-table td{border-bottom:1px solid var(--line);padding:9px;text-align:left;vertical-align:top}.admin-table th{background:#f8fafc}.tablewrap{overflow:auto}
 .admin-page{background:#fff}.admin-page .wrap{max-width:1280px}
 html.embed-admin body{background:#fff}html.embed-admin .wrap{max-width:none;margin:0;padding:0}html.embed-admin .card{border:0;border-radius:0;box-shadow:none;margin-bottom:12px}
 """
+
+COPY_JS = r"""<script>
+function copyText(text){
+  text=String(text==null?'':text);
+  if(!text)return Promise.resolve(false);
+  if(window.isSecureContext&&navigator.clipboard&&navigator.clipboard.writeText){
+    return navigator.clipboard.writeText(text).then(function(){return true}).catch(function(){return legacyCopy(text)});
+  }
+  return Promise.resolve(legacyCopy(text));
+}
+function legacyCopy(text){
+  var ta=document.createElement('textarea');
+  ta.value=text;
+  ta.setAttribute('readonly','');
+  ta.style.position='fixed';ta.style.top='0';ta.style.left='0';
+  ta.style.width='1px';ta.style.height='1px';ta.style.opacity='0';ta.style.fontSize='16px';
+  document.body.appendChild(ta);
+  var selection=document.getSelection();
+  var saved=selection&&selection.rangeCount?selection.getRangeAt(0):null;
+  var ok=false;
+  try{
+    ta.focus();ta.select();ta.setSelectionRange(0,text.length);
+    ok=document.execCommand('copy');
+  }catch(e){ok=false}
+  document.body.removeChild(ta);
+  if(saved&&selection){try{selection.removeAllRanges();selection.addRange(saved)}catch(e){}}
+  return ok;
+}
+function copyValue(text,okMsg){
+  return copyText(text).then(function(ok){
+    if(typeof toast==='function')toast(ok?(okMsg||'已复制'):'复制失败，请长按文本手动复制');
+    return ok;
+  });
+}
+</script>"""
 
 INVITE_HTML = """<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>电表值守开通</title><style>__CSS__</style></head><body><div class="wrap">
 <div class="card"><h1>电表云端值守</h1><p class="sub">输入邀请码并按提示绑定电表查询链接。一个邀请码对应一个电表查询身份，其下可选择多块电表。</p>
@@ -1498,7 +1533,7 @@ async function pollActivateBind(){
   const d=await api('/api/meter-h5/bind-code/state',{code:INV.code});
   if(d.ok)renderActivateBind(d);
 }
-function copyActivateBind(){const t=document.getElementById('activateBindCmd').textContent;navigator.clipboard.writeText(t);toast('已复制，请发到企业微信会话')}
+function copyActivateBind(){return copyValue(document.getElementById('activateBindCmd').textContent,'已复制，请发到企业微信会话')}
 async function loadMeters(){
   const btn=document.getElementById('loadMetersBtn');
   const link=document.getElementById('link').value.trim();
@@ -1516,7 +1551,7 @@ async function loadMeters(){
   }finally{if(btn)btn.disabled=false}
 }
 async function activate(){const uids=[...document.querySelectorAll('#meterPick input[type=checkbox]:checked')].map(x=>x.value);if(!ITEMS.length){toast('请先读取电表清单');return}const rooms={};document.querySelectorAll('[data-room-uid]').forEach(i=>{if(uids.includes(i.dataset.roomUid))rooms[i.dataset.roomUid]=i.value});const body={code:INV.code,activationId:ACT_ID,queryLink:document.getElementById('link').value.trim(),uids,rooms,wecomUserId:document.getElementById('wecomUserId').value.trim(),lowThreshold:document.getElementById('threshold').value,pollMode:document.getElementById('pollMode').value,pollIntervalSeconds:document.getElementById('interval').value,fixedPollTime:document.getElementById('fixedTime').value};document.getElementById('activateBtn').disabled=true;const d=await api('/api/meter-h5/activate',body);document.getElementById('activateBtn').disabled=false;if(!d.ok){document.getElementById('actMsg').innerHTML='<span class="bad">'+inviteError(d,'开通失败')+'</span>';if(d.activationId){ACT_ID=d.activationId;localStorage.setItem('meter_act_id',ACT_ID)}return}ACT_ID='';stopActivateBindPoll();localStorage.removeItem('meter_act_id');document.getElementById('step2').classList.add('hide');document.getElementById('done').classList.remove('hide');document.getElementById('manageUrl').textContent=d.manageUrl;document.getElementById('openManage').href=d.manageUrl;const wt=d.wecom&&d.wecom.test;document.getElementById('wecomWarn').innerHTML=(d.wecom&&d.wecom.configured&&wt&&wt.ok===false)?'<span class="bad">企业微信已保存，但测试消息未送达：'+esc(wt.error||'请进入管理页检查 UserID/应用可见范围')+'。管理链接仍可正常使用。</span>':'';toast('开通成功，共 '+d.meterCount+' 块表')}
-function copyManage(){navigator.clipboard.writeText(document.getElementById('manageUrl').textContent);toast('已复制')}
+function copyManage(){return copyValue(document.getElementById('manageUrl').textContent,'管理链接已复制')}
 (function(){const u=new URL(location.href);const c=u.searchParams.get('c')||localStorage.getItem('meter_invite_code');if(c){document.getElementById('code').value=c;checkCode()}})();
 </script></body></html>
 """
@@ -1592,7 +1627,7 @@ async function createManageBind(){
   MANAGE_BIND_TIMER=setInterval(pollManageBind,2500);
 }
 async function pollManageBind(){const d=await api('/api/meter-h5/bind-code/state',{});if(d.ok)renderManageBind(d)}
-function copyManageBind(){navigator.clipboard.writeText(document.getElementById('manageBindCmd').textContent);toast('已复制，请发到企业微信会话')}
+function copyManageBind(){return copyValue(document.getElementById('manageBindCmd').textContent,'已复制，请发到企业微信会话')}
 async function saveWc(){const d=await api('/api/meter-h5/manage/wecom',{userId:wcUser.value,enabled:true});if(!d.ok){toast(d.message||d.error||'保存失败');return}const t=d.test;toast(t&&t.ok===false?('已保存，但测试未送达：'+(t.error||'')):'已保存并发起测试');loadState()}
 async function testPush(){const d=await api('/api/meter-h5/manage/test',{});toast(d.ok?'测试消息已提交':(d.message||d.error||'发送失败'))}
 async function unbindWc(){if(!confirm('关闭企业微信通知并清空 UserID？'))return;await api('/api/meter-h5/manage/wecom',{enabled:false,userId:''});loadState()}
@@ -1618,8 +1653,8 @@ function adminModeChange(){const fixed=dPollMode.value==='fixed';dFixedBox.class
 async function load(){const d=await api('/admin/api/meter-invites');rows.innerHTML=(d.invites||[]).map(x=>{const tag={consumed:'green',unused:'',expired:'gray',revoked:'red',activating:'amber'}[x.status]||'';let acts='';if(x.status==='unused'||x.status==='expired')acts+='<button class="btn danger sm" data-id="'+esc(x.id)+'" data-act="revoke-code" onclick="rowAct(this)">作废码</button>';if(x.status==='consumed'){acts+='<button class="btn secondary sm" data-id="'+esc(x.id)+'" onclick="link(this.dataset.id)">管理链接</button>';acts+=x.adminStopped?'<button class="btn sm" data-id="'+esc(x.id)+'" data-stop="0" onclick="stop(this)">启用</button>':'<button class="btn danger sm" data-id="'+esc(x.id)+'" data-stop="1" onclick="stop(this)">停用</button>';acts+=x.manageRevoked?'<button class="btn sm" data-id="'+esc(x.id)+'" data-act="restore-link" onclick="rowAct(this)">恢复链接</button>':'<button class="btn danger sm" data-id="'+esc(x.id)+'" data-act="revoke-link" onclick="rowAct(this)">吊销链接</button>'}const notify=x.notify||{};const notifyText=x.status==='consumed'?(notify.configured?(notify.enabled===false?'已停用':'企微已配置'):'未配置'):'—';return `<tr><td><b>${esc(x.customerName||'—')}</b><div class="muted">码尾号 ${esc(x.codeHint)}</div><div class="muted">${esc(x.openIdMasked||'未绑定查询身份')}</div></td><td>${esc(x.servicePeriod)}<div class="muted">${esc(x.serviceExpiresAt||x.inviteExpiresAt||'')}</div></td><td><span class="tag ${tag}">${esc(x.status)}</span>${x.adminStopped?'<div class="tag gray" style="margin-top:4px">管理员停用</div>':''}${x.manageRevoked?'<div class="tag red" style="margin-top:4px">链接已吊销</div>':''}</td><td>${esc(x.meterCount||0)} 块<div class="muted">${esc(adminTime(x.lastOkAt))}</div>${x.lastError?'<div class="bad">'+esc(x.lastError)+'</div>':''}</td><td class="muted">${notifyText}</td><td class="muted">${esc(x.tenantTokenMasked||'—')}</td><td><div class="row">${acts}</div></td></tr>`}).join('')||'<tr><td colspan="7" class="muted">暂无邀请</td></tr>'}
 async function rowAct(btn){return act(btn.dataset.act,btn.dataset.id)}
 async function stop(btn){const v=btn.dataset.stop==='1';const d=await api('/admin/api/meter-invites/set-enabled',{id:btn.dataset.id,stopped:v});toast(d.ok?'已更新':(d.error||'失败'));load()}
-async function createInvite(){const settings={lowThreshold:dThreshold.value,pollMode:dPollMode.value,pollIntervalSeconds:dInterval.value,fixedPollTime:dFixedTime.value,lowAlertEnabled:dLowAlert.value==='1'};const d=await api('/admin/api/meter-invites/create',{customerName:name.value,servicePeriod:period.value,settings});if(!d.ok){toast(d.error||'创建失败');return}created.classList.remove('hide');code.textContent='邀请码：'+d.code;link.textContent=d.inviteUrl;toast('已创建，请立即复制')}
-function copyCreated(){navigator.clipboard.writeText(link.textContent);toast('已复制')}
+async function createInvite(){const settings={lowThreshold:dThreshold.value,pollMode:dPollMode.value,pollIntervalSeconds:dInterval.value,fixedPollTime:dFixedTime.value,lowAlertEnabled:dLowAlert.value==='1'};const d=await api('/admin/api/meter-invites/create',{customerName:name.value,servicePeriod:period.value,settings});if(!d.ok){toast(d.error||'创建失败');return}created.classList.remove('hide');document.getElementById('code').textContent='邀请码：'+d.code;document.getElementById('link').textContent=d.inviteUrl;toast('已创建，请立即复制')}
+function copyCreated(){return copyValue(document.getElementById('link').textContent,'邀请链接已复制')}
 async function act(a,id){if(!confirm('确认执行？'))return;const d=await api('/admin/api/meter-invites/'+a,{id});toast(d.ok?'已完成':(d.error||'失败'));load()}
 async function link(id){const d=await api('/admin/api/meter-invites/manage-link',{id});if(d.ok){prompt('管理链接（旧链接会在吊销后失效）',d.manageUrl)}else toast(d.error)}
 load();
@@ -1628,7 +1663,12 @@ load();
 
 
 def _html(handler: Any, html: str, status: int = 200) -> bool:
-    body = html.replace("__CSS__", H5_CSS).encode("utf-8")
+    rendered = html.replace("__CSS__", H5_CSS)
+    if "</body>" in rendered:
+        rendered = rendered.replace("</body>", COPY_JS + "</body>")
+    else:
+        rendered += COPY_JS
+    body = rendered.encode("utf-8")
     handler.send_response(status)
     handler.send_header("Content-Type", "text/html; charset=utf-8")
     handler.send_header("Content-Length", str(len(body)))

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 
+import io
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -72,6 +73,36 @@ def test_built_admin_console_embeds_invite_page():
     assert 'data-tab="meterInvite"' in text
     assert 'id="panel-meterInvite"' in text
     assert "/m/admin?embed=1" in text
+
+
+class _HtmlHandler:
+    def __init__(self):
+        self.wfile = io.BytesIO()
+
+    def send_response(self, status):
+        self.status = status
+
+    def send_header(self, *args):
+        pass
+
+    def end_headers(self):
+        pass
+
+
+def test_copy_buttons_have_insecure_context_fallback_and_no_element_name_collision():
+    for template in (mih.INVITE_HTML, mih.MANAGE_HTML, mih.ADMIN_HTML):
+        handler = _HtmlHandler()
+        assert mih._html(handler, template) is True
+        body = handler.wfile.getvalue().decode("utf-8")
+        assert "function legacyCopy" in body
+        assert "document.execCommand('copy')" in body
+        assert body.count("navigator.clipboard.writeText(text)") == 1
+
+    admin = _HtmlHandler()
+    mih._html(admin, mih.ADMIN_HTML)
+    admin_body = admin.wfile.getvalue().decode("utf-8")
+    assert "document.getElementById('link').textContent=d.inviteUrl" in admin_body
+    assert "document.getElementById('link').textContent" in admin_body
 
 
 def test_invite_secret_reload_keeps_code_lookup(tmp_path):
