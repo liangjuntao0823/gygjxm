@@ -482,7 +482,7 @@
 
         <section class="panel" id="panel-push">
           <div class="panel-head">
-            <div><h1>推送通道</h1><p>Bark、微信公众号、企业微信、微信机器人统一接入与测试</p></div>
+            <div><h1>通道接入</h1><p>Bark、微信公众号、企业微信、微信机器人统一接入、测试与移除</p></div>
             <div class="page-actions"><button class="btn ghost" id="push-refresh"><svg class="ico"><use href="#i-refresh"/></svg>刷新</button><button class="btn primary" id="push-send-open"><svg class="ico"><use href="#i-send"/></svg>发送通知</button></div>
           </div>
           <div class="kpis" id="push-summary"></div>
@@ -617,8 +617,8 @@
         <section class="panel" id="panel-subs">
           <div class="panel-head"><div><h1>订阅管理</h1><p>先定每个板块的主通道和备选通道，再定谁接收；主通道不通自动走备选</p></div><div class="page-actions"><button class="btn ghost" id="subs-refresh" onclick="loadSubscriptions()"><svg class="ico"><use href="#i-refresh"/></svg>刷新</button><button class="btn primary" id="subs-save" onclick="saveSubscriptions()">保存订阅</button></div></div>
           <div class="hint-box" style="margin-bottom:10px"><b>房源播报群在哪改</b>「通道管理 → 微信机器人 → 房源播报群 ID」；手机插件在房源群点「抓当前群」会自动写回这里，不需要手工复制。</div>
-          <div class="card">
-            <div class="card-head"><div class="card-title"><b>总开关</b><span>关闭后所有自动推送退回旧的“多通道副本”模式，仅用于回滚；正常请保持开启</span></div><label class="chk"><input type="checkbox" id="subs-enabled" checked> 启用统一订阅路由</label></div>
+          <div class="card subs-master-card">
+            <div class="card-head"><div class="card-title"><b>统一订阅总开关</b><span>关闭后所有自动推送退回旧的“多通道副本”模式，仅用于回滚；正常请保持开启</span></div><label class="chk subs-master-toggle"><input type="checkbox" id="subs-enabled" checked> 启用统一订阅路由</label></div>
           </div>
           <div class="hint-box" style="margin-bottom:12px"><b>生效顺序</b> 后台推送总权限 → 板块接收人 → 主/备通道 → App 通道开关 → App 板块接收 → 端点就绪。机器人主通道还会先判断插件是否在线；超过 3 分钟没拉队列直接走备选。</div>
           <div id="subs-list"></div>
