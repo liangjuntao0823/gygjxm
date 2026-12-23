@@ -121,7 +121,6 @@
         <button class="nav-item" data-tab="reminders" data-board="business"><svg class="ico"><use href="#i-message"/></svg><span>经营提醒</span></button>
         <button class="nav-item" data-tab="reminders" data-board="todo"><svg class="ico"><use href="#i-check-circle"/></svg><span>待办事项</span><span class="nav-badge warn" id="nav-todo-count">0</span></button>
         <button class="nav-item" data-tab="meter"><svg class="ico"><use href="#i-gauge"/></svg><span>电表值守</span><span class="nav-badge" id="nav-meter-count">—</span></button>
-        <button class="nav-item" data-tab="meterInvite"><svg class="ico"><use href="#i-key"/></svg><span>电表邀请开通</span></button>
         </details>
         <details class="nav-group" open><summary class="nav-label">附加业务</summary>
         <button class="nav-item" data-tab="mahjong"><svg class="ico"><use href="#i-robot"/></svg><span>麻将助手</span><span class="nav-badge" id="nav-mahjong-count">—</span></button>
@@ -282,6 +281,10 @@
               <div class="pager" id="house-pager"></div>
             </div>
           </div>
+          <div class="table-card house-access-card">
+            <div class="table-card-head"><div class="table-card-title"><b>房源接入用户</b><span class="muted">当前房源板块可接收房源动态的账号；关闭后该账号不再收到房源推送</span></div><button class="btn ghost sm" id="house-users-refresh" onclick="loadHouseUsersLite(true)">刷新</button></div>
+            <div class="table-wrap" style="border:0;border-radius:0"><table id="house-users-table"><thead><tr><th>接入用户</th><th>房源权限</th><th>推送通道</th><th>设备数</th><th>最近更新</th><th>操作</th></tr></thead><tbody><tr><td colspan="6" class="muted">加载中…</td></tr></tbody></table></div>
+          </div>
         </section>
 
         <!-- 获客 / 分享 -->
@@ -400,16 +403,10 @@
           </div>
         </section>
 
-        <!-- 电表邀请开通 -->
-        <section class="panel" id="panel-meterInvite">
-          <div class="panel-head">
-            <div><h1>电表邀请开通</h1><p>生成一次性邀请码、交付客户 H5 管理链接，并处理停用、续期和管理链接吊销</p></div>
-            <div class="page-actions"><button class="btn ghost" id="meter-invite-refresh"><svg class="ico"><use href="#i-refresh"/></svg>刷新列表</button></div>
-          </div>
-          <div class="card meter-invite-frame-card">
-            <iframe id="meter-invite-frame" class="meter-invite-frame" title="电表邀请制管理" data-src="/m/admin?embed=1" loading="lazy"></iframe>
-          </div>
-        </section>
+        <!-- 电表邀请 iframe 节点：合并到“用户与权限”二级页，节点保留避免重复加载 -->
+        <div id="meter-invite-frame-storage" hidden>
+          <iframe id="meter-invite-frame" class="meter-invite-frame" title="电表邀请制管理" data-src="/m/admin?embed=1" loading="lazy"></iframe>
+        </div>
 
         <!-- 推送通道 -->
         <section class="panel" id="panel-mahjong">
@@ -463,6 +460,11 @@
             <div><h1>机器人指令</h1><p>看清每个场景谁能发什么、触发什么功能；触发词和启停可以自由改，改完下一条指令立即生效</p></div>
             <div class="page-actions"><button class="btn ghost" id="rc-refresh"><svg class="ico"><use href="#i-refresh"/></svg>刷新</button><button class="btn ghost" id="rc-reset-all">全部恢复默认</button><button class="btn primary" id="rc-save"><svg class="ico"><use href="#i-check"/></svg>保存</button></div>
           </div>
+          <div class="admin-tabs" id="rc-tabs">
+            <button class="admin-tab on" data-rc-tab="robot">微信机器人指令</button>
+            <button class="admin-tab" data-rc-tab="wecom">企业微信指令</button>
+          </div>
+          <div id="rc-pane-robot">
           <div class="kpis" id="rc-summary"></div>
           <div class="card">
             <div class="card-head"><div class="card-title"><b>指令清单</b><span>数字键固定指向功能，改触发词不会打乱菜单；带参数的指令保留后面的房号/户号</span></div><span class="subtitle" id="rc-updated"></span></div>
@@ -478,15 +480,22 @@
             </div>
             <div class="subtitle" style="margin-top:10px">群内 @机器人 的指令不显示菜单，按上表触发词直接在群里发送；修改后同样立即生效。</div>
           </div>
+          </div>
+          <div id="rc-pane-wecom" class="hidden">
+            <div class="card">
+              <div class="card-head"><div class="card-title"><b>企业微信指令清单</b><span>当前由电表值守服务内置处理；这里先按机器人指令清单形式集中展示实际可用入口</span></div><span class="chip green">线上生效</span></div>
+              <div class="table-wrap" style="margin-top:12px"><table class="command-readonly-table"><thead><tr><th style="width:170px">触发指令</th><th style="width:130px">使用场景</th><th>执行动作</th><th style="width:120px">状态</th></tr></thead><tbody id="wecom-command-rows"></tbody></table></div>
+              <p class="subtitle" style="margin-top:10px">说明：企业微信指令与电表公众号查询身份、邀请开通和值守账户绑定联动；删除用户或邀请授权后会停止对应查询能力。</p>
+            </div>
+          </div>
         </section>
 
         <section class="panel" id="panel-push">
           <div class="panel-head">
             <div><h1>通道接入</h1><p>Bark、微信公众号、企业微信、微信机器人统一接入、测试与移除</p></div>
-            <div class="page-actions"><button class="btn ghost" id="push-refresh"><svg class="ico"><use href="#i-refresh"/></svg>刷新</button><button class="btn primary" id="push-send-open"><svg class="ico"><use href="#i-send"/></svg>发送通知</button></div>
+            <div class="page-actions"><button class="btn ghost" id="push-refresh"><svg class="ico"><use href="#i-refresh"/></svg>刷新</button></div>
           </div>
-          <div class="kpis" id="push-summary"></div>
-          <div class="card"><div class="card-head"><div class="card-title"><b>四通道总览</b><span>各通道独立接入、独立测试、独立移除；机器人走越狱微信转发群</span></div></div><div class="channel-grid" id="push-channel-overview" style="margin-top:12px"></div><div class="push-modules" id="push-modules"></div></div>
+          <div class="card channel-overview-card"><div class="card-head"><div class="card-title"><b>通道总览</b><span>点击卡片切换配置；各通道独立接入、独立测试、独立移除</span></div></div><div class="channel-grid" id="push-channel-overview" style="margin-top:12px"></div></div>
           <div class="seg" id="push-tabs"><button class="on" data-ch="bark">BARK</button><button data-ch="wechat">微信公众号</button><button data-ch="wecom">企业微信</button><button data-ch="robot">微信机器人</button></div>
           <div class="channel-pane on" id="bark-card">
             <div class="card">
@@ -621,6 +630,7 @@
             <div class="card-head"><div class="card-title"><b>统一订阅总开关</b><span>关闭后所有自动推送退回旧的“多通道副本”模式，仅用于回滚；正常请保持开启</span></div><label class="chk subs-master-toggle"><input type="checkbox" id="subs-enabled" checked> 启用统一订阅路由</label></div>
           </div>
           <div class="hint-box" style="margin-bottom:12px"><b>生效顺序</b> 后台推送总权限 → 板块接收人 → 主/备通道 → App 通道开关 → App 板块接收 → 端点就绪。机器人主通道还会先判断插件是否在线；超过 3 分钟没拉队列直接走备选。</div>
+          <div class="admin-tabs" id="subs-tabs"></div>
           <div id="subs-list"></div>
         </section>
 
@@ -640,7 +650,7 @@
             </div>
           </div>
           <div class="card">
-            <div class="table-wrap"><table id="subs-deliveries"><thead><tr><th>时间</th><th>用户</th><th>板块</th><th>标题</th><th>失败原因</th><th>结果</th><th>通道</th><th>操作</th></tr></thead><tbody></tbody></table></div>
+            <div class="table-wrap delivery-table-wrap"><table id="subs-deliveries" class="delivery-table"><thead><tr><th style="width:145px">时间</th><th>事件内容</th><th style="width:210px">投递用户</th><th style="width:110px">结果</th><th style="width:150px">通道</th><th style="width:130px">操作</th></tr></thead><tbody></tbody></table></div>
             <p class="subtitle" id="subs-delivery-summary" style="margin-top:8px"></p>
           </div>
           <div class="card" style="margin-top:14px">
@@ -698,8 +708,20 @@
         <!-- 用户与权限 -->
         <section class="panel" id="panel-users">
           <div class="panel-head"><div><h1>用户与权限</h1><p>用户身份、设备、房源接入与推送通道合并管理</p></div><div class="page-actions"><input id="users-q" type="search" placeholder="搜索用户 / 设备" style="width:220px;height:34px"><button class="btn ghost" id="users-refresh"><svg class="ico"><use href="#i-refresh"/></svg>刷新</button></div></div>
-          <div class="kpis" id="users-summary"></div>
-          <div class="table-card"><div class="table-card-head"><div class="table-card-title"><b>全部用户</b><span class="muted">删除用户会立即断开其全部服务器通道，房源数据不会删除</span></div></div><div class="table-wrap" style="border:0;border-radius:0"><table id="user-table"><thead><tr><th>用户</th><th>身份</th><th>设备</th><th>房源接入</th><th>电表</th><th>推送通道</th><th>更新时间</th><th>操作</th></tr></thead><tbody></tbody></table></div></div>
+          <div class="admin-tabs" id="users-tabs">
+            <button class="admin-tab on" data-users-tab="accounts">用户账号与权限</button>
+            <button class="admin-tab" data-users-tab="invites">电表邀请开通</button>
+          </div>
+          <div id="users-pane-accounts">
+            <div class="kpis" id="users-summary"></div>
+            <div class="table-card"><div class="table-card-head"><div class="table-card-title"><b>全部用户</b><span class="muted">删除账号会清理通道、电表和邀请授权；投递记录保留，共享房源资料不物理删除</span></div></div><div class="table-wrap" style="border:0;border-radius:0"><table id="user-table"><thead><tr><th>用户</th><th>身份</th><th>设备</th><th>房源接入</th><th>电表</th><th>推送通道</th><th>更新时间</th><th>操作</th></tr></thead><tbody></tbody></table></div></div>
+          </div>
+          <div id="users-pane-invites" class="hidden">
+            <div class="card meter-invite-frame-card">
+              <div class="card-head"><div class="card-title"><b>电表邀请开通</b><span>生成一次性邀请码、交付客户 H5 管理链接，并处理停用、续期和管理链接吊销</span></div><div class="page-actions"><button class="btn ghost sm" onclick="reloadMeterInvite()"><svg class="ico"><use href="#i-refresh"/></svg>刷新列表</button></div></div>
+              <div id="meter-invite-mount" class="meter-invite-mount"></div>
+            </div>
+          </div>
         </section>
 
         <!-- 数据备份 -->
@@ -725,7 +747,7 @@
             <aside class="files-tree card"><div class="card-head"><div class="card-title"><b>目录</b><span>白名单根目录</span></div></div><div id="files-tree"></div></aside>
             <div class="card files-main">
               <div class="files-toolbar"><div class="files-crumb" id="files-crumb">—</div><div class="row"><input id="files-search" placeholder="按文件名搜索" oninput="filesSearch(this.value)" style="min-width:200px"><span class="subtitle" id="files-summary"></span></div></div>
-              <div class="files-head"><span></span><span></span><button onclick="filesSort('name')">名称</button><span>类型</span><button onclick="filesSort('size')">大小</button><button onclick="filesSort('mtime')">修改时间</button><span>操作</span></div>
+              <div class="files-head"><span></span><span></span><button onclick="filesSort('name')">名称</button><span>注释</span><span>类型</span><button onclick="filesSort('size')">大小</button><button onclick="filesSort('mtime')">修改时间</button><span>操作</span></div>
               <div class="files-rows" id="files-rows"></div>
             </div>
           </div>

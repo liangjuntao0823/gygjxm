@@ -3,6 +3,38 @@
    ============================================================ */
 STATE.robotCommands = null;
 
+const WECOM_COMMANDS = [
+  {cmd:'开通', scene:'新房东接入', desc:'返回固定电表值守开通入口；已绑定账号时返回管理链接。'},
+  {cmd:'管理链接 / 电表链接 / 我的管理链接', scene:'已开通房东', desc:'重新获取当前微信对应的电表 H5 管理地址；旧链接被吊销时提示联系管理员。'},
+  {cmd:'我的电表', scene:'已绑定房东', desc:'返回电表管理入口和当前账号下的电表摘要。'},
+  {cmd:'查电表 + 户号', scene:'直接查询', desc:'按户号查询单块电表的最新读数与状态，例如“查电表 1-1154”。'},
+  {cmd:'直接查 + 户号', scene:'直接查询', desc:'“查电表”的兼容前缀，执行同一个查询动作。'},
+  {cmd:'电表管理 / 管理电表 / 电表入口', scene:'管理入口', desc:'打开电表清单、阈值、轮询设置等 H5 管理功能。'},
+  {cmd:'BD + 8位绑定码', scene:'网页授权', desc:'把当前企业微信身份与开通页生成的一次性激活流程绑定。'},
+  {cmd:'绑定 / 绑定码', scene:'绑定引导', desc:'返回开通入口和 BD 绑定码使用说明。'}
+];
+function renderWecomCommands(){
+  const tb=$('wecom-command-rows');if(!tb||tb.dataset.ready)return;
+  tb.dataset.ready='1';
+  tb.innerHTML=WECOM_COMMANDS.map(x=>`<tr>
+    <td><b>${esc(x.cmd)}</b></td>
+    <td><span class="tag a">${esc(x.scene)}</span></td>
+    <td class="muted">${esc(x.desc)}</td>
+    <td><span class="tag g">内置可用</span></td>
+  </tr>`).join('');
+}
+function switchRobotTab(name){
+  const key=name==='wecom'?'wecom':'robot';
+  document.querySelectorAll('#rc-tabs [data-rc-tab]').forEach(b=>b.classList.toggle('on',b.dataset.rcTab===key));
+  $('rc-pane-robot')?.classList.toggle('hidden',key!=='robot');
+  $('rc-pane-wecom')?.classList.toggle('hidden',key!=='wecom');
+  if(key==='wecom')renderWecomCommands();
+}
+document.addEventListener('click',e=>{
+  const tab=e.target.closest?.('#rc-tabs [data-rc-tab]');
+  if(tab)switchRobotTab(tab.dataset.rcTab);
+});
+
 function rcModeText(mode) {
   return ({exact:'整句匹配', contains:'包含即触发', prefix:'前缀+参数', regex_prefix:'前缀+参数'})[mode] || '整句匹配';
 }

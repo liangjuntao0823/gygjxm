@@ -358,6 +358,16 @@ def truncate_utf8(text: str, max_bytes: int) -> str:
 
 
 def send_text(title: str, body: str, touser: str | None = None) -> dict[str, Any]:
+    text = f"{title}\n{body}".strip() if title else body.strip()
+    return send_message("text", {"content": truncate_utf8(text, 2000)}, touser=touser)
+
+
+def send_markdown(content: str, touser: str | None = None) -> dict[str, Any]:
+    return send_message("markdown", {"content": truncate_utf8(content, 2000)}, touser=touser)
+
+
+def send_message(msgtype: str, content_obj: dict[str, Any],
+                 touser: str | None = None) -> dict[str, Any]:
     state = load_state()
     agentid = state.get("agentid")
     target = (touser or state.get("touser") or "").strip()
@@ -368,12 +378,11 @@ def send_text(title: str, body: str, touser: str | None = None) -> dict[str, Any
     token, err = get_access_token()
     if err:
         return {"ok": False, "error": err}
-    text = f"{title}\n{body}".strip() if title else body.strip()
     payload = {
         "touser": target,
-        "msgtype": "text",
+        "msgtype": msgtype,
         "agentid": int(agentid),
-        "text": {"content": truncate_utf8(text, 2000)},
+        msgtype: content_obj,
         "safe": 0,
     }
     obj = _http_json(f"{QYAPI}/message/send?access_token={urllib.parse.quote(token)}",
@@ -679,7 +688,12 @@ class Handler(BaseHTTPRequestHandler):
                 result = forward_meter_inbound(message)
                 reply = str((result or {}).get("reply") or "").strip()
                 if reply and not result.get("duplicate"):
-                    sent = send_text("", reply, message["userId"])
+                    if str(result.get("msgtype") or "") == "markdown":
+                        sent = send_markdown(reply, message["userId"])
+                        if not sent.get("ok"):
+                            sent = send_text("", reply, message["userId"])
+                    else:
+                        sent = send_text("", reply, message["userId"])
                     if not sent.get("ok"):
                         print("wecom bind reply failed: %s" % sent.get("error"), flush=True)
             return

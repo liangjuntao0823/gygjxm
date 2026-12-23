@@ -21,12 +21,6 @@ async function loadPush(){
   if(!d.ok)return;
   STATE.push=d;
   const s=d.summary||{},ch=d.channels||{};
-  $('push-summary').innerHTML=`
-    <div class="kpi"><div class="kpi-top"><span class="kpi-label">推送用户</span><span class="kpi-icon"><svg class="ico"><use href="#i-users"/></svg></span></div><div class="kpi-value"><b>${s.users||0}</b><small>人</small></div><div class="kpi-sub"><span>${s.devices||0} 台设备</span></div></div>
-    <div class="kpi"><div class="kpi-top"><span class="kpi-label">BARK 已接入</span><span class="kpi-icon green"><svg class="ico"><use href="#i-bell"/></svg></span></div><div class="kpi-value"><b>${s.barkUsers||0}</b><small>人</small></div><div class="kpi-sub"><span>主通道</span></div></div>
-    <div class="kpi"><div class="kpi-top"><span class="kpi-label">微信公众号</span><span class="kpi-icon purple"><svg class="ico"><use href="#i-message"/></svg></span></div><div class="kpi-value"><b>${s.wechatUsers||0}</b><small>人</small></div><div class="kpi-sub"><span>用户自行配置</span></div></div>
-    <div class="kpi"><div class="kpi-top"><span class="kpi-label">企业微信</span><span class="kpi-icon amber"><svg class="ico"><use href="#i-building"/></svg></span></div><div class="kpi-value"><b>${s.wecomUsers||0}</b><small>人</small></div><div class="kpi-sub"><span>中继统一投递</span></div></div>
-    <div class="kpi"><div class="kpi-top"><span class="kpi-label">微信机器人</span><span class="kpi-icon purple"><svg class="ico"><use href="#i-robot"/></svg></span></div><div class="kpi-value"><b>${ch.robot?.pending??'—'}</b><small>待拉</small></div><div class="kpi-sub"><span>${s.robotEnabled?(s.robotOnline?'在线':'掉线'):'通道关'} · 累计 ${s.robotTotal||0} 条</span></div></div>`;
   const cdef=[['bark','BARK','i-bell'],['wechat','微信公众号','i-message'],['wecom','企业微信','i-building'],['robot','微信机器人','i-robot']];
   $('push-channel-overview').innerHTML=cdef.map(([key,name,icon])=>{
     const x=ch[key]||{};
@@ -46,8 +40,7 @@ async function loadPush(){
       <div class="ch-num">${x.users||0}<small style="font-size:10px;color:var(--muted);font-weight:500"> 个接入用户</small></div>
       <div class="ch-sub">通畅 ${healthy} · 不通 ${bad} · 未配置/关闭 ${none}</div></button>`;
   }).join('');
-  $('push-modules').innerHTML=(d.modules||[]).map(m=>`<div class="push-module"><b>${s.moduleDevices?.[m.key]||0}</b><span>${esc(m.name)}<br>BARK 实际接收设备</span></div>`).join('');
-  $('nav-push-count').textContent=s.users||0;
+  const navCount=$('nav-push-count');if(navCount)navCount.textContent=s.users||0;
   const bark=ch.bark||{},wx=ch.wechat||{},wc=ch.wecom||{};
   const mixed=x=>Number(x.healthy||0)>0&&Number(x.unhealthy||0)>0;
   $('bark-status').innerHTML=`<div class="row" style="gap:8px"><span class="tag ${bark.unhealthy?'r':(bark.healthy?'g':'gray')}">● ${mixed(bark)?'部分不通':(bark.healthy?'通畅':(bark.unhealthy?'不通':'未配置/关闭'))}</span><span class="muted">接入 ${bark.users||0} 人；通畅 ${bark.healthy||0}，不通 ${bark.unhealthy||0}，未配置/关闭 ${bark.unconfigured||0}</span></div>`;
@@ -726,8 +719,8 @@ function switchSendMode(mode){
   $('send-batch').classList.toggle('hidden',mode!=='batch');
 }
 document.querySelectorAll('#push-send-mode button').forEach(b=>b.onclick=()=>switchSendMode(b.dataset.mode));
-$('push-send-open').onclick=()=>openSendDrawer('single');
-$('send-modal').addEventListener('click',e=>{if(e.target.id==='send-modal')closeSendDrawer()});
+const pushSendOpenBtn=$('push-send-open');if(pushSendOpenBtn)pushSendOpenBtn.onclick=()=>openSendDrawer('single');
+$('send-modal')?.addEventListener('click',e=>{if(e.target.id==='send-modal')closeSendDrawer()});
 function fillSendUsers(){
   const users=(STATE.push&&STATE.push.users)||[];
   const el=$('push-send-user');if(!el)return;
@@ -800,12 +793,20 @@ function renderModuleTemplates(module){
     (e.placeholderDocs||[]).forEach(d=>{if(d&&d.key)docMap[d.key]=d.desc||''});
     const ph=(e.placeholders||[]).map(x=>`<div class="ph-item"><code>${esc(x)}</code>${docMap[x]?`<span>${esc(docMap[x])}</span>`:''}</div>`).join('');
     const evName={'meter:low':'低电量通知','meter:recharge':'充值提醒'}[e.key]||e.name;
-    return `<div class="tpl-row no-group" data-key="${esc(e.key)}">
-      <div><div class="ev-name">${esc(evName)}</div><div class="ph"><div class="ph-h">可用占位符</div>${ph}</div></div>
-      <div><div class="lbl">标题</div><input class="tpl-title" placeholder="{title}" value="${esc(t.title||'')}"></div>
-      <div><div class="lbl">正文</div><textarea class="tpl-body" placeholder="{body}">${esc(t.body||'')}</textarea></div>
-      <div class="tpl-act"><button class="btn ghost sm tpl-preview" data-key="${esc(e.key)}">预览</button><button class="btn ghost sm tpl-test" data-key="${esc(e.key)}">测试这条</button></div>
-      <div class="tpl-preview-box" data-preview="${esc(e.key)}"><div class="lbl">当前文案预览</div><div class="pv-title">${esc(e.previewTitle||e.sampleTitle||'')}</div><div class="pv-body">${esc(e.previewBody||e.sampleBody||'')}</div></div></div>`;
+    return `<div class="tpl-row tpl-card-v2 no-group" data-key="${esc(e.key)}">
+      <section class="tpl-meta-col">
+        <div class="ev-name">${esc(evName)}</div>
+        <div class="ph"><div class="ph-h">可用占位符与说明</div>${ph||'<span class="muted">无</span>'}</div>
+      </section>
+      <section class="tpl-edit-col">
+        <div class="field"><div class="lbl">标题模板</div><input class="tpl-title" placeholder="{title}" value="${esc(t.title||'')}"></div>
+        <div class="field"><div class="lbl">正文模板</div><textarea class="tpl-body" placeholder="{body}">${esc(t.body||'')}</textarea></div>
+      </section>
+      <section class="tpl-preview-col">
+        <div class="tpl-preview-box" data-preview="${esc(e.key)}"><div class="lbl">文案预览</div><div class="pv-title">${esc(e.previewTitle||e.sampleTitle||'')}</div><div class="pv-body">${esc(e.previewBody||e.sampleBody||'')}</div></div>
+      </section>
+      <section class="tpl-act tpl-actions-col"><button class="btn soft-test sm tpl-preview" data-key="${esc(e.key)}">预览</button><button class="btn soft-test sm tpl-test" data-key="${esc(e.key)}">测试这条</button></section>
+    </div>`;
   }).join('');
   host.innerHTML=`<div class="tpl-box"><div class="tpl-head"><span class="tpl-tip">所有通道共用这一套文案（BARK / 微信公众号 / 企业微信 / 微信机器人）</span></div>${rows}<div class="tpl-actions"><button class="btn primary save-tpl">保存本板块文案</button><span class="tpl-tip">保存后四个通道立即生效</span></div></div>`;
   host.querySelector('.save-tpl').onclick=()=>saveModuleTemplates(module);

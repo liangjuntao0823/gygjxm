@@ -2307,7 +2307,10 @@ class HubRuntime:
         ev = self._subscription_event(module, event_type, doc)
         if ev and ev.get("enabled", True) is False:
             return False, "event_subscription_disabled"
-        rec = ev.get("recipients") if isinstance(ev.get("recipients"), dict) else None
+        # 系统通知子事件不再单独配置接收人；即使旧数据里残留 recipients，
+        # 也统一使用板块主/备通道行的接收人。
+        rec = None if module == "system" else (
+            ev.get("recipients") if isinstance(ev.get("recipients"), dict) else None)
         if not rec:
             rec = row.get("recipients") if isinstance(row.get("recipients"), dict) else {}
         mode = str(rec.get("mode") or "all")

@@ -1219,3 +1219,73 @@ tbody td .subtitle{font-size:9.5px;color:var(--faint);margin-top:2px}
   #panel-notify .tpl-act{grid-column:auto;flex-direction:row}
   #panel-subs .subs-foot{align-items:stretch;flex-direction:column}
 }
+
+/* v1.6：后台信息密度、投递聚合、二级 Tab 与文件注释 */
+:root{--soft-blue:#2563eb;--soft-blue-bg:#eef5ff;--soft-blue-border:#cfe0ff}
+.admin-tabs{display:flex;gap:8px;flex-wrap:wrap;margin:4px 0 14px;padding:5px;background:rgba(148,163,184,.12);border:1px solid var(--line);border-radius:14px}
+.admin-tab{border:0;background:transparent;color:var(--muted);font-size:14px;font-weight:700;padding:9px 16px;border-radius:10px;cursor:pointer}
+.admin-tab.on{background:var(--card,#fff);color:var(--soft-blue);box-shadow:0 6px 18px rgba(15,23,42,.08)}
+.btn[onclick*="test" i],.btn.soft-test{background:var(--soft-blue-bg)!important;border-color:var(--soft-blue-border)!important;color:var(--soft-blue)!important;font-weight:800}
+.btn[onclick*="test" i]:hover,.btn.soft-test:hover{background:#e0ecff!important;border-color:#9fc0ff!important}
+.channel-overview-card{margin-bottom:14px}
+#panel-push .channel-grid{grid-template-columns:repeat(4,minmax(0,1fr))}
+@media(max-width:1100px){#panel-push .channel-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
+
+/* 订阅：事件勾选与排除通道同一行 */
+.subs-event-inline{display:flex;align-items:flex-start;justify-content:space-between;gap:14px;flex-wrap:wrap}
+.subs-event-enable{font-size:15px}
+.subs-exclude-inline{display:flex;align-items:center;gap:8px;flex-wrap:wrap;color:var(--muted);font-size:13px}
+.subs-exclude-inline .chk{font-weight:600}
+.subs-event-desc{margin:7px 0 0;line-height:1.6}
+
+/* 通知模板四列卡片 */
+#panel-notify .tpl-card-v2{display:grid!important;grid-template-columns:minmax(220px,260px) minmax(280px,1.15fr) minmax(260px,1fr) 112px;gap:16px;align-items:stretch;padding:18px;border:1px solid var(--line);border-radius:16px;background:var(--card,#fff);margin-bottom:14px}
+.tpl-meta-col .ev-name{font-size:16px;font-weight:900;margin-bottom:10px}
+.tpl-meta-col .ph{max-height:none;overflow:visible}
+.tpl-meta-col .ph-item{display:block;padding:8px 0;border-bottom:1px dashed var(--line);font-size:13px;line-height:1.55}
+.tpl-meta-col .ph-item code{font-size:12px;word-break:break-all}
+.tpl-meta-col .ph-item span{display:block;color:var(--muted);margin-top:3px}
+.tpl-edit-col{display:grid;grid-template-rows:auto 1fr;gap:10px;min-width:0}
+.tpl-edit-col .tpl-body{min-height:132px;resize:vertical;line-height:1.6}
+.tpl-preview-col{min-width:0}
+.tpl-preview-box{height:100%;margin:0;background:rgba(37,99,235,.045);border:1px solid var(--soft-blue-border);border-radius:13px;padding:12px;overflow:auto}
+.tpl-preview-box .pv-title{font-size:14px;font-weight:900;margin:8px 0 6px}
+.tpl-preview-box .pv-body{font-size:13px;line-height:1.65;white-space:pre-wrap;word-break:break-word}
+.tpl-actions-col{display:flex;flex-direction:column;gap:9px;justify-content:center}
+.tpl-actions-col .btn{width:100%;margin:0}
+@media(max-width:1280px){#panel-notify .tpl-card-v2{grid-template-columns:1fr 1fr}.tpl-actions-col{grid-column:1/-1;flex-direction:row}.tpl-actions-col .btn{width:auto;min-width:120px}}
+@media(max-width:760px){#panel-notify .tpl-card-v2{grid-template-columns:1fr}.tpl-actions-col{flex-direction:row}.tpl-actions-col .btn{flex:1}}
+
+/* 投递记录：固定表头、事件原文、逐人状态注释 */
+.delivery-table-wrap{max-height:calc(100vh - 250px);overflow:auto;border-radius:14px}
+.delivery-table thead th{position:sticky;top:0;z-index:3;background:var(--card,#fff);box-shadow:inset 0 -1px 0 var(--line);font-size:13px}
+.delivery-table td{vertical-align:top;font-size:13px;line-height:1.55}
+.delivery-time{white-space:nowrap;color:var(--text);font-weight:700}
+.delivery-module{color:var(--muted);font-size:12px;font-weight:500;margin-top:4px}
+.delivery-title{font-weight:900;margin-bottom:5px}
+.delivery-body{white-space:pre-wrap;word-break:break-word;font-family:inherit;font-size:13px;line-height:1.65;margin:0;color:#334155;max-height:150px;overflow:auto}
+.delivery-row-reason{margin-top:7px;color:#dc2626;font-size:12px}
+.delivery-users{display:flex;gap:6px;flex-wrap:wrap}
+.delivery-user{position:relative;display:inline-flex;align-items:center;border-radius:999px;padding:4px 9px;font-weight:900;font-size:13px;cursor:help;outline:none}
+.delivery-user.is-ok{color:#16a34a;background:#dcfce7}
+.delivery-user.is-fail{color:#dc2626;background:#fee2e2}
+.delivery-tip{display:none;position:absolute;z-index:20;left:0;top:calc(100% + 7px);width:max-content;max-width:260px;background:#111827;color:#fff;border-radius:10px;padding:8px 10px;font-size:12px;line-height:1.55;font-weight:500;box-shadow:0 12px 30px rgba(0,0,0,.22);white-space:normal}
+.delivery-tip::before{content:"";position:absolute;left:12px;top:-5px;border-left:5px solid transparent;border-right:5px solid transparent;border-bottom:5px solid #111827}
+.delivery-user:hover .delivery-tip,.delivery-user:focus .delivery-tip,.delivery-user.show-tip .delivery-tip{display:block}
+@media(max-width:760px){.delivery-table-wrap{max-height:none}.delivery-tip{position:fixed;left:16px;right:16px;bottom:18px;top:auto;max-width:none}.delivery-tip::before{display:none}}
+
+/* 房源接入用户 */
+.house-access-card{margin-top:16px}
+.house-access-card .room-txt b{font-size:14px}
+
+/* 邀请 iframe 合并页 */
+.meter-invite-mount .meter-invite-frame{width:100%;min-height:calc(100vh - 245px);border:0;border-radius:14px;background:#fff}
+.meter-invite-frame.embedded{display:block}
+
+/* 只读指令清单 */
+.command-readonly-table td,.command-readonly-table th{font-size:13px}
+
+/* 文件管理注释列 */
+.files-head,.file-row{grid-template-columns:28px 40px minmax(130px,1fr) minmax(150px,1.2fr) 72px 82px 132px 170px!important}
+.file-comment{color:var(--muted);font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+@media(max-width:1100px){.files-head,.file-row{grid-template-columns:24px 34px minmax(110px,1fr) minmax(120px,1fr) 64px 76px 110px}.file-comment{display:none}.files-head span:nth-child(4){display:none}}

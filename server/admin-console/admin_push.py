@@ -14,8 +14,10 @@
 from __future__ import annotations
 
 import base64
+import json
 import re
 import time
+from pathlib import Path
 from typing import Any
 
 MODULES: list[dict[str, str]] = [
@@ -254,7 +256,7 @@ class PushConsole:
         total_devices = 0
         hub_tokens: set[str] = set()
         for token, user in users.items():
-            if not isinstance(user, dict):
+            if not isinstance(user, dict) or user.get("deletedAt"):
                 continue
             prefs = user.get("prefs") if isinstance(user.get("prefs"), dict) else {}
             push_enabled = prefs.get("pushEnabled", True) is not False
@@ -705,12 +707,44 @@ class PushConsole:
         return {"ok": True, "userToken": _mask(token), "role": role}
 
     # ---- b54：用户管理（删除用户并断开全部服务器通道）----
-    def delete_user(self, token: str) -> dict[str, Any]:
-        """删除 App 用户：移除 notify 档案、用户名索引、该用户名下全部租户令牌。
+    def _stop_invites_for_tokens(self, tokens: list[str], notify_token: str) -> int:
+        """删除后台用户时停用其邀请码/值守授权；只改状态，不删投递审计。"""
+        if self.meter is None:
+            return 0
+        path = Path(getattr(self.meter.store, "home", "")) / "meter_invites.json"
+        if not path.exists():
+            return 0
+        try:
+            doc = json.loads(path.read_text(encoding="utf-8"))
+            invites = doc.get("invites") if isinstance(doc, dict) else None
+            if not isinstance(invites, dict):
+                return 0
+            token_set = {str(x) for x in tokens if x}
+            changed = 0
+            for rec in invites.values():
+                if not isinstance(rec, dict):
+                    continue
+                linked = str(rec.get("tenantToken") or "") in token_set
+                linked = linked or str(rec.get("notifyToken") or "") == notify_token
+                linked = linked or str(rec.get("pendingNotifyToken") or "") == notify_token
+                if linked and not rec.get("adminStopped"):
+                    rec["adminStopped"] = True
+                    rec["stoppedReason"] = "admin_user_deleted"
+                    rec["stoppedAt"] = time.strftime("%Y-%m-%d %H:%M:%S")
+                    changed += 1
+            if changed:
+                tmp = path.with_suffix(".json.tmp")
+                tmp.write_text(json.dumps(doc, ensure_ascii=False, indent=2), encoding="utf-8")
+                tmp.replace(path)
+            return changed
+        except Exception:
+            return 0
 
-        删除前把相关令牌的 SHA256 写进 notify.json 的 revoked 墓碑；鉴权命中墓碑时
-        回 403 + user_revoked，App 下次联网就能弹出“服务器已断开与你的连接”。
-        房源数据不在这里删：用户要求的是断开账号通道，数据归属需要管理员另行决定。
+    def delete_user(self, token: str) -> dict[str, Any]:
+        """删除账号接入数据，但保留推送/投递历史。
+
+        清理范围：登录令牌、用户名索引、Bark/微信/企微/机器人通道、电表租户和邀请值守授权。
+        房源业务数据与媒体属于共享业务资产，不在账号删除级联中物理删除。
         """
         if self.hub is None:
             return {"ok": False, "error": "notify_hub_unavailable"}
@@ -725,18 +759,34 @@ class PushConsole:
                                or str(row.get("notify_user_token") or "") == token)]
         if not isinstance(user, dict) and not removed_tokens:
             return {"ok": False, "error": "unknown_user"}
-        username = str((user or {}).get("username") or "")
+        username = display_user_name(user, next((tenants.get(t) for t in removed_tokens
+                                                 if isinstance(tenants.get(t), dict)), None))
         if not username:
-            for t in removed_tokens:
-                row = tenants.get(t) or {}
-                username = str(row.get("username") or row.get("name") or "")
-                if username:
-                    break
+            username = str((user or {}).get("username") or "已删除用户")
+
+        for clearer in ("clear_wecom_user", "clear_wechat", "remove_robot_user"):
+            fn = getattr(self.hub, clearer, None)
+            if callable(fn):
+                try:
+                    fn(token)
+                except Exception:
+                    pass
+
         revoked = self.hub.revoke_tokens(list(dict.fromkeys(removed_tokens + [token])),
                                           username=username)
         with self.hub.store.lock:
             doc = self.hub.store.doc()
-            doc.get("users", {}).pop(token, None)
+            row = doc.get("users", {}).get(token)
+            if isinstance(row, dict):
+                # 保留 events 作为投递记录；移除设备、密钥类通道配置和登录索引。
+                row["devices"] = []
+                row["wecom"] = {"enabled": False}
+                row["wechat"] = {"enabled": False}
+                row["robot"] = {"enabled": False}
+                row["pushEnabled"] = False
+                row["deletedAt"] = time.strftime("%Y-%m-%d %H:%M:%S")
+                row["deletedName"] = username
+                doc["users"][token] = row
             index = doc.get("username_index")
             if isinstance(index, dict):
                 for key, value in list(index.items()):
@@ -747,8 +797,10 @@ class PushConsole:
             for t in removed_tokens:
                 tenants.pop(t, None)
             self.meter.store.save_tenants(tenants)
+        stopped_invites = self._stop_invites_for_tokens(removed_tokens, token)
         return {"ok": True, "username": username, "userToken": _mask(token),
-                "removedTenants": len(removed_tokens), "revokedTokens": revoked}
+                "removedTenants": len(removed_tokens), "revokedTokens": revoked,
+                "stoppedInvites": stopped_invites, "deliveryRecordsKept": True}
 
     # ---- b42：定向推送 / 服务器备份完成通知 ----
     def backup_notify_settings(self) -> dict[str, Any]:
@@ -780,7 +832,7 @@ class PushConsole:
         robot_queue = (robot.get("queue") or {}) if isinstance(robot, dict) else {}
         users: list[dict[str, Any]] = []
         for token, user in (doc.get("users") or {}).items():
-            if not isinstance(user, dict):
+            if not isinstance(user, dict) or user.get("deletedAt"):
                 continue
             cfg = self.hub._wecom_user_cfg(user)
             # 企微列表只显示“已接入/手动停用但仍保留 UserID”的账户。
@@ -1099,6 +1151,7 @@ class PushConsole:
                     "module": str(ev.get("module") or ""),
                     "type": str(ev.get("type") or ""),
                     "title": str(ev.get("title") or ev.get("type") or ""),
+                    "body": str(ev.get("body") or ""),
                     "status": status,
                     "at": str(ev.get("at") or ""),
                     "sent": int(ev.get("sent") or 0),
@@ -1126,7 +1179,61 @@ class PushConsole:
             limit = max(1, min(int(limit), 500))
         except (TypeError, ValueError):
             limit = 100
-        return {"ok": True, "rows": rows[:limit], "total": len(rows),
+        page_rows = rows[:limit]
+
+        # 同一业务事件会按接收人各存一份。投递记录按“一个事件一行”聚合；
+        # 非接收人/订阅关闭等未实际进入投递流程的 skipped 不显示为投递用户。
+        rank = {"failed": 4, "pending": 3, "fallback": 2, "sent": 1}
+        grouped: dict[str, dict[str, Any]] = {}
+        for r in page_rows:
+            if r.get("result") == "skipped":
+                continue
+            minute = str(r.get("at") or "")[:16]
+            key = "|".join([
+                minute, str(r.get("module") or ""), str(r.get("type") or ""),
+                str(r.get("title") or ""), str(r.get("body") or ""),
+            ])
+            group = grouped.get(key)
+            if group is None:
+                group = {
+                    "id": str(r.get("id") or ""),
+                    "ref": str(r.get("ref") or ""),
+                    "at": r.get("at") or "",
+                    "module": r.get("module") or "",
+                    "type": r.get("type") or "",
+                    "title": r.get("title") or "",
+                    "body": r.get("body") or r.get("title") or "",
+                    "result": r.get("result") or "",
+                    "reason": r.get("reason") or r.get("error") or "",
+                    "used": r.get("used") or "",
+                    "backupUsed": r.get("backupUsed") or "",
+                    "robotFinal": r.get("robotFinal") or "",
+                    "members": [],
+                    "refs": [],
+                }
+                grouped[key] = group
+            name = str(r.get("username") or r.get("accountName")
+                       or r.get("tokenMasked") or "未知用户")
+            member = {
+                "name": name,
+                "result": r.get("result") or "failed",
+                "reason": r.get("reason") or r.get("error") or "",
+                "ref": r.get("ref") or "",
+            }
+            # 同一用户若有多通道事件，保留更差的一条和对应原因。
+            existing = next((x for x in group["members"] if x["name"] == name), None)
+            if existing is None or rank.get(member["result"], 0) > rank.get(existing["result"], 0):
+                if existing is not None:
+                    group["members"].remove(existing)
+                group["members"].append(member)
+            if r.get("ref") and r["ref"] not in group["refs"]:
+                group["refs"].append(r["ref"])
+            if rank.get(r.get("result"), 0) > rank.get(group["result"], 0):
+                group["result"] = r.get("result")
+                group["reason"] = r.get("reason") or r.get("error") or group["reason"]
+        groups = sorted(grouped.values(), key=lambda x: x.get("at") or "", reverse=True)
+
+        return {"ok": True, "rows": page_rows, "groups": groups, "total": len(rows),
                 "allTotal": all_total, "bad": bad_total, "filter": mode}
 
     def _find_delivery(self, ref: str) -> tuple[str, dict[str, Any], dict[str, Any], int] | tuple[None, None, None, int]:

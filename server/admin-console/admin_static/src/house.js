@@ -407,19 +407,41 @@ async function saveUserRole(i){
 async function deleteUser(i){
   const u=STATE.push.users[i];if(!u)return;
   const name=u.username||u.tokenMasked||'该用户';
-  if(!await uiConfirm(`确定删除「${name}」？\n\n删除后会立即断开此用户所有服务器通道；App 下次联网会弹窗提示。\n房源数据不会被删除。`,{okText:'确认删除'}))return;
+  if(!await uiConfirm(`确定删除「${name}」？\n\n将清理该账号的登录、Bark/微信/企微/机器人通道、电表值守和关联邀请授权；投递记录会保留。\n共享房源资料和媒体不会被物理删除。`,{okText:'确认删除账号数据'}))return;
   const r=await api('/admin/api/users/'+encodeURIComponent(u.userToken),{method:'DELETE'});
-  if(r.ok){toast(`已删除 ${name}，断开 ${r.removedTenants||0} 条租户通道`);loadUsers();loadTarget();loadHouseUsersLite();loadPush()}
+  if(r.ok){toast(`已清理 ${name}：${r.removedTenants||0} 个电表账号、${r.stoppedInvites||0} 个邀请授权；投递记录保留`);loadUsers();loadTarget();loadHouseUsersLite(true);loadPush()}
   else toast(r.error||'删除失败',true);
 }
 async function toggleHouseAccessByMask(tenantMask,next,label){
   if(!tenantMask){toast('该用户没有房源租户记录，无法切换',true);return}
   if(!await uiConfirm(`确认${next?'开启':'关闭'} ${label||'该用户'} 的房源板块接入？\n\n关闭后即使推送中心仍订阅房源，也不会收到房源通知。`,{okText:next?'确认开启':'确认关闭'}))return;
   const r=await api(`/admin/api/house/users/${encodeURIComponent(tenantMask)}/access`,{method:'POST',body:JSON.stringify({enabled:next})});
-  if(r.ok){toast(next?'房源接入已开启':'房源接入已关闭');loadUsers();loadPush()}else toast('失败：'+(r.detail||r.error),true);
+  if(r.ok){toast(next?'房源接入已开启':'房源接入已关闭');loadUsers();loadPush();loadHouseUsersLite(true)}else toast('失败：'+(r.detail||r.error),true);
 }
-async function loadHouseUsersLite(){
-  try{const d=await api('/admin/api/house/users');if(d.ok)STATE.houseUsers=d.users||[]}catch(e){}
+async function loadHouseUsersLite(renderOnly=false){
+  try{
+    const d=await api('/admin/api/house/users');
+    if(d.ok)STATE.houseUsers=d.users||[];
+  }catch(e){}
+  renderHouseUsers();
+}
+function renderHouseUsers(){
+  const tb=document.querySelector('#house-users-table tbody');if(!tb)return;
+  const users=STATE.houseUsers||[];
+  if(!users.length){tb.innerHTML='<tr><td colspan="6" class="empty">暂无房源接入用户</td></tr>';return}
+  tb.innerHTML=users.map((u,i)=>{
+    const name=u.username||u.accountName||u.device||'未命名用户';
+    const sub=u.accountName&&u.accountName!==name?u.accountName:(u.notifyTokenMasked||u.tenantToken||'');
+    const access=u.houseAccess!==false;
+    return `<tr>
+      <td><div class="room-cell"><span class="landlord-avatar">${esc(String(name).slice(-1))}</span><span class="room-txt"><b>${esc(name)}</b><span>${esc(sub||'—')}</span></span></div></td>
+      <td><span class="tag ${access?'g':'r'}">${access?'可接收房源推送':'已关闭'}</span></td>
+      <td>${u.notifyBound?'<span class="tag g">已绑定推送</span>':'<span class="tag gray">未绑定</span>'}</td>
+      <td>${Number(u.devicesCount||0)}</td>
+      <td class="muted">${esc(u.updatedAt||'—')}</td>
+      <td><button class="row-btn ${access?'danger':''}" onclick="houseAccessToggle(${i})">${access?'关闭接入':'开启接入'}</button></td>
+    </tr>`;
+  }).join('');
 }
 function houseAccessToggle(i){const u=STATE.houseUsers[i];if(u)toggleHouseAccessByMask(u.tenantToken,!u.houseAccess,u.username||u.device)}
 

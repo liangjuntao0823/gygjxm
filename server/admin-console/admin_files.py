@@ -18,6 +18,17 @@ from pathlib import Path
 from typing import Any
 
 ROOT_NAMES = ("media_v2", "backups", "backups_v2", "logs", "data", "public")
+DIR_COMMENTS = {
+    "media_v2": "房源图片、视频等媒体文件总目录",
+    "houses": "房源实拍图片与视频",
+    "backups": "旧版数据库与配置备份",
+    "backups_v2": "新版完整数据备份",
+    "logs": "服务运行、轮询和错误日志",
+    "data": "电表、推送、邀请码等业务数据",
+    "public": "公开分享页与可直接访问的静态资源",
+    "delete-backups": "删除操作前留下的历史备份",
+    "thumbs": "图片和视频缩略图缓存",
+}
 TEXT_EXT = {".txt", ".log", ".json", ".md", ".csv", ".yml", ".yaml", ".ini", ".conf"}
 IMAGE_EXT = {".jpg", ".jpeg", ".png", ".gif", ".webp", ".heic", ".bmp"}
 VIDEO_EXT = {".mp4", ".mov", ".m4v", ".webm", ".avi", ".mkv"}
@@ -35,6 +46,27 @@ def _human(n: int) -> str:
             return f"{size:.0f} {unit}" if unit == "B" else f"{size:.2f} {unit}"
         size /= 1024
     return f"{size:.2f} TB"
+
+
+def _dir_comment(rel: str, name: str, is_dir: bool) -> str:
+    if not is_dir:
+        return ""
+    parts = [x for x in str(rel or "").replace("\\", "/").split("/") if x]
+    if name in DIR_COMMENTS:
+        return DIR_COMMENTS[name]
+    if len(parts) >= 2 and parts[0] == "media_v2" and parts[1] == "houses":
+        return "房源房号媒体目录"
+    if parts and parts[0] == "houses":
+        return "房源房号媒体目录"
+    if parts and parts[0] in ("backups", "backups_v2"):
+        return "备份内容目录"
+    if parts and parts[0] == "logs":
+        return "日志文件目录"
+    if parts and parts[0] == "data":
+        return "业务数据目录"
+    if parts and parts[0] == "public":
+        return "公开资源目录"
+    return "子目录"
 
 
 class FileConsole:
@@ -93,6 +125,7 @@ class FileConsole:
             entries.append({
                 "name": child.name,
                 "path": rel_child,
+                "comment": _dir_comment(rel_child, child.name, is_dir),
                 "type": kind,
                 "size": size,
                 "sizeText": _human(size),
@@ -224,11 +257,16 @@ class FileConsole:
         if target.name in LOCKED_NAMES:
             return {"ok": False, "error": "locked"}
         size = target.stat().st_size
-        if size > MAX_PREVIEW:
-            return {"ok": False, "error": "too_large", "size": size}
         mime = mimetypes.guess_type(target.name)[0] or "application/octet-stream"
+        ext = target.suffix.lower()
+        kind = "image" if ext in IMAGE_EXT else "video" if ext in VIDEO_EXT else (
+            "text" if ext in TEXT_EXT else "file")
+        # 文本预览一次性读入，仍限制大小；图片/视频/下载交给 HTTP Range 流式响应，
+        # 不能因视频超过 20MB 就同时阻断预览和下载。
+        if inline and kind == "text" and size > MAX_PREVIEW:
+            return {"ok": False, "error": "too_large", "size": size}
         return {"ok": True, "path": target, "name": target.name,
-                "mime": mime, "size": size, "inline": bool(inline)}
+                "mime": mime, "size": size, "inline": bool(inline), "kind": kind}
 
 
 def exists_ok(p: Path) -> bool:

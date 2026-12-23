@@ -1508,11 +1508,11 @@ class TestSubscriptions(unittest.TestCase):
         self.assertEqual(r2["reason"], "not_in_recipients")
         relay.assert_called_once()
 
-    def test_ops_alias_hits_system_event_recipients(self):
-        """旧 ops_disk_low 必须命中订阅里的 disk_low 接收人。"""
+    def test_ops_alias_uses_system_module_recipients(self):
+        """旧 ops_disk_low 归一到 disk_low；系统子事件接收人已下线，统一用板块接收人。"""
         self.hub.set_admin_settings({"subscriptions": {"enabled": True, "modules": {
-            "system": {"events": {"disk_low": {"recipients": {
-                "mode": "custom", "tokens": [self.t2]}}}}}}})
+            "system": {"recipients": {"mode": "custom", "tokens": [self.t2]},
+                      "events": {"disk_low": {"enabled": True}}}}}})
         self._bind(self.t2, "kang")
         self.hub.set_admin_settings({"wecom": {"enabled": True,
                                                "relayUrl": "http://relay.local"}})

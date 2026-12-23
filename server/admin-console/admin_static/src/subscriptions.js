@@ -111,15 +111,11 @@ function subsEventsFor(k,row){
   return Object.entries(evs).map(([key,val])=>[key,val||{}]);
 }
 function subsEventBlock(m,key,ev){
-  const rec=ev.recipients||{},mode=rec.mode||'admins';
-  const users=subsUserRows();
   const ex=ev.excludeChannels||[];
-  return `<div class="subs-event" data-sub-mod="${esc(m)}" data-sub-event="${esc(key)}">
-    <div class="subs-event-head">
-      <label class="chk"><input type="checkbox" class="sub-ev-enabled" ${ev.enabled!==false?'checked':''}> <b>${esc(subsEventLabel(key))}</b></label>
-      <span class="subtitle">${esc(subsEventDesc(key))}</span>
-    </div>
-    <div class="subs-event-grid">
+  const recipientBlock=m==='system'?'':(()=>{
+    const rec=ev.recipients||{},mode=rec.mode||'admins';
+    const users=subsUserRows();
+    return `<div class="subs-event-grid">
       <div class="field"><label>接收人</label>
         <select class="sub-ev-mode" onchange="subsEventModeChange('${esc(m)}','${esc(key)}')">
           <option value="admins" ${mode==='admins'?'selected':''}>仅管理员</option>
@@ -127,13 +123,18 @@ function subsEventBlock(m,key,ev){
           <option value="custom" ${mode==='custom'?'selected':''}>指定用户</option>
         </select>
       </div>
-      <div class="field"><label>排除通道</label>
-        <div>${SUBS_CHANNELS.map(([k,n])=>`<label class="chk"><input type="checkbox" class="sub-ev-exclude" value="${k}" ${ex.includes(k)?'checked':''}>${n}</label>`).join('')}</div>
-      </div>
     </div>
     <div class="subs-ev-custom ${mode==='custom'?'':'hidden'}" data-ev-custom="${esc(m)}|${esc(key)}">
       ${users.map(u=>`<label class="chk"><input type="checkbox" class="sub-ev-user" value="${esc(u.userToken)}" ${((rec.tokens||[]).includes(u.userToken))?'checked':''}>${esc(u.username||u.tokenMasked||'未命名')}${u.role==='admin'?' · 管理员':''}</label>`).join('')}
+    </div>`;
+  })();
+  return `<div class="subs-event" data-sub-mod="${esc(m)}" data-sub-event="${esc(key)}">
+    <div class="subs-event-head subs-event-inline">
+      <label class="chk subs-event-enable"><input type="checkbox" class="sub-ev-enabled" ${ev.enabled!==false?'checked':''}> <b>${esc(subsEventLabel(key))}</b></label>
+      <div class="subs-exclude-inline"><span>排除通道：</span>${SUBS_CHANNELS.map(([k,n])=>`<label class="chk"><input type="checkbox" class="sub-ev-exclude" value="${k}" ${ex.includes(k)?'checked':''}>${n}</label>`).join('')}</div>
     </div>
+    <div class="subtitle subs-event-desc">${esc(subsEventDesc(key))}</div>
+    ${recipientBlock}
   </div>`;
 }
 function subsReadinessBlock(k){
@@ -149,11 +150,16 @@ function subsReadinessBlock(k){
     }).join('')}
     </tbody></table></div></div>`;
 }
+let SUBS_ACTIVE_MODULE='system';
+function subsSwitchTab(k){SUBS_ACTIVE_MODULE=k;renderSubscriptions()}
 function renderSubscriptions(){
   const host=$('subs-list');if(!host)return;
   const subs=subsSettings();
   const master=$('subs-enabled');if(master)master.checked=subs.enabled!==false;
-  host.innerHTML=SUBS_MODULES.map(m=>{
+  if(!SUBS_MODULES.some(m=>m.key===SUBS_ACTIVE_MODULE))SUBS_ACTIVE_MODULE=SUBS_MODULES[0].key;
+  const tabBar=$('subs-tabs');
+  if(tabBar)tabBar.innerHTML=SUBS_MODULES.map(m=>`<button class="admin-tab ${SUBS_ACTIVE_MODULE===m.key?'on':''}" onclick="subsSwitchTab('${m.key}')">${esc(m.name)}</button>`).join('');
+  host.innerHTML=SUBS_MODULES.filter(m=>m.key===SUBS_ACTIVE_MODULE).map(m=>{
     const row=subsRow(m.key),rec=row.recipients||{},mode=rec.mode||'all';
     const users=subsUserRows();
     const last=subsLastDelivery(m.key);
@@ -201,10 +207,16 @@ function collectSubscriptions(){
       const key=el.dataset.subEvent;
       if(!key)return;
       const enabled=el.querySelector('.sub-ev-enabled')?.checked!==false;
-      const evMode=el.querySelector('.sub-ev-mode')?.value||'admins';
-      const evTokens=evMode==='custom'?Array.from(el.querySelectorAll('.sub-ev-user:checked')).map(x=>x.value):[];
       const exclude=Array.from(el.querySelectorAll('.sub-ev-exclude:checked')).map(x=>x.value);
-      events[key]={enabled,recipients:{mode:evMode,tokens:evTokens},excludeChannels:exclude};
+      const payload={enabled,excludeChannels:exclude};
+      if(m!=='system'){
+        const evMode=el.querySelector('.sub-ev-mode')?.value||'admins';
+        const evTokens=evMode==='custom'?Array.from(el.querySelectorAll('.sub-ev-user:checked')).map(x=>x.value):[];
+        payload.recipients={mode:evMode,tokens:evTokens};
+      }
+      // 系统子事件不展示独立接收人，统一使用板块主/备通道行接收人；
+      // 不传 recipients，后端合并时保留已有字段，避免旧配置被空值覆盖。
+      events[key]=payload;
     });
     modules[m.key]={enabled:row.enabled!==false,primary:$('sub-primary-'+m.key)?.value||row.primary,
       backup:$('sub-backup-'+m.key)?.value||'',recipients:{mode,tokens},events};
@@ -268,17 +280,35 @@ async function loadDeliveries(){
   if(badge){const bad=Number(d.bad||0);badge.textContent=bad>99?'99+':String(bad);badge.classList.toggle('hidden',bad===0)}
   renderDeliveryPanel();
 }
+function deliveryMembersHtml(members){
+  if(!members||!members.length)return '<span class="muted">—</span>';
+  return `<div class="delivery-users">${members.map(u=>{
+    const ok=u.result==='sent'||u.result==='fallback';
+    const cls=ok?'is-ok':'is-fail';
+    const reason=u.reason||(ok?'投递成功':'投递未成功');
+    return `<span class="delivery-user ${cls}" tabindex="0" data-reason="${esc(reason)}" aria-label="${esc(u.name)}：${esc(reason)}">${esc(u.name)}<span class="delivery-tip">${esc(reason)}</span></span>`;
+  }).join('')}</div>`;
+}
 function renderDeliveryPanel(){
-  const d=STATE.deliveries||{rows:[],total:0,bad:0};
+  const d=STATE.deliveries||{groups:[],rows:[],total:0,bad:0};
   const tb=$('subs-deliveries');if(!tb)return;
-  let rows=d.rows||[];
-  if(SUBS_DELIVERY_MODULE)rows=rows.filter(r=>r.module===SUBS_DELIVERY_MODULE);
-  tb.innerHTML=rows.length?rows.map(r=>{
-    const canFix=(r.result==='failed'||r.result==='skipped')&&r.ref;
-    const ops=canFix?`<button class="btn ghost sm" onclick="resendDelivery('${esc(r.ref)}')">补发</button> <button class="btn ghost sm danger" onclick="deleteDelivery('${esc(r.ref)}')">删除</button>`:'—';
-    return `<tr><td>${esc(subsDeliveryTime(r.at))}</td><td>${esc(r.username||r.tokenMasked||'—')}</td><td>${esc(subsName(r.module))}</td><td>${esc(r.title||r.type||'—')}</td><td class="muted">${esc(r.reason||r.error||'—')}</td><td>${subsStatusChip(r.result||r.status)}${r.robotFinal==='fallback'?' <span class="chip amber">机器人超时</span>':''}</td><td>${esc(subsChannelName(r.used))}${r.backupUsed?' → '+esc(subsChannelName(r.backupUsed)):''}</td><td>${ops}</td></tr>`
-  }).join(''):'<tr><td colspan="8" class="empty">没有记录</td></tr>';
-  const sum=$('subs-delivery-summary');if(sum)sum.textContent=`当前筛选 ${d.total||0} 条，全部 ${d.allTotal||0} 条，异常 ${d.bad||0} 条；本页显示 ${rows.length} 条。`;
+  let groups=d.groups||[];
+  if(SUBS_DELIVERY_MODULE)groups=groups.filter(r=>r.module===SUBS_DELIVERY_MODULE);
+  tb.innerHTML=groups.length?groups.map(r=>{
+    const failed=(r.members||[]).some(x=>x.result!=='sent'&&x.result!=='fallback');
+    const refs=(r.refs||[]).filter(Boolean);
+    const ops=refs.length?`<button class="btn ghost sm" onclick="resendDeliveryRefs(${JSON.stringify(refs).replace(/"/g,'&quot;')})">补发</button> <button class="btn ghost sm danger" onclick="deleteDeliveryRefs(${JSON.stringify(refs).replace(/"/g,'&quot;')})">删除</button>`:'—';
+    const content=(r.body||r.title||'—').trim();
+    return `<tr>
+      <td class="delivery-time">${esc(subsDeliveryTime(r.at))}<div class="delivery-module">${esc(subsName(r.module))}</div></td>
+      <td class="delivery-content"><div class="delivery-title">${esc(r.title||r.type||'通知')}</div><pre class="delivery-body">${esc(content)}</pre>${r.reason&&failed?`<div class="delivery-row-reason">${esc(r.reason)}</div>`:''}</td>
+      <td>${deliveryMembersHtml(r.members)}</td>
+      <td>${subsStatusChip(r.result||'')}${r.robotFinal==='fallback'?' <span class="chip amber">超时</span>':''}</td>
+      <td class="muted">${esc(subsChannelName(r.used))}${r.backupUsed?' → '+esc(subsChannelName(r.backupUsed)):''}</td>
+      <td><div class="row" style="gap:6px;flex-wrap:wrap">${ops}</div></td>
+    </tr>`
+  }).join(''):'<tr><td colspan="6" class="empty">没有记录</td></tr>';
+  const sum=$('subs-delivery-summary');if(sum)sum.textContent=`当前筛选 ${d.total||0} 条用户投递，聚合为 ${groups.length} 个事件；全部 ${d.allTotal||0} 条，异常 ${d.bad||0} 条。`;
   const mod=$('subs-delivery-module');if(mod&&mod.value!==SUBS_DELIVERY_MODULE)mod.value=SUBS_DELIVERY_MODULE;
   const bar=$('subs-delivery-filter');
   if(bar)bar.querySelectorAll('button').forEach(b=>b.classList.toggle('on',b.dataset.df===SUBS_DELIVERY_FILTER));
@@ -299,6 +329,26 @@ async function resendDelivery(ref){
     if(d.ok)loadDeliveries();
   }catch(e){toast('补发失败：'+(e.message||'网络错误'),true)}
 }
+async function deleteDeliveryRefs(refs){
+  const list=(refs||[]).filter(Boolean);
+  if(!list.length||!confirm('删除这个事件在各接收人名下的投递记录，订阅配置不受影响。确定删除？'))return;
+  let ok=0;
+  for(const ref of list){
+    try{const d=await api('/admin/api/push/deliveries/delete',{method:'POST',body:JSON.stringify({ref})});if(d.ok)ok++}catch(e){}
+  }
+  toast(ok?`已删除 ${ok} 条投递记录`:'删除失败',ok===0);
+  loadDeliveries();
+}
+async function resendDeliveryRefs(refs){
+  const list=(refs||[]).filter(Boolean);
+  if(!list.length||!confirm('按原内容向该事件的接收人补发一次，可能再次产生投递记录。继续？'))return;
+  let ok=0;
+  for(const ref of list){
+    try{const d=await api('/admin/api/push/deliveries/resend',{method:'POST',body:JSON.stringify({ref})});if(d.ok)ok++}catch(e){}
+  }
+  toast(ok?`已提交 ${ok} 条补发`:'补发失败',ok===0);
+  loadDeliveries();
+}
 function subsDeliveryFilter(mode){
   SUBS_DELIVERY_FILTER=['all','bad','delivered','skipped'].includes(mode)?mode:'all';
   const bar=$('subs-delivery-filter');
@@ -309,3 +359,9 @@ function subsDeliveryModule(v){
   SUBS_DELIVERY_MODULE=v||'';
   renderDeliveryPanel();
 }
+document.addEventListener('click',e=>{
+  const user=e.target.closest?.('.delivery-user');
+  if(!user)return;
+  document.querySelectorAll('.delivery-user.show-tip').forEach(x=>{if(x!==user)x.classList.remove('show-tip')});
+  user.classList.toggle('show-tip');
+});

@@ -50,6 +50,7 @@ function renderFiles(){
       <label class="chk"><input type="checkbox" ${sel?'checked':''} ${x.locked?'disabled':''} onchange="filesSelect('${esc(x.path)}',this.checked)"></label>
       <span class="file-ico">${x.thumbUrl?`<img class="file-thumb" loading="lazy" src="${esc(x.thumbUrl)}" alt="">`:`<svg class="ico"><use href="#${filesIcon(x.type)}"/></svg>`}</span>
       <button class="file-name" onclick="${x.type==='dir'?`filesOpen('${esc(x.path)}')`:`filesPreview('${esc(x.path)}','${x.type}','${esc(x.name)}')`}">${esc(x.name)}</button>
+      <span class="file-comment" title="${esc(x.comment||'')}">${esc(x.comment||'—')}</span>
       <span class="file-type">${x.type==='dir'?'目录':esc(x.type)}</span>
       <span class="file-size">${x.type==='dir'?'—':esc(x.sizeText)}</span>
       <span class="file-time">${filesTime(x.mtime)}</span>

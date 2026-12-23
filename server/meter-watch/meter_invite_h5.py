@@ -1490,20 +1490,17 @@ class InviteService:
             return existing
 
         base = self._manage_base_url(host_base)
-        try:
-            claim = self.invites.wecom_claim_for(user_id, user_name)
-        except ValueError:
-            return {"ok": False, "error": "missing_user_id", "reply": "无法识别当前微信身份，请稍后再试。"}
-        url = f"{base}/m/invite?claim={urllib.parse.quote(claim)}"
+        url = f"{base}/m/"
         display_name = user_name or "你"
         return {
             "ok": True,
             "matched": True,
             "onboard": True,
+            "msgtype": "markdown",
             "reply": (
-                f"{display_name}，点下面链接开通电表值守：\n{url}\n\n"
-                "打开后输入管理员提供的邀请码并按页面提示完成开通，系统会自动识别当前微信，"
-                "不需要再发送 BD 绑定码。链接 2 小时内有效，仅限本次开通使用。"
+                f"{display_name}，请点击下方提示进入开通页：\n"
+                f"[点击开通电表值守服务]({url})\n\n"
+                "打开后输入管理员提供的邀请码并按页面提示完成开通。"
             ),
         }
 
@@ -1715,49 +1712,72 @@ class InviteService:
         return rec
 
     def delete_invite_cascade(self, invite_id: str) -> dict[str, Any]:
-        """删除邀请并移除对应轮询租户、运行快照和本租户事件。"""
+        """删除邀请并移除对应轮询租户、运行快照和电表本地事件。
+
+        推送中心的投递历史属于审计记录，不在此删除；删除前也不再生成邀请备份。
+        """
         invite = next((r for r in self.invites.list_raw_admin()
                        if str(r.get("id") or "") == invite_id), None)
         if not invite:
             return {"ok": False, "error": "invite_not_found"}
         token = str(invite.get("tenantToken") or "")
-        backup_dir = self.store.home / "delete-backups"
-        backup_dir.mkdir(parents=True, exist_ok=True)
-        stamp = time.strftime("%Y%m%d-%H%M%S")
-        backup_path = backup_dir / f"invite-{invite_id[-8:]}-{stamp}.json"
+        notify_token = ""
 
         tenants = self.store.load_tenants()
         tenant = tenants.pop(token, None) if token else None
+        if isinstance(tenant, dict):
+            notify_token = str(tenant.get("notify_user_token") or "")
         state_doc = self.store.load_state_doc()
         tenant_state = None
         states = state_doc.get("tenants") if isinstance(state_doc.get("tenants"), dict) else None
         if token and isinstance(states, dict):
             tenant_state = states.pop(token, None)
         event_rows = self.events.list(token, limit=MAX_EVENTS_PER_TENANT) if token else []
-        try:
-            mw.atomic_write_json(backup_path, {
-                "deletedAt": _iso(),
-                "invite": invite,
-                "tenantToken": token,
-                "tenant": tenant,
-                "state": tenant_state,
-                "events": event_rows,
-            })
-            os.chmod(backup_path, 0o600)
-        except Exception:
-            return {"ok": False, "error": "backup_failed"}
 
         if token:
             self.store.save_tenants(tenants)
             if isinstance(states, dict):
                 self.store.save_state_doc(state_doc)
             self.events.delete_tenant(token)
+
+        channel_cleared = False
+        if notify_token and self.hub is not None:
+            for clearer in ("clear_wecom_user", "clear_wechat"):
+                fn = getattr(self.hub, clearer, None)
+                if callable(fn):
+                    try:
+                        fn(notify_token)
+                        channel_cleared = True
+                    except Exception:
+                        pass
+            try:
+                user = self.hub.store.get_user(notify_token) or {}
+                if isinstance(user, dict):
+                    user["devices"] = []
+                    user["deletedAt"] = _iso()
+                    with self.hub.store.lock:
+                        doc = self.hub.store.doc()
+                        if notify_token in (doc.get("users") or {}):
+                            doc["users"][notify_token].update({
+                                "devices": [],
+                                "wecom": {"enabled": False},
+                                "wechat": {"enabled": False},
+                                "robot": {"enabled": False},
+                                "deletedAt": _iso(),
+                            })
+                            self.hub.store.save(doc)
+                            channel_cleared = True
+            except Exception:
+                pass
+
         deleted = self.invites.delete_invite(invite_id)
         if not deleted:
-            return {"ok": False, "error": "invite_delete_failed", "backup": str(backup_path)}
+            return {"ok": False, "error": "invite_delete_failed"}
         return {"ok": True, "removedTenant": bool(tenant),
                 "removedState": tenant_state is not None,
-                "removedEvents": len(event_rows), "backup": str(backup_path)}
+                "removedEvents": len(event_rows),
+                "channelsCleared": channel_cleared,
+                "deliveryRecordsKept": True}
 
     @staticmethod
     def bind_command(code: str) -> str:
@@ -2114,7 +2134,7 @@ function copyValue(text,okMsg){
 
 INVITE_HTML = """<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>电表值守开通</title><style>__CSS__</style></head><body><div class="wrap">
 <div class="card"><h1>电表云端值守</h1><p class="sub">输入邀请码并按提示绑定电表查询链接。一个邀请码对应一个电表查询身份，其下可选择多块电表。</p>
-<div class="field"><label>邀请码</label><input id="code" inputmode="text" placeholder="MI-XXXX-XXXX-XXXX"></div>
+<div class="field"><label>邀请码</label><input id="code" inputmode="text" placeholder="" autocomplete="off" autocapitalize="characters" spellcheck="false"></div>
 <button class="btn" id="checkBtn" onclick="checkCode()">下一步</button><div id="codeMsg" class="sub"></div></div>
 <div id="step2" class="hide">
 <div class="card"><h2>1. 粘贴电表查询链接</h2><p class="sub">在电表公众号里复制查询入口链接，粘贴到下面。服务器只用于查询电量和状态。</p>
@@ -2142,13 +2162,13 @@ INVITE_HTML = """<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><
 </div>
 <div id="done" class="card hide"><h2>开通成功</h2><p class="sub">请保存下面的管理链接，以后用它查看电量、增减电表和修改设置。链接只显示这一次完整内容，后台也可重新生成。</p><div id="wecomWarn" class="sub"></div><div class="copybox" id="manageUrl"></div><div class="row" style="margin-top:12px"><button class="btn" onclick="copyManage()">复制管理链接</button><a class="btn secondary" id="openManage">进入管理页</a></div></div>
 </div><script>
-let INV=null, ITEMS=[], ACT_ID=localStorage.getItem('meter_act_id')||'', CLAIM='', CLAIM_BOUND=false;
+let INV=null, ITEMS=[], ACT_ID='', CLAIM='', CLAIM_BOUND=false;
 function toast(m){let d=document.createElement('div');d.className='toast';d.textContent=m;document.body.appendChild(d);setTimeout(()=>d.remove(),2600)}
 async function api(url,data){const r=await fetch(url,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data||{})});return r.json()}
 function esc(s){return String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
 function inviteError(d,fallback){const map={invalid_code:'邀请码无效，请核对后重新输入。',code_expired:'邀请码已过期，请联系管理员重新生成。',code_revoked:'邀请码已作废，请联系管理员重新生成。',code_used:'邀请码已使用，请使用对应的管理链接。',code_unavailable:'邀请码当前不可用，可能已过期、已使用，或页面停留在旧邀请码；请重新打开最新邀请链接。',activation_in_progress:'正在读取电表清单，请勿重复点击；若长时间无响应，请刷新页面后重试。',activation_expired:'开通处理已超时，请重新读取电表清单。'};return (d&&d.message)||map[d&&d.error]||(d&&d.error)||fallback}
 function pollModeChange(){const fixed=document.getElementById('pollMode').value==='fixed';document.getElementById('fixedBox').classList.toggle('hide',!fixed);document.getElementById('intervalBox').classList.toggle('hide',fixed)}
-async function checkCode(){const code=document.getElementById('code').value.trim();localStorage.setItem('meter_invite_code',code);const d=await api('/api/meter-h5/inspect',{code});if(!d.ok){INV=null;stopActivateBindPoll();document.getElementById('step2').classList.add('hide');document.getElementById('codeMsg').innerHTML='<span class="bad">'+inviteError(d,'邀请码无效')+'</span>';return}INV=d;INV.code=d.code||code;ACT_ID='';localStorage.removeItem('meter_act_id');document.getElementById('linkMsg').textContent='';document.getElementById('meterPick').innerHTML='';stopActivateBindPoll();document.getElementById('activateBindBox').classList.add('hide');document.getElementById('claimOkBox').classList.add('hide');CLAIM_BOUND=false;document.getElementById('wecomUserId').value='';document.getElementById('codeMsg').innerHTML='<span class="ok">有效：'+(d.customerName||'电表房东')+' · '+d.servicePeriod+(d.wecomBound?' · 企业微信身份已获取':'')+'</span>';document.getElementById('threshold').value=d.settings.lowThreshold||30;document.getElementById('interval').value=d.settings.pollIntervalSeconds||3600;document.getElementById('pollMode').value=d.settings.pollMode||'interval';document.getElementById('fixedTime').value=d.settings.fixedPollTime||'08:00';document.getElementById('lowAlertEnabled').value=d.settings.lowAlertEnabled===false?'0':'1';pollModeChange();document.getElementById('step2').classList.remove('hide');loadQr();if(CLAIM)bindClaim()}
+async function checkCode(){const code=document.getElementById('code').value.trim();const d=await api('/api/meter-h5/inspect',{code});if(!d.ok){INV=null;stopActivateBindPoll();document.getElementById('step2').classList.add('hide');document.getElementById('codeMsg').innerHTML='<span class="bad">'+inviteError(d,'邀请码无效')+'</span>';return}INV=d;INV.code=d.code||code;ACT_ID='';localStorage.removeItem('meter_act_id');document.getElementById('linkMsg').textContent='';document.getElementById('meterPick').innerHTML='';stopActivateBindPoll();document.getElementById('activateBindBox').classList.add('hide');document.getElementById('claimOkBox').classList.add('hide');CLAIM_BOUND=false;document.getElementById('wecomUserId').value='';document.getElementById('codeMsg').innerHTML='<span class="ok">有效：'+(d.customerName||'电表房东')+' · '+d.servicePeriod+(d.wecomBound?' · 企业微信身份已获取':'')+'</span>';document.getElementById('threshold').value=d.settings.lowThreshold||30;document.getElementById('interval').value=d.settings.pollIntervalSeconds||3600;document.getElementById('pollMode').value=d.settings.pollMode||'interval';document.getElementById('fixedTime').value=d.settings.fixedPollTime||'08:00';document.getElementById('lowAlertEnabled').value=d.settings.lowAlertEnabled===false?'0':'1';pollModeChange();document.getElementById('step2').classList.remove('hide');loadQr();if(CLAIM)bindClaim()}
 async function loadQr(){const d=await api('/api/meter-h5/wecom-qr',{code:INV.code});if(d.ok&&(d.data||d.url)){document.getElementById('qr').src=d.data||d.url;document.getElementById('qrBox').classList.remove('hide')}}
 async function bindClaim(){
   if(!CLAIM||CLAIM_BOUND||!INV||!INV.code)return;
@@ -2208,16 +2228,16 @@ async function loadMeters(){
   try{
     const d=await api('/api/meter-h5/bindings',{code:INV.code,queryLink:link,activationId:ACT_ID});
     if(!d.ok){document.getElementById('linkMsg').innerHTML='<span class="bad">'+inviteError(d,'读取失败')+'</span>';return}
-    ACT_ID=d.activationId||ACT_ID;localStorage.setItem('meter_act_id',ACT_ID);ITEMS=d.items||[];
+    ACT_ID=d.activationId||ACT_ID;ITEMS=d.items||[];
     document.getElementById('linkMsg').innerHTML='<span class="ok">读取到 '+ITEMS.length+' 块电表，默认全选</span>';
     document.getElementById('meterPick').innerHTML=ITEMS.map(x=>'<div class="checkline"><input type="checkbox" value="'+esc(x.uid)+'" checked><span style="flex:1;min-width:0"><div class="muted">户号 '+esc(x.uid)+'</div><input class="room-input" data-room-uid="'+esc(x.uid)+'" placeholder="房号/备注，如 101房" value="'+esc(x.roomDisplay||'')+'"></span></div>').join('');
   }catch(e){
     document.getElementById('linkMsg').innerHTML='<span class="bad">网络异常，清单读取中断，请重试。</span>';
   }finally{if(btn)btn.disabled=false}
 }
-async function activate(){const uids=[...document.querySelectorAll('#meterPick input[type=checkbox]:checked')].map(x=>x.value);if(!ITEMS.length){toast('请先读取电表清单');return}const rooms={};document.querySelectorAll('[data-room-uid]').forEach(i=>{if(uids.includes(i.dataset.roomUid))rooms[i.dataset.roomUid]=i.value});const body={code:INV.code,activationId:ACT_ID,queryLink:document.getElementById('link').value.trim(),uids,rooms,wecomUserId:document.getElementById('wecomUserId').value.trim(),lowThreshold:document.getElementById('threshold').value,pollMode:document.getElementById('pollMode').value,pollIntervalSeconds:document.getElementById('interval').value,fixedPollTime:document.getElementById('fixedTime').value,lowAlertEnabled:document.getElementById('lowAlertEnabled').value==='1'};document.getElementById('activateBtn').disabled=true;const d=await api('/api/meter-h5/activate',body);document.getElementById('activateBtn').disabled=false;if(!d.ok){document.getElementById('actMsg').innerHTML='<span class="bad">'+inviteError(d,'开通失败')+'</span>';if(d.activationId){ACT_ID=d.activationId;localStorage.setItem('meter_act_id',ACT_ID)}return}ACT_ID='';stopActivateBindPoll();localStorage.removeItem('meter_act_id');document.getElementById('step2').classList.add('hide');document.getElementById('done').classList.remove('hide');document.getElementById('manageUrl').textContent=d.manageUrl;document.getElementById('openManage').href=d.manageUrl;const wt=d.wecom&&d.wecom.test;document.getElementById('wecomWarn').innerHTML=(d.wecom&&d.wecom.configured&&wt&&wt.ok===false)?'<span class="bad">企业微信已保存，但测试消息未送达：'+esc(wt.error||'请进入管理页检查 UserID/应用可见范围')+'。管理链接仍可正常使用。</span>':'';toast('开通成功，共 '+d.meterCount+' 块表')}
+async function activate(){const uids=[...document.querySelectorAll('#meterPick input[type=checkbox]:checked')].map(x=>x.value);if(!ITEMS.length){toast('请先读取电表清单');return}const rooms={};document.querySelectorAll('[data-room-uid]').forEach(i=>{if(uids.includes(i.dataset.roomUid))rooms[i.dataset.roomUid]=i.value});const body={code:INV.code,activationId:ACT_ID,queryLink:document.getElementById('link').value.trim(),uids,rooms,wecomUserId:document.getElementById('wecomUserId').value.trim(),lowThreshold:document.getElementById('threshold').value,pollMode:document.getElementById('pollMode').value,pollIntervalSeconds:document.getElementById('interval').value,fixedPollTime:document.getElementById('fixedTime').value,lowAlertEnabled:document.getElementById('lowAlertEnabled').value==='1'};document.getElementById('activateBtn').disabled=true;const d=await api('/api/meter-h5/activate',body);document.getElementById('activateBtn').disabled=false;if(!d.ok){document.getElementById('actMsg').innerHTML='<span class="bad">'+inviteError(d,'开通失败')+'</span>';if(d.activationId){ACT_ID=d.activationId}return}ACT_ID='';stopActivateBindPoll();document.getElementById('step2').classList.add('hide');document.getElementById('done').classList.remove('hide');document.getElementById('manageUrl').textContent=d.manageUrl;document.getElementById('openManage').href=d.manageUrl;const wt=d.wecom&&d.wecom.test;document.getElementById('wecomWarn').innerHTML=(d.wecom&&d.wecom.configured&&wt&&wt.ok===false)?'<span class="bad">企业微信已保存，但测试消息未送达：'+esc(wt.error||'请进入管理页检查 UserID/应用可见范围')+'。管理链接仍可正常使用。</span>':'';toast('开通成功，共 '+d.meterCount+' 块表')}
 function copyManage(){return copyValue(document.getElementById('manageUrl').textContent,'管理链接已复制')}
-(function(){const u=new URL(location.href);CLAIM=u.searchParams.get('claim')||'';const c=u.searchParams.get('c')||localStorage.getItem('meter_invite_code');if(c){document.getElementById('code').value=c;checkCode()}})();
+(function(){try{localStorage.removeItem('meter_invite_code');localStorage.removeItem('meter_act_id')}catch(e){}const u=new URL(location.href);CLAIM=u.searchParams.get('claim')||'';const c=u.searchParams.get('c')||'';if(c){document.getElementById('code').value=c;checkCode()}})();
 </script></body></html>
 """
 
@@ -2325,7 +2345,7 @@ function copyCreated(){return copyValue(document.getElementById('link').textCont
 async function act(a,id){if(!confirm('确认执行？'))return;const d=await api('/admin/api/meter-invites/'+a,{id});toast(d.ok?'已完成':(d.error||'失败'));load()}
 async function copyManageLink(btn){const d=await api('/admin/api/meter-invites/manage-link',{id:btn.dataset.id,rotate:btn.dataset.revoked==='1'});if(!d.ok){toast(d.error||'获取失败');return}copyValue(d.manageUrl,d.rotated?'已生成并复制新管理链接':'管理链接已复制')}
 async function regenerateCode(id){if(!confirm('换发后旧邀请码立即失效，确定生成新邀请链接？'))return;const d=await api('/admin/api/meter-invites/regenerate-code',{id});if(!d.ok){toast(d.error||'换发失败');return}copyValue(d.inviteUrl,'新邀请链接已复制');load()}
-async function deleteInvite(id){if(!confirm('将删除邀请码，并移除对应电表轮询账户、运行状态和事件记录。删除前服务端会自动备份，确定继续？'))return;const d=await api('/admin/api/meter-invites/delete',{id});toast(d.ok?`已删除，并移除 ${d.removedTenant?1:0} 个轮询账户`:(d.error||'删除失败'));load()}
+async function deleteInvite(id){if(!confirm('将直接删除邀请码及关联轮询账户、运行状态和通道绑定；推送/投递记录会保留。确定继续？'))return;const d=await api('/admin/api/meter-invites/delete',{id});toast(d.ok?`已删除，并移除 ${d.removedTenant?1:0} 个轮询账户；投递记录已保留`:(d.error||'删除失败'));load()}
 load();
 </script></body></html>
 """

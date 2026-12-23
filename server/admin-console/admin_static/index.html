@@ -1229,6 +1229,76 @@ tbody td .subtitle{font-size:9.5px;color:var(--faint);margin-top:2px}
   #panel-subs .subs-foot{align-items:stretch;flex-direction:column}
 }
 
+/* v1.6：后台信息密度、投递聚合、二级 Tab 与文件注释 */
+:root{--soft-blue:#2563eb;--soft-blue-bg:#eef5ff;--soft-blue-border:#cfe0ff}
+.admin-tabs{display:flex;gap:8px;flex-wrap:wrap;margin:4px 0 14px;padding:5px;background:rgba(148,163,184,.12);border:1px solid var(--line);border-radius:14px}
+.admin-tab{border:0;background:transparent;color:var(--muted);font-size:14px;font-weight:700;padding:9px 16px;border-radius:10px;cursor:pointer}
+.admin-tab.on{background:var(--card,#fff);color:var(--soft-blue);box-shadow:0 6px 18px rgba(15,23,42,.08)}
+.btn[onclick*="test" i],.btn.soft-test{background:var(--soft-blue-bg)!important;border-color:var(--soft-blue-border)!important;color:var(--soft-blue)!important;font-weight:800}
+.btn[onclick*="test" i]:hover,.btn.soft-test:hover{background:#e0ecff!important;border-color:#9fc0ff!important}
+.channel-overview-card{margin-bottom:14px}
+#panel-push .channel-grid{grid-template-columns:repeat(4,minmax(0,1fr))}
+@media(max-width:1100px){#panel-push .channel-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
+
+/* 订阅：事件勾选与排除通道同一行 */
+.subs-event-inline{display:flex;align-items:flex-start;justify-content:space-between;gap:14px;flex-wrap:wrap}
+.subs-event-enable{font-size:15px}
+.subs-exclude-inline{display:flex;align-items:center;gap:8px;flex-wrap:wrap;color:var(--muted);font-size:13px}
+.subs-exclude-inline .chk{font-weight:600}
+.subs-event-desc{margin:7px 0 0;line-height:1.6}
+
+/* 通知模板四列卡片 */
+#panel-notify .tpl-card-v2{display:grid!important;grid-template-columns:minmax(220px,260px) minmax(280px,1.15fr) minmax(260px,1fr) 112px;gap:16px;align-items:stretch;padding:18px;border:1px solid var(--line);border-radius:16px;background:var(--card,#fff);margin-bottom:14px}
+.tpl-meta-col .ev-name{font-size:16px;font-weight:900;margin-bottom:10px}
+.tpl-meta-col .ph{max-height:none;overflow:visible}
+.tpl-meta-col .ph-item{display:block;padding:8px 0;border-bottom:1px dashed var(--line);font-size:13px;line-height:1.55}
+.tpl-meta-col .ph-item code{font-size:12px;word-break:break-all}
+.tpl-meta-col .ph-item span{display:block;color:var(--muted);margin-top:3px}
+.tpl-edit-col{display:grid;grid-template-rows:auto 1fr;gap:10px;min-width:0}
+.tpl-edit-col .tpl-body{min-height:132px;resize:vertical;line-height:1.6}
+.tpl-preview-col{min-width:0}
+.tpl-preview-box{height:100%;margin:0;background:rgba(37,99,235,.045);border:1px solid var(--soft-blue-border);border-radius:13px;padding:12px;overflow:auto}
+.tpl-preview-box .pv-title{font-size:14px;font-weight:900;margin:8px 0 6px}
+.tpl-preview-box .pv-body{font-size:13px;line-height:1.65;white-space:pre-wrap;word-break:break-word}
+.tpl-actions-col{display:flex;flex-direction:column;gap:9px;justify-content:center}
+.tpl-actions-col .btn{width:100%;margin:0}
+@media(max-width:1280px){#panel-notify .tpl-card-v2{grid-template-columns:1fr 1fr}.tpl-actions-col{grid-column:1/-1;flex-direction:row}.tpl-actions-col .btn{width:auto;min-width:120px}}
+@media(max-width:760px){#panel-notify .tpl-card-v2{grid-template-columns:1fr}.tpl-actions-col{flex-direction:row}.tpl-actions-col .btn{flex:1}}
+
+/* 投递记录：固定表头、事件原文、逐人状态注释 */
+.delivery-table-wrap{max-height:calc(100vh - 250px);overflow:auto;border-radius:14px}
+.delivery-table thead th{position:sticky;top:0;z-index:3;background:var(--card,#fff);box-shadow:inset 0 -1px 0 var(--line);font-size:13px}
+.delivery-table td{vertical-align:top;font-size:13px;line-height:1.55}
+.delivery-time{white-space:nowrap;color:var(--text);font-weight:700}
+.delivery-module{color:var(--muted);font-size:12px;font-weight:500;margin-top:4px}
+.delivery-title{font-weight:900;margin-bottom:5px}
+.delivery-body{white-space:pre-wrap;word-break:break-word;font-family:inherit;font-size:13px;line-height:1.65;margin:0;color:#334155;max-height:150px;overflow:auto}
+.delivery-row-reason{margin-top:7px;color:#dc2626;font-size:12px}
+.delivery-users{display:flex;gap:6px;flex-wrap:wrap}
+.delivery-user{position:relative;display:inline-flex;align-items:center;border-radius:999px;padding:4px 9px;font-weight:900;font-size:13px;cursor:help;outline:none}
+.delivery-user.is-ok{color:#16a34a;background:#dcfce7}
+.delivery-user.is-fail{color:#dc2626;background:#fee2e2}
+.delivery-tip{display:none;position:absolute;z-index:20;left:0;top:calc(100% + 7px);width:max-content;max-width:260px;background:#111827;color:#fff;border-radius:10px;padding:8px 10px;font-size:12px;line-height:1.55;font-weight:500;box-shadow:0 12px 30px rgba(0,0,0,.22);white-space:normal}
+.delivery-tip::before{content:"";position:absolute;left:12px;top:-5px;border-left:5px solid transparent;border-right:5px solid transparent;border-bottom:5px solid #111827}
+.delivery-user:hover .delivery-tip,.delivery-user:focus .delivery-tip,.delivery-user.show-tip .delivery-tip{display:block}
+@media(max-width:760px){.delivery-table-wrap{max-height:none}.delivery-tip{position:fixed;left:16px;right:16px;bottom:18px;top:auto;max-width:none}.delivery-tip::before{display:none}}
+
+/* 房源接入用户 */
+.house-access-card{margin-top:16px}
+.house-access-card .room-txt b{font-size:14px}
+
+/* 邀请 iframe 合并页 */
+.meter-invite-mount .meter-invite-frame{width:100%;min-height:calc(100vh - 245px);border:0;border-radius:14px;background:#fff}
+.meter-invite-frame.embedded{display:block}
+
+/* 只读指令清单 */
+.command-readonly-table td,.command-readonly-table th{font-size:13px}
+
+/* 文件管理注释列 */
+.files-head,.file-row{grid-template-columns:28px 40px minmax(130px,1fr) minmax(150px,1.2fr) 72px 82px 132px 170px!important}
+.file-comment{color:var(--muted);font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+@media(max-width:1100px){.files-head,.file-row{grid-template-columns:24px 34px minmax(110px,1fr) minmax(120px,1fr) 64px 76px 110px}.file-comment{display:none}.files-head span:nth-child(4){display:none}}
+
 </style>
 </head>
 <body>
@@ -1354,7 +1424,6 @@ tbody td .subtitle{font-size:9.5px;color:var(--faint);margin-top:2px}
         <button class="nav-item" data-tab="reminders" data-board="business"><svg class="ico"><use href="#i-message"/></svg><span>经营提醒</span></button>
         <button class="nav-item" data-tab="reminders" data-board="todo"><svg class="ico"><use href="#i-check-circle"/></svg><span>待办事项</span><span class="nav-badge warn" id="nav-todo-count">0</span></button>
         <button class="nav-item" data-tab="meter"><svg class="ico"><use href="#i-gauge"/></svg><span>电表值守</span><span class="nav-badge" id="nav-meter-count">—</span></button>
-        <button class="nav-item" data-tab="meterInvite"><svg class="ico"><use href="#i-key"/></svg><span>电表邀请开通</span></button>
         </details>
         <details class="nav-group" open><summary class="nav-label">附加业务</summary>
         <button class="nav-item" data-tab="mahjong"><svg class="ico"><use href="#i-robot"/></svg><span>麻将助手</span><span class="nav-badge" id="nav-mahjong-count">—</span></button>
@@ -1380,7 +1449,7 @@ tbody td .subtitle{font-size:9.5px;color:var(--faint);margin-top:2px}
           <span class="dot" id="side-dot"></span>
           <div class="st"><b id="side-status">正在读取服务状态…</b><span id="side-services">meter-watch · nginx · relay</span></div>
         </div>
-        <div class="side-version">管理后台 v1.5</div>
+        <div class="side-version">管理后台 v1.6</div>
         <button class="side-user" id="side-user" title="账号菜单">
           <span class="avatar" id="side-avatar">涛</span>
           <span class="side-user-txt"><b id="side-name">涛</b><span id="side-role">管理员</span></span>
@@ -1515,6 +1584,10 @@ tbody td .subtitle{font-size:9.5px;color:var(--faint);margin-top:2px}
               <div class="pager" id="house-pager"></div>
             </div>
           </div>
+          <div class="table-card house-access-card">
+            <div class="table-card-head"><div class="table-card-title"><b>房源接入用户</b><span class="muted">当前房源板块可接收房源动态的账号；关闭后该账号不再收到房源推送</span></div><button class="btn ghost sm" id="house-users-refresh" onclick="loadHouseUsersLite(true)">刷新</button></div>
+            <div class="table-wrap" style="border:0;border-radius:0"><table id="house-users-table"><thead><tr><th>接入用户</th><th>房源权限</th><th>推送通道</th><th>设备数</th><th>最近更新</th><th>操作</th></tr></thead><tbody><tr><td colspan="6" class="muted">加载中…</td></tr></tbody></table></div>
+          </div>
         </section>
 
         <!-- 获客 / 分享 -->
@@ -1633,16 +1706,10 @@ tbody td .subtitle{font-size:9.5px;color:var(--faint);margin-top:2px}
           </div>
         </section>
 
-        <!-- 电表邀请开通 -->
-        <section class="panel" id="panel-meterInvite">
-          <div class="panel-head">
-            <div><h1>电表邀请开通</h1><p>生成一次性邀请码、交付客户 H5 管理链接，并处理停用、续期和管理链接吊销</p></div>
-            <div class="page-actions"><button class="btn ghost" id="meter-invite-refresh"><svg class="ico"><use href="#i-refresh"/></svg>刷新列表</button></div>
-          </div>
-          <div class="card meter-invite-frame-card">
-            <iframe id="meter-invite-frame" class="meter-invite-frame" title="电表邀请制管理" data-src="/m/admin?embed=1" loading="lazy"></iframe>
-          </div>
-        </section>
+        <!-- 电表邀请 iframe 节点：合并到“用户与权限”二级页，节点保留避免重复加载 -->
+        <div id="meter-invite-frame-storage" hidden>
+          <iframe id="meter-invite-frame" class="meter-invite-frame" title="电表邀请制管理" data-src="/m/admin?embed=1" loading="lazy"></iframe>
+        </div>
 
         <!-- 推送通道 -->
         <section class="panel" id="panel-mahjong">
@@ -1696,6 +1763,11 @@ tbody td .subtitle{font-size:9.5px;color:var(--faint);margin-top:2px}
             <div><h1>机器人指令</h1><p>看清每个场景谁能发什么、触发什么功能；触发词和启停可以自由改，改完下一条指令立即生效</p></div>
             <div class="page-actions"><button class="btn ghost" id="rc-refresh"><svg class="ico"><use href="#i-refresh"/></svg>刷新</button><button class="btn ghost" id="rc-reset-all">全部恢复默认</button><button class="btn primary" id="rc-save"><svg class="ico"><use href="#i-check"/></svg>保存</button></div>
           </div>
+          <div class="admin-tabs" id="rc-tabs">
+            <button class="admin-tab on" data-rc-tab="robot">微信机器人指令</button>
+            <button class="admin-tab" data-rc-tab="wecom">企业微信指令</button>
+          </div>
+          <div id="rc-pane-robot">
           <div class="kpis" id="rc-summary"></div>
           <div class="card">
             <div class="card-head"><div class="card-title"><b>指令清单</b><span>数字键固定指向功能，改触发词不会打乱菜单；带参数的指令保留后面的房号/户号</span></div><span class="subtitle" id="rc-updated"></span></div>
@@ -1711,15 +1783,22 @@ tbody td .subtitle{font-size:9.5px;color:var(--faint);margin-top:2px}
             </div>
             <div class="subtitle" style="margin-top:10px">群内 @机器人 的指令不显示菜单，按上表触发词直接在群里发送；修改后同样立即生效。</div>
           </div>
+          </div>
+          <div id="rc-pane-wecom" class="hidden">
+            <div class="card">
+              <div class="card-head"><div class="card-title"><b>企业微信指令清单</b><span>当前由电表值守服务内置处理；这里先按机器人指令清单形式集中展示实际可用入口</span></div><span class="chip green">线上生效</span></div>
+              <div class="table-wrap" style="margin-top:12px"><table class="command-readonly-table"><thead><tr><th style="width:170px">触发指令</th><th style="width:130px">使用场景</th><th>执行动作</th><th style="width:120px">状态</th></tr></thead><tbody id="wecom-command-rows"></tbody></table></div>
+              <p class="subtitle" style="margin-top:10px">说明：企业微信指令与电表公众号查询身份、邀请开通和值守账户绑定联动；删除用户或邀请授权后会停止对应查询能力。</p>
+            </div>
+          </div>
         </section>
 
         <section class="panel" id="panel-push">
           <div class="panel-head">
             <div><h1>通道接入</h1><p>Bark、微信公众号、企业微信、微信机器人统一接入、测试与移除</p></div>
-            <div class="page-actions"><button class="btn ghost" id="push-refresh"><svg class="ico"><use href="#i-refresh"/></svg>刷新</button><button class="btn primary" id="push-send-open"><svg class="ico"><use href="#i-send"/></svg>发送通知</button></div>
+            <div class="page-actions"><button class="btn ghost" id="push-refresh"><svg class="ico"><use href="#i-refresh"/></svg>刷新</button></div>
           </div>
-          <div class="kpis" id="push-summary"></div>
-          <div class="card"><div class="card-head"><div class="card-title"><b>四通道总览</b><span>各通道独立接入、独立测试、独立移除；机器人走越狱微信转发群</span></div></div><div class="channel-grid" id="push-channel-overview" style="margin-top:12px"></div><div class="push-modules" id="push-modules"></div></div>
+          <div class="card channel-overview-card"><div class="card-head"><div class="card-title"><b>通道总览</b><span>点击卡片切换配置；各通道独立接入、独立测试、独立移除</span></div></div><div class="channel-grid" id="push-channel-overview" style="margin-top:12px"></div></div>
           <div class="seg" id="push-tabs"><button class="on" data-ch="bark">BARK</button><button data-ch="wechat">微信公众号</button><button data-ch="wecom">企业微信</button><button data-ch="robot">微信机器人</button></div>
           <div class="channel-pane on" id="bark-card">
             <div class="card">
@@ -1854,6 +1933,7 @@ tbody td .subtitle{font-size:9.5px;color:var(--faint);margin-top:2px}
             <div class="card-head"><div class="card-title"><b>统一订阅总开关</b><span>关闭后所有自动推送退回旧的“多通道副本”模式，仅用于回滚；正常请保持开启</span></div><label class="chk subs-master-toggle"><input type="checkbox" id="subs-enabled" checked> 启用统一订阅路由</label></div>
           </div>
           <div class="hint-box" style="margin-bottom:12px"><b>生效顺序</b> 后台推送总权限 → 板块接收人 → 主/备通道 → App 通道开关 → App 板块接收 → 端点就绪。机器人主通道还会先判断插件是否在线；超过 3 分钟没拉队列直接走备选。</div>
+          <div class="admin-tabs" id="subs-tabs"></div>
           <div id="subs-list"></div>
         </section>
 
@@ -1873,7 +1953,7 @@ tbody td .subtitle{font-size:9.5px;color:var(--faint);margin-top:2px}
             </div>
           </div>
           <div class="card">
-            <div class="table-wrap"><table id="subs-deliveries"><thead><tr><th>时间</th><th>用户</th><th>板块</th><th>标题</th><th>失败原因</th><th>结果</th><th>通道</th><th>操作</th></tr></thead><tbody></tbody></table></div>
+            <div class="table-wrap delivery-table-wrap"><table id="subs-deliveries" class="delivery-table"><thead><tr><th style="width:145px">时间</th><th>事件内容</th><th style="width:210px">投递用户</th><th style="width:110px">结果</th><th style="width:150px">通道</th><th style="width:130px">操作</th></tr></thead><tbody></tbody></table></div>
             <p class="subtitle" id="subs-delivery-summary" style="margin-top:8px"></p>
           </div>
           <div class="card" style="margin-top:14px">
@@ -1931,8 +2011,20 @@ tbody td .subtitle{font-size:9.5px;color:var(--faint);margin-top:2px}
         <!-- 用户与权限 -->
         <section class="panel" id="panel-users">
           <div class="panel-head"><div><h1>用户与权限</h1><p>用户身份、设备、房源接入与推送通道合并管理</p></div><div class="page-actions"><input id="users-q" type="search" placeholder="搜索用户 / 设备" style="width:220px;height:34px"><button class="btn ghost" id="users-refresh"><svg class="ico"><use href="#i-refresh"/></svg>刷新</button></div></div>
-          <div class="kpis" id="users-summary"></div>
-          <div class="table-card"><div class="table-card-head"><div class="table-card-title"><b>全部用户</b><span class="muted">删除用户会立即断开其全部服务器通道，房源数据不会删除</span></div></div><div class="table-wrap" style="border:0;border-radius:0"><table id="user-table"><thead><tr><th>用户</th><th>身份</th><th>设备</th><th>房源接入</th><th>电表</th><th>推送通道</th><th>更新时间</th><th>操作</th></tr></thead><tbody></tbody></table></div></div>
+          <div class="admin-tabs" id="users-tabs">
+            <button class="admin-tab on" data-users-tab="accounts">用户账号与权限</button>
+            <button class="admin-tab" data-users-tab="invites">电表邀请开通</button>
+          </div>
+          <div id="users-pane-accounts">
+            <div class="kpis" id="users-summary"></div>
+            <div class="table-card"><div class="table-card-head"><div class="table-card-title"><b>全部用户</b><span class="muted">删除账号会清理通道、电表和邀请授权；投递记录保留，共享房源资料不物理删除</span></div></div><div class="table-wrap" style="border:0;border-radius:0"><table id="user-table"><thead><tr><th>用户</th><th>身份</th><th>设备</th><th>房源接入</th><th>电表</th><th>推送通道</th><th>更新时间</th><th>操作</th></tr></thead><tbody></tbody></table></div></div>
+          </div>
+          <div id="users-pane-invites" class="hidden">
+            <div class="card meter-invite-frame-card">
+              <div class="card-head"><div class="card-title"><b>电表邀请开通</b><span>生成一次性邀请码、交付客户 H5 管理链接，并处理停用、续期和管理链接吊销</span></div><div class="page-actions"><button class="btn ghost sm" onclick="reloadMeterInvite()"><svg class="ico"><use href="#i-refresh"/></svg>刷新列表</button></div></div>
+              <div id="meter-invite-mount" class="meter-invite-mount"></div>
+            </div>
+          </div>
         </section>
 
         <!-- 数据备份 -->
@@ -1958,7 +2050,7 @@ tbody td .subtitle{font-size:9.5px;color:var(--faint);margin-top:2px}
             <aside class="files-tree card"><div class="card-head"><div class="card-title"><b>目录</b><span>白名单根目录</span></div></div><div id="files-tree"></div></aside>
             <div class="card files-main">
               <div class="files-toolbar"><div class="files-crumb" id="files-crumb">—</div><div class="row"><input id="files-search" placeholder="按文件名搜索" oninput="filesSearch(this.value)" style="min-width:200px"><span class="subtitle" id="files-summary"></span></div></div>
-              <div class="files-head"><span></span><span></span><button onclick="filesSort('name')">名称</button><span>类型</span><button onclick="filesSort('size')">大小</button><button onclick="filesSort('mtime')">修改时间</button><span>操作</span></div>
+              <div class="files-head"><span></span><span></span><button onclick="filesSort('name')">名称</button><span>注释</span><span>类型</span><button onclick="filesSort('size')">大小</button><button onclick="filesSort('mtime')">修改时间</button><span>操作</span></div>
               <div class="files-rows" id="files-rows"></div>
             </div>
           </div>
@@ -2304,6 +2396,11 @@ window.addEventListener('hashchange',()=>{
 });
 function activateTab(tab,params={},fromHash=false){
   if(!PAGE_META[tab])tab='dashboard';
+  if(tab==='meterInvite'){
+    activateTab('users',params,fromHash);
+    switchUsersTab('invites');
+    return;
+  }
   STATE.currentTab=tab;
   if(tab==='reminders')STATE.remindersBoard=params.board||STATE.remindersBoard||'business';
   document.querySelectorAll('.nav-item[data-tab]').forEach(b=>{
@@ -2318,7 +2415,7 @@ function activateTab(tab,params={},fromHash=false){
   $('sidebar').classList.remove('open');
   switch(tab){
     case 'dashboard':loadDashboard();break;
-    case 'house':applyHouseParams(params);loadHouses();break;
+    case 'house':applyHouseParams(params);loadHouses();loadHouseUsersLite(true);break;
     case 'insight':loadInsight();break;
     case 'reminders':switchBoard(STATE.remindersBoard);break;
     case 'mahjong':loadMahjong();break;
@@ -2339,7 +2436,7 @@ function activateTab(tab,params={},fromHash=false){
 function refreshCurrent(){
   switch(STATE.currentTab){
     case 'dashboard':loadDashboard();break;
-    case 'house':loadHouses();break;
+    case 'house':loadHouses();loadHouseUsersLite(true);break;
     case 'insight':loadInsight();break;
     case 'reminders':loadBoard(STATE.remindersBoard);break;
     case 'mahjong':loadMahjong();break;
@@ -2357,9 +2454,23 @@ function refreshCurrent(){
   }
 }
 
+function switchUsersTab(name){
+  const key=name==='invites'?'invites':'accounts';
+  document.querySelectorAll('#users-tabs [data-users-tab]').forEach(b=>b.classList.toggle('on',b.dataset.usersTab===key));
+  $('users-pane-accounts')?.classList.toggle('hidden',key!=='accounts');
+  $('users-pane-invites')?.classList.toggle('hidden',key!=='invites');
+  if(key==='invites')loadMeterInvite();
+}
+document.addEventListener('click',e=>{
+  const tab=e.target.closest?.('#users-tabs [data-users-tab]');
+  if(tab)switchUsersTab(tab.dataset.usersTab);
+});
 function loadMeterInvite(){
   const frame=$('meter-invite-frame');
+  const mount=$('meter-invite-mount');
   if(!frame)return;
+  if(mount&&frame.parentElement!==mount)mount.appendChild(frame);
+  frame.classList.add('embedded');
   if(!frame.dataset.loaded){
     frame.dataset.loaded='1';
     frame.src=frame.dataset.src||'/m/admin?embed=1';
@@ -2371,9 +2482,6 @@ function reloadMeterInvite(){
   loadMeterInvite();
   try{frame.contentWindow?.location.reload()}catch(e){frame.src=frame.dataset.src||'/m/admin?embed=1'}
 }
-document.addEventListener('click',e=>{
-  if(e.target.closest('#meter-invite-refresh'))reloadMeterInvite();
-});
 
 /* ---------- 工作台 ---------- */
 async function loadDashboard(){
@@ -3042,19 +3150,41 @@ async function saveUserRole(i){
 async function deleteUser(i){
   const u=STATE.push.users[i];if(!u)return;
   const name=u.username||u.tokenMasked||'该用户';
-  if(!await uiConfirm(`确定删除「${name}」？\n\n删除后会立即断开此用户所有服务器通道；App 下次联网会弹窗提示。\n房源数据不会被删除。`,{okText:'确认删除'}))return;
+  if(!await uiConfirm(`确定删除「${name}」？\n\n将清理该账号的登录、Bark/微信/企微/机器人通道、电表值守和关联邀请授权；投递记录会保留。\n共享房源资料和媒体不会被物理删除。`,{okText:'确认删除账号数据'}))return;
   const r=await api('/admin/api/users/'+encodeURIComponent(u.userToken),{method:'DELETE'});
-  if(r.ok){toast(`已删除 ${name}，断开 ${r.removedTenants||0} 条租户通道`);loadUsers();loadTarget();loadHouseUsersLite();loadPush()}
+  if(r.ok){toast(`已清理 ${name}：${r.removedTenants||0} 个电表账号、${r.stoppedInvites||0} 个邀请授权；投递记录保留`);loadUsers();loadTarget();loadHouseUsersLite(true);loadPush()}
   else toast(r.error||'删除失败',true);
 }
 async function toggleHouseAccessByMask(tenantMask,next,label){
   if(!tenantMask){toast('该用户没有房源租户记录，无法切换',true);return}
   if(!await uiConfirm(`确认${next?'开启':'关闭'} ${label||'该用户'} 的房源板块接入？\n\n关闭后即使推送中心仍订阅房源，也不会收到房源通知。`,{okText:next?'确认开启':'确认关闭'}))return;
   const r=await api(`/admin/api/house/users/${encodeURIComponent(tenantMask)}/access`,{method:'POST',body:JSON.stringify({enabled:next})});
-  if(r.ok){toast(next?'房源接入已开启':'房源接入已关闭');loadUsers();loadPush()}else toast('失败：'+(r.detail||r.error),true);
+  if(r.ok){toast(next?'房源接入已开启':'房源接入已关闭');loadUsers();loadPush();loadHouseUsersLite(true)}else toast('失败：'+(r.detail||r.error),true);
 }
-async function loadHouseUsersLite(){
-  try{const d=await api('/admin/api/house/users');if(d.ok)STATE.houseUsers=d.users||[]}catch(e){}
+async function loadHouseUsersLite(renderOnly=false){
+  try{
+    const d=await api('/admin/api/house/users');
+    if(d.ok)STATE.houseUsers=d.users||[];
+  }catch(e){}
+  renderHouseUsers();
+}
+function renderHouseUsers(){
+  const tb=document.querySelector('#house-users-table tbody');if(!tb)return;
+  const users=STATE.houseUsers||[];
+  if(!users.length){tb.innerHTML='<tr><td colspan="6" class="empty">暂无房源接入用户</td></tr>';return}
+  tb.innerHTML=users.map((u,i)=>{
+    const name=u.username||u.accountName||u.device||'未命名用户';
+    const sub=u.accountName&&u.accountName!==name?u.accountName:(u.notifyTokenMasked||u.tenantToken||'');
+    const access=u.houseAccess!==false;
+    return `<tr>
+      <td><div class="room-cell"><span class="landlord-avatar">${esc(String(name).slice(-1))}</span><span class="room-txt"><b>${esc(name)}</b><span>${esc(sub||'—')}</span></span></div></td>
+      <td><span class="tag ${access?'g':'r'}">${access?'可接收房源推送':'已关闭'}</span></td>
+      <td>${u.notifyBound?'<span class="tag g">已绑定推送</span>':'<span class="tag gray">未绑定</span>'}</td>
+      <td>${Number(u.devicesCount||0)}</td>
+      <td class="muted">${esc(u.updatedAt||'—')}</td>
+      <td><button class="row-btn ${access?'danger':''}" onclick="houseAccessToggle(${i})">${access?'关闭接入':'开启接入'}</button></td>
+    </tr>`;
+  }).join('');
 }
 function houseAccessToggle(i){const u=STATE.houseUsers[i];if(u)toggleHouseAccessByMask(u.tenantToken,!u.houseAccess,u.username||u.device)}
 
@@ -4254,12 +4384,6 @@ async function loadPush(){
   if(!d.ok)return;
   STATE.push=d;
   const s=d.summary||{},ch=d.channels||{};
-  $('push-summary').innerHTML=`
-    <div class="kpi"><div class="kpi-top"><span class="kpi-label">推送用户</span><span class="kpi-icon"><svg class="ico"><use href="#i-users"/></svg></span></div><div class="kpi-value"><b>${s.users||0}</b><small>人</small></div><div class="kpi-sub"><span>${s.devices||0} 台设备</span></div></div>
-    <div class="kpi"><div class="kpi-top"><span class="kpi-label">BARK 已接入</span><span class="kpi-icon green"><svg class="ico"><use href="#i-bell"/></svg></span></div><div class="kpi-value"><b>${s.barkUsers||0}</b><small>人</small></div><div class="kpi-sub"><span>主通道</span></div></div>
-    <div class="kpi"><div class="kpi-top"><span class="kpi-label">微信公众号</span><span class="kpi-icon purple"><svg class="ico"><use href="#i-message"/></svg></span></div><div class="kpi-value"><b>${s.wechatUsers||0}</b><small>人</small></div><div class="kpi-sub"><span>用户自行配置</span></div></div>
-    <div class="kpi"><div class="kpi-top"><span class="kpi-label">企业微信</span><span class="kpi-icon amber"><svg class="ico"><use href="#i-building"/></svg></span></div><div class="kpi-value"><b>${s.wecomUsers||0}</b><small>人</small></div><div class="kpi-sub"><span>中继统一投递</span></div></div>
-    <div class="kpi"><div class="kpi-top"><span class="kpi-label">微信机器人</span><span class="kpi-icon purple"><svg class="ico"><use href="#i-robot"/></svg></span></div><div class="kpi-value"><b>${ch.robot?.pending??'—'}</b><small>待拉</small></div><div class="kpi-sub"><span>${s.robotEnabled?(s.robotOnline?'在线':'掉线'):'通道关'} · 累计 ${s.robotTotal||0} 条</span></div></div>`;
   const cdef=[['bark','BARK','i-bell'],['wechat','微信公众号','i-message'],['wecom','企业微信','i-building'],['robot','微信机器人','i-robot']];
   $('push-channel-overview').innerHTML=cdef.map(([key,name,icon])=>{
     const x=ch[key]||{};
@@ -4279,8 +4403,7 @@ async function loadPush(){
       <div class="ch-num">${x.users||0}<small style="font-size:10px;color:var(--muted);font-weight:500"> 个接入用户</small></div>
       <div class="ch-sub">通畅 ${healthy} · 不通 ${bad} · 未配置/关闭 ${none}</div></button>`;
   }).join('');
-  $('push-modules').innerHTML=(d.modules||[]).map(m=>`<div class="push-module"><b>${s.moduleDevices?.[m.key]||0}</b><span>${esc(m.name)}<br>BARK 实际接收设备</span></div>`).join('');
-  $('nav-push-count').textContent=s.users||0;
+  const navCount=$('nav-push-count');if(navCount)navCount.textContent=s.users||0;
   const bark=ch.bark||{},wx=ch.wechat||{},wc=ch.wecom||{};
   const mixed=x=>Number(x.healthy||0)>0&&Number(x.unhealthy||0)>0;
   $('bark-status').innerHTML=`<div class="row" style="gap:8px"><span class="tag ${bark.unhealthy?'r':(bark.healthy?'g':'gray')}">● ${mixed(bark)?'部分不通':(bark.healthy?'通畅':(bark.unhealthy?'不通':'未配置/关闭'))}</span><span class="muted">接入 ${bark.users||0} 人；通畅 ${bark.healthy||0}，不通 ${bark.unhealthy||0}，未配置/关闭 ${bark.unconfigured||0}</span></div>`;
@@ -4959,8 +5082,8 @@ function switchSendMode(mode){
   $('send-batch').classList.toggle('hidden',mode!=='batch');
 }
 document.querySelectorAll('#push-send-mode button').forEach(b=>b.onclick=()=>switchSendMode(b.dataset.mode));
-$('push-send-open').onclick=()=>openSendDrawer('single');
-$('send-modal').addEventListener('click',e=>{if(e.target.id==='send-modal')closeSendDrawer()});
+const pushSendOpenBtn=$('push-send-open');if(pushSendOpenBtn)pushSendOpenBtn.onclick=()=>openSendDrawer('single');
+$('send-modal')?.addEventListener('click',e=>{if(e.target.id==='send-modal')closeSendDrawer()});
 function fillSendUsers(){
   const users=(STATE.push&&STATE.push.users)||[];
   const el=$('push-send-user');if(!el)return;
@@ -5033,12 +5156,20 @@ function renderModuleTemplates(module){
     (e.placeholderDocs||[]).forEach(d=>{if(d&&d.key)docMap[d.key]=d.desc||''});
     const ph=(e.placeholders||[]).map(x=>`<div class="ph-item"><code>${esc(x)}</code>${docMap[x]?`<span>${esc(docMap[x])}</span>`:''}</div>`).join('');
     const evName={'meter:low':'低电量通知','meter:recharge':'充值提醒'}[e.key]||e.name;
-    return `<div class="tpl-row no-group" data-key="${esc(e.key)}">
-      <div><div class="ev-name">${esc(evName)}</div><div class="ph"><div class="ph-h">可用占位符</div>${ph}</div></div>
-      <div><div class="lbl">标题</div><input class="tpl-title" placeholder="{title}" value="${esc(t.title||'')}"></div>
-      <div><div class="lbl">正文</div><textarea class="tpl-body" placeholder="{body}">${esc(t.body||'')}</textarea></div>
-      <div class="tpl-act"><button class="btn ghost sm tpl-preview" data-key="${esc(e.key)}">预览</button><button class="btn ghost sm tpl-test" data-key="${esc(e.key)}">测试这条</button></div>
-      <div class="tpl-preview-box" data-preview="${esc(e.key)}"><div class="lbl">当前文案预览</div><div class="pv-title">${esc(e.previewTitle||e.sampleTitle||'')}</div><div class="pv-body">${esc(e.previewBody||e.sampleBody||'')}</div></div></div>`;
+    return `<div class="tpl-row tpl-card-v2 no-group" data-key="${esc(e.key)}">
+      <section class="tpl-meta-col">
+        <div class="ev-name">${esc(evName)}</div>
+        <div class="ph"><div class="ph-h">可用占位符与说明</div>${ph||'<span class="muted">无</span>'}</div>
+      </section>
+      <section class="tpl-edit-col">
+        <div class="field"><div class="lbl">标题模板</div><input class="tpl-title" placeholder="{title}" value="${esc(t.title||'')}"></div>
+        <div class="field"><div class="lbl">正文模板</div><textarea class="tpl-body" placeholder="{body}">${esc(t.body||'')}</textarea></div>
+      </section>
+      <section class="tpl-preview-col">
+        <div class="tpl-preview-box" data-preview="${esc(e.key)}"><div class="lbl">文案预览</div><div class="pv-title">${esc(e.previewTitle||e.sampleTitle||'')}</div><div class="pv-body">${esc(e.previewBody||e.sampleBody||'')}</div></div>
+      </section>
+      <section class="tpl-act tpl-actions-col"><button class="btn soft-test sm tpl-preview" data-key="${esc(e.key)}">预览</button><button class="btn soft-test sm tpl-test" data-key="${esc(e.key)}">测试这条</button></section>
+    </div>`;
   }).join('');
   host.innerHTML=`<div class="tpl-box"><div class="tpl-head"><span class="tpl-tip">所有通道共用这一套文案（BARK / 微信公众号 / 企业微信 / 微信机器人）</span></div>${rows}<div class="tpl-actions"><button class="btn primary save-tpl">保存本板块文案</button><span class="tpl-tip">保存后四个通道立即生效</span></div></div>`;
   host.querySelector('.save-tpl').onclick=()=>saveModuleTemplates(module);
@@ -5207,15 +5338,11 @@ function subsEventsFor(k,row){
   return Object.entries(evs).map(([key,val])=>[key,val||{}]);
 }
 function subsEventBlock(m,key,ev){
-  const rec=ev.recipients||{},mode=rec.mode||'admins';
-  const users=subsUserRows();
   const ex=ev.excludeChannels||[];
-  return `<div class="subs-event" data-sub-mod="${esc(m)}" data-sub-event="${esc(key)}">
-    <div class="subs-event-head">
-      <label class="chk"><input type="checkbox" class="sub-ev-enabled" ${ev.enabled!==false?'checked':''}> <b>${esc(subsEventLabel(key))}</b></label>
-      <span class="subtitle">${esc(subsEventDesc(key))}</span>
-    </div>
-    <div class="subs-event-grid">
+  const recipientBlock=m==='system'?'':(()=>{
+    const rec=ev.recipients||{},mode=rec.mode||'admins';
+    const users=subsUserRows();
+    return `<div class="subs-event-grid">
       <div class="field"><label>接收人</label>
         <select class="sub-ev-mode" onchange="subsEventModeChange('${esc(m)}','${esc(key)}')">
           <option value="admins" ${mode==='admins'?'selected':''}>仅管理员</option>
@@ -5223,13 +5350,18 @@ function subsEventBlock(m,key,ev){
           <option value="custom" ${mode==='custom'?'selected':''}>指定用户</option>
         </select>
       </div>
-      <div class="field"><label>排除通道</label>
-        <div>${SUBS_CHANNELS.map(([k,n])=>`<label class="chk"><input type="checkbox" class="sub-ev-exclude" value="${k}" ${ex.includes(k)?'checked':''}>${n}</label>`).join('')}</div>
-      </div>
     </div>
     <div class="subs-ev-custom ${mode==='custom'?'':'hidden'}" data-ev-custom="${esc(m)}|${esc(key)}">
       ${users.map(u=>`<label class="chk"><input type="checkbox" class="sub-ev-user" value="${esc(u.userToken)}" ${((rec.tokens||[]).includes(u.userToken))?'checked':''}>${esc(u.username||u.tokenMasked||'未命名')}${u.role==='admin'?' · 管理员':''}</label>`).join('')}
+    </div>`;
+  })();
+  return `<div class="subs-event" data-sub-mod="${esc(m)}" data-sub-event="${esc(key)}">
+    <div class="subs-event-head subs-event-inline">
+      <label class="chk subs-event-enable"><input type="checkbox" class="sub-ev-enabled" ${ev.enabled!==false?'checked':''}> <b>${esc(subsEventLabel(key))}</b></label>
+      <div class="subs-exclude-inline"><span>排除通道：</span>${SUBS_CHANNELS.map(([k,n])=>`<label class="chk"><input type="checkbox" class="sub-ev-exclude" value="${k}" ${ex.includes(k)?'checked':''}>${n}</label>`).join('')}</div>
     </div>
+    <div class="subtitle subs-event-desc">${esc(subsEventDesc(key))}</div>
+    ${recipientBlock}
   </div>`;
 }
 function subsReadinessBlock(k){
@@ -5245,11 +5377,16 @@ function subsReadinessBlock(k){
     }).join('')}
     </tbody></table></div></div>`;
 }
+let SUBS_ACTIVE_MODULE='system';
+function subsSwitchTab(k){SUBS_ACTIVE_MODULE=k;renderSubscriptions()}
 function renderSubscriptions(){
   const host=$('subs-list');if(!host)return;
   const subs=subsSettings();
   const master=$('subs-enabled');if(master)master.checked=subs.enabled!==false;
-  host.innerHTML=SUBS_MODULES.map(m=>{
+  if(!SUBS_MODULES.some(m=>m.key===SUBS_ACTIVE_MODULE))SUBS_ACTIVE_MODULE=SUBS_MODULES[0].key;
+  const tabBar=$('subs-tabs');
+  if(tabBar)tabBar.innerHTML=SUBS_MODULES.map(m=>`<button class="admin-tab ${SUBS_ACTIVE_MODULE===m.key?'on':''}" onclick="subsSwitchTab('${m.key}')">${esc(m.name)}</button>`).join('');
+  host.innerHTML=SUBS_MODULES.filter(m=>m.key===SUBS_ACTIVE_MODULE).map(m=>{
     const row=subsRow(m.key),rec=row.recipients||{},mode=rec.mode||'all';
     const users=subsUserRows();
     const last=subsLastDelivery(m.key);
@@ -5297,10 +5434,16 @@ function collectSubscriptions(){
       const key=el.dataset.subEvent;
       if(!key)return;
       const enabled=el.querySelector('.sub-ev-enabled')?.checked!==false;
-      const evMode=el.querySelector('.sub-ev-mode')?.value||'admins';
-      const evTokens=evMode==='custom'?Array.from(el.querySelectorAll('.sub-ev-user:checked')).map(x=>x.value):[];
       const exclude=Array.from(el.querySelectorAll('.sub-ev-exclude:checked')).map(x=>x.value);
-      events[key]={enabled,recipients:{mode:evMode,tokens:evTokens},excludeChannels:exclude};
+      const payload={enabled,excludeChannels:exclude};
+      if(m!=='system'){
+        const evMode=el.querySelector('.sub-ev-mode')?.value||'admins';
+        const evTokens=evMode==='custom'?Array.from(el.querySelectorAll('.sub-ev-user:checked')).map(x=>x.value):[];
+        payload.recipients={mode:evMode,tokens:evTokens};
+      }
+      // 系统子事件不展示独立接收人，统一使用板块主/备通道行接收人；
+      // 不传 recipients，后端合并时保留已有字段，避免旧配置被空值覆盖。
+      events[key]=payload;
     });
     modules[m.key]={enabled:row.enabled!==false,primary:$('sub-primary-'+m.key)?.value||row.primary,
       backup:$('sub-backup-'+m.key)?.value||'',recipients:{mode,tokens},events};
@@ -5364,17 +5507,35 @@ async function loadDeliveries(){
   if(badge){const bad=Number(d.bad||0);badge.textContent=bad>99?'99+':String(bad);badge.classList.toggle('hidden',bad===0)}
   renderDeliveryPanel();
 }
+function deliveryMembersHtml(members){
+  if(!members||!members.length)return '<span class="muted">—</span>';
+  return `<div class="delivery-users">${members.map(u=>{
+    const ok=u.result==='sent'||u.result==='fallback';
+    const cls=ok?'is-ok':'is-fail';
+    const reason=u.reason||(ok?'投递成功':'投递未成功');
+    return `<span class="delivery-user ${cls}" tabindex="0" data-reason="${esc(reason)}" aria-label="${esc(u.name)}：${esc(reason)}">${esc(u.name)}<span class="delivery-tip">${esc(reason)}</span></span>`;
+  }).join('')}</div>`;
+}
 function renderDeliveryPanel(){
-  const d=STATE.deliveries||{rows:[],total:0,bad:0};
+  const d=STATE.deliveries||{groups:[],rows:[],total:0,bad:0};
   const tb=$('subs-deliveries');if(!tb)return;
-  let rows=d.rows||[];
-  if(SUBS_DELIVERY_MODULE)rows=rows.filter(r=>r.module===SUBS_DELIVERY_MODULE);
-  tb.innerHTML=rows.length?rows.map(r=>{
-    const canFix=(r.result==='failed'||r.result==='skipped')&&r.ref;
-    const ops=canFix?`<button class="btn ghost sm" onclick="resendDelivery('${esc(r.ref)}')">补发</button> <button class="btn ghost sm danger" onclick="deleteDelivery('${esc(r.ref)}')">删除</button>`:'—';
-    return `<tr><td>${esc(subsDeliveryTime(r.at))}</td><td>${esc(r.username||r.tokenMasked||'—')}</td><td>${esc(subsName(r.module))}</td><td>${esc(r.title||r.type||'—')}</td><td class="muted">${esc(r.reason||r.error||'—')}</td><td>${subsStatusChip(r.result||r.status)}${r.robotFinal==='fallback'?' <span class="chip amber">机器人超时</span>':''}</td><td>${esc(subsChannelName(r.used))}${r.backupUsed?' → '+esc(subsChannelName(r.backupUsed)):''}</td><td>${ops}</td></tr>`
-  }).join(''):'<tr><td colspan="8" class="empty">没有记录</td></tr>';
-  const sum=$('subs-delivery-summary');if(sum)sum.textContent=`当前筛选 ${d.total||0} 条，全部 ${d.allTotal||0} 条，异常 ${d.bad||0} 条；本页显示 ${rows.length} 条。`;
+  let groups=d.groups||[];
+  if(SUBS_DELIVERY_MODULE)groups=groups.filter(r=>r.module===SUBS_DELIVERY_MODULE);
+  tb.innerHTML=groups.length?groups.map(r=>{
+    const failed=(r.members||[]).some(x=>x.result!=='sent'&&x.result!=='fallback');
+    const refs=(r.refs||[]).filter(Boolean);
+    const ops=refs.length?`<button class="btn ghost sm" onclick="resendDeliveryRefs(${JSON.stringify(refs).replace(/"/g,'&quot;')})">补发</button> <button class="btn ghost sm danger" onclick="deleteDeliveryRefs(${JSON.stringify(refs).replace(/"/g,'&quot;')})">删除</button>`:'—';
+    const content=(r.body||r.title||'—').trim();
+    return `<tr>
+      <td class="delivery-time">${esc(subsDeliveryTime(r.at))}<div class="delivery-module">${esc(subsName(r.module))}</div></td>
+      <td class="delivery-content"><div class="delivery-title">${esc(r.title||r.type||'通知')}</div><pre class="delivery-body">${esc(content)}</pre>${r.reason&&failed?`<div class="delivery-row-reason">${esc(r.reason)}</div>`:''}</td>
+      <td>${deliveryMembersHtml(r.members)}</td>
+      <td>${subsStatusChip(r.result||'')}${r.robotFinal==='fallback'?' <span class="chip amber">超时</span>':''}</td>
+      <td class="muted">${esc(subsChannelName(r.used))}${r.backupUsed?' → '+esc(subsChannelName(r.backupUsed)):''}</td>
+      <td><div class="row" style="gap:6px;flex-wrap:wrap">${ops}</div></td>
+    </tr>`
+  }).join(''):'<tr><td colspan="6" class="empty">没有记录</td></tr>';
+  const sum=$('subs-delivery-summary');if(sum)sum.textContent=`当前筛选 ${d.total||0} 条用户投递，聚合为 ${groups.length} 个事件；全部 ${d.allTotal||0} 条，异常 ${d.bad||0} 条。`;
   const mod=$('subs-delivery-module');if(mod&&mod.value!==SUBS_DELIVERY_MODULE)mod.value=SUBS_DELIVERY_MODULE;
   const bar=$('subs-delivery-filter');
   if(bar)bar.querySelectorAll('button').forEach(b=>b.classList.toggle('on',b.dataset.df===SUBS_DELIVERY_FILTER));
@@ -5395,6 +5556,26 @@ async function resendDelivery(ref){
     if(d.ok)loadDeliveries();
   }catch(e){toast('补发失败：'+(e.message||'网络错误'),true)}
 }
+async function deleteDeliveryRefs(refs){
+  const list=(refs||[]).filter(Boolean);
+  if(!list.length||!confirm('删除这个事件在各接收人名下的投递记录，订阅配置不受影响。确定删除？'))return;
+  let ok=0;
+  for(const ref of list){
+    try{const d=await api('/admin/api/push/deliveries/delete',{method:'POST',body:JSON.stringify({ref})});if(d.ok)ok++}catch(e){}
+  }
+  toast(ok?`已删除 ${ok} 条投递记录`:'删除失败',ok===0);
+  loadDeliveries();
+}
+async function resendDeliveryRefs(refs){
+  const list=(refs||[]).filter(Boolean);
+  if(!list.length||!confirm('按原内容向该事件的接收人补发一次，可能再次产生投递记录。继续？'))return;
+  let ok=0;
+  for(const ref of list){
+    try{const d=await api('/admin/api/push/deliveries/resend',{method:'POST',body:JSON.stringify({ref})});if(d.ok)ok++}catch(e){}
+  }
+  toast(ok?`已提交 ${ok} 条补发`:'补发失败',ok===0);
+  loadDeliveries();
+}
 function subsDeliveryFilter(mode){
   SUBS_DELIVERY_FILTER=['all','bad','delivered','skipped'].includes(mode)?mode:'all';
   const bar=$('subs-delivery-filter');
@@ -5405,6 +5586,12 @@ function subsDeliveryModule(v){
   SUBS_DELIVERY_MODULE=v||'';
   renderDeliveryPanel();
 }
+document.addEventListener('click',e=>{
+  const user=e.target.closest?.('.delivery-user');
+  if(!user)return;
+  document.querySelectorAll('.delivery-user.show-tip').forEach(x=>{if(x!==user)x.classList.remove('show-tip')});
+  user.classList.toggle('show-tip');
+});
 
 
 /* ============================================================
@@ -5459,6 +5646,7 @@ function renderFiles(){
       <label class="chk"><input type="checkbox" ${sel?'checked':''} ${x.locked?'disabled':''} onchange="filesSelect('${esc(x.path)}',this.checked)"></label>
       <span class="file-ico">${x.thumbUrl?`<img class="file-thumb" loading="lazy" src="${esc(x.thumbUrl)}" alt="">`:`<svg class="ico"><use href="#${filesIcon(x.type)}"/></svg>`}</span>
       <button class="file-name" onclick="${x.type==='dir'?`filesOpen('${esc(x.path)}')`:`filesPreview('${esc(x.path)}','${x.type}','${esc(x.name)}')`}">${esc(x.name)}</button>
+      <span class="file-comment" title="${esc(x.comment||'')}">${esc(x.comment||'—')}</span>
       <span class="file-type">${x.type==='dir'?'目录':esc(x.type)}</span>
       <span class="file-size">${x.type==='dir'?'—':esc(x.sizeText)}</span>
       <span class="file-time">${filesTime(x.mtime)}</span>
@@ -5623,6 +5811,38 @@ document.addEventListener('DOMContentLoaded', () => {
    机器人指令：场景 / 权限 / 触发词 / 执行功能
    ============================================================ */
 STATE.robotCommands = null;
+
+const WECOM_COMMANDS = [
+  {cmd:'开通', scene:'新房东接入', desc:'返回固定电表值守开通入口；已绑定账号时返回管理链接。'},
+  {cmd:'管理链接 / 电表链接 / 我的管理链接', scene:'已开通房东', desc:'重新获取当前微信对应的电表 H5 管理地址；旧链接被吊销时提示联系管理员。'},
+  {cmd:'我的电表', scene:'已绑定房东', desc:'返回电表管理入口和当前账号下的电表摘要。'},
+  {cmd:'查电表 + 户号', scene:'直接查询', desc:'按户号查询单块电表的最新读数与状态，例如“查电表 1-1154”。'},
+  {cmd:'直接查 + 户号', scene:'直接查询', desc:'“查电表”的兼容前缀，执行同一个查询动作。'},
+  {cmd:'电表管理 / 管理电表 / 电表入口', scene:'管理入口', desc:'打开电表清单、阈值、轮询设置等 H5 管理功能。'},
+  {cmd:'BD + 8位绑定码', scene:'网页授权', desc:'把当前企业微信身份与开通页生成的一次性激活流程绑定。'},
+  {cmd:'绑定 / 绑定码', scene:'绑定引导', desc:'返回开通入口和 BD 绑定码使用说明。'}
+];
+function renderWecomCommands(){
+  const tb=$('wecom-command-rows');if(!tb||tb.dataset.ready)return;
+  tb.dataset.ready='1';
+  tb.innerHTML=WECOM_COMMANDS.map(x=>`<tr>
+    <td><b>${esc(x.cmd)}</b></td>
+    <td><span class="tag a">${esc(x.scene)}</span></td>
+    <td class="muted">${esc(x.desc)}</td>
+    <td><span class="tag g">内置可用</span></td>
+  </tr>`).join('');
+}
+function switchRobotTab(name){
+  const key=name==='wecom'?'wecom':'robot';
+  document.querySelectorAll('#rc-tabs [data-rc-tab]').forEach(b=>b.classList.toggle('on',b.dataset.rcTab===key));
+  $('rc-pane-robot')?.classList.toggle('hidden',key!=='robot');
+  $('rc-pane-wecom')?.classList.toggle('hidden',key!=='wecom');
+  if(key==='wecom')renderWecomCommands();
+}
+document.addEventListener('click',e=>{
+  const tab=e.target.closest?.('#rc-tabs [data-rc-tab]');
+  if(tab)switchRobotTab(tab.dataset.rcTab);
+});
 
 function rcModeText(mode) {
   return ({exact:'整句匹配', contains:'包含即触发', prefix:'前缀+参数', regex_prefix:'前缀+参数'})[mode] || '整句匹配';

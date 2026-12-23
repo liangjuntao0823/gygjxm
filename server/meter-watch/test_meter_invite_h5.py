@@ -71,8 +71,8 @@ def test_invite_code_is_hashed_one_time_and_expires(env):
 def test_built_admin_console_embeds_invite_page():
     index = Path(__file__).resolve().parents[1] / "admin-console" / "admin_static" / "index.html"
     text = index.read_text(encoding="utf-8")
-    assert 'data-tab="meterInvite"' in text
-    assert 'id="panel-meterInvite"' in text
+    assert 'data-users-tab="invites"' in text
+    assert 'id="meter-invite-mount"' in text
     assert "/m/admin?embed=1" in text
 
 
@@ -593,7 +593,7 @@ def test_manage_link_command_without_binding_guides_onboarding(env):
     assert "/m/invite?claim=" not in result["reply"]
 
 
-def test_onboard_command_returns_signed_claim_and_skips_bd(env):
+def test_onboard_command_returns_fixed_markdown_entry_without_claim(env):
     _, _, svc = env
     result = svc.handle_wecom_inbound({
         "userId": "NewLandlordWx",
@@ -604,12 +604,9 @@ def test_onboard_command_returns_signed_claim_and_skips_bd(env):
 
     assert result["ok"] is True, result
     assert result["onboard"] is True
-    assert "http://meter.example/m/invite?claim=" in result["reply"]
-    assert "不需要再发送 BD" in result["reply"]
-    claim = result["reply"].split("claim=", 1)[1].splitlines()[0]
-    payload = svc.invites.verify_wecom_claim(claim)
-    assert payload["uid"] == "NewLandlordWx"
-    assert payload["name"] == "新房东"
+    assert result["msgtype"] == "markdown"
+    assert "[点击开通电表值守服务](http://meter.example/m/)" in result["reply"]
+    assert "/m/invite?claim=" not in result["reply"]
 
 
 def test_claim_can_attach_to_unused_invite(env):
@@ -818,8 +815,8 @@ def test_admin_html_has_chinese_status_delete_and_copy_actions():
     assert "dThreshold" not in body and "dPollMode" not in body
     assert "dInterval" not in body and "dLowAlert" not in body
     # Python 普通三引号里的 \n 会变成真实换行并截断 JS 单引号字符串，曾导致整页按钮失效。
-    assert "事件记录。删除前服务端会自动备份" in body
-    assert "事件记录。\n删除前" not in body
+    assert "推送/投递记录会保留" in body
+    assert "删除前服务端会自动备份" not in body
 
 
 def test_manage_html_has_real_bind_unbind_actions():
@@ -946,7 +943,9 @@ def test_delete_invite_cascade_removes_tenant_state_and_events(env):
     assert token not in store.load_state_doc().get("tenants", {})
     assert svc.events.list(token) == []
     assert svc.invites.get(rec["id"]) is None
-    assert Path(result["backup"]).exists()
+    assert result["deliveryRecordsKept"] is True
+    assert "backup" not in result
+    assert not (store.home / "delete-backups").exists()
 
 
 def test_app_wecom_user_gets_app_only_reply_without_manage_link(env):

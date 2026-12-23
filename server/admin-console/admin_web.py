@@ -109,6 +109,58 @@ def _send_inline_file(handler: Any, status: int, body: bytes, filename: str,
     handler.wfile.write(payload)
 
 
+def _send_media_file(handler: Any, path: Path, filename: str, content_type: str,
+                    inline: bool) -> None:
+    """流式发送下载/预览文件；视频支持 Range，避免整文件读入内存和大文件 413/超时。"""
+    total = path.stat().st_size
+    start, end = 0, max(0, total - 1)
+    partial = False
+    range_header = handler.headers.get("Range", "")
+    if inline and range_header.startswith("bytes=") and total > 0:
+        try:
+            spec = range_header[len("bytes="):].split(",", 1)[0]
+            a, _, b = spec.partition("-")
+            if a:
+                start = int(a)
+                end = int(b) if b else total - 1
+            elif b:
+                start = max(0, total - int(b))
+                end = total - 1
+            if 0 <= start <= end < total:
+                partial = True
+                end = min(end, total - 1)
+            else:
+                start, end = 0, total - 1
+        except Exception:
+            start, end, partial = 0, total - 1, False
+
+    length = end - start + 1 if total else 0
+    disposition = "inline" if inline else "attachment"
+    handler.send_response(206 if partial else 200)
+    handler.send_header("Content-Type", content_type)
+    handler.send_header("Content-Length", str(length))
+    handler.send_header("Accept-Ranges", "bytes")
+    if partial:
+        handler.send_header("Content-Range", f"bytes {start}-{end}/{total}")
+    handler.send_header(
+        "Content-Disposition",
+        f"{disposition}; filename*=UTF-8''{urllib.parse.quote(filename)}")
+    handler.send_header("Cache-Control", "private, max-age=300")
+    handler.end_headers()
+
+    if handler.command == "HEAD" or length == 0:
+        return
+    with path.open("rb") as fh:
+        fh.seek(start)
+        remaining = length
+        while remaining > 0:
+            chunk = fh.read(min(1024 * 1024, remaining))
+            if not chunk:
+                break
+            handler.wfile.write(chunk)
+            remaining -= len(chunk)
+
+
 def _read_body(handler: Any) -> dict[str, Any]:
     # 每个请求体只读取一次：POST 路由统一预读后，各业务分支再取时直接复用缓存。
     # 否则 keep-alive 连接里残留的 "{}" 会被下一次请求行拼成 "{}GET ..."，触发 501。
@@ -841,9 +893,8 @@ def route_request(handler: Any, method: str, path: str, admin: Any) -> bool:
         if not res.get("ok"):
             _send_json(handler, 403 if res.get("error") == "locked" else 404, res)
             return True
-        try:
-            body = Path(res["path"]).read_bytes()
-        except OSError:
+        file_path = Path(res["path"])
+        if not file_path.is_file():
             _send_json(handler, 404, {"ok": False, "error": "read_failed"})
             return True
         try:
@@ -851,10 +902,10 @@ def route_request(handler: Any, method: str, path: str, admin: Any) -> bool:
                              rel[:240])
         except Exception:
             pass
-        if inline:
-            _send_inline_file(handler, 200, body, res["name"], res["mime"])
-        else:
-            _send_file(handler, 200, body, res["name"], res["mime"])
+        try:
+            _send_media_file(handler, file_path, res["name"], res["mime"], inline)
+        except (BrokenPipeError, ConnectionResetError):
+            pass
         return True
 
     # ---- 推送中心 ----

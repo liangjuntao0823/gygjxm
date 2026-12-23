@@ -273,6 +273,11 @@ window.addEventListener('hashchange',()=>{
 });
 function activateTab(tab,params={},fromHash=false){
   if(!PAGE_META[tab])tab='dashboard';
+  if(tab==='meterInvite'){
+    activateTab('users',params,fromHash);
+    switchUsersTab('invites');
+    return;
+  }
   STATE.currentTab=tab;
   if(tab==='reminders')STATE.remindersBoard=params.board||STATE.remindersBoard||'business';
   document.querySelectorAll('.nav-item[data-tab]').forEach(b=>{
@@ -287,7 +292,7 @@ function activateTab(tab,params={},fromHash=false){
   $('sidebar').classList.remove('open');
   switch(tab){
     case 'dashboard':loadDashboard();break;
-    case 'house':applyHouseParams(params);loadHouses();break;
+    case 'house':applyHouseParams(params);loadHouses();loadHouseUsersLite(true);break;
     case 'insight':loadInsight();break;
     case 'reminders':switchBoard(STATE.remindersBoard);break;
     case 'mahjong':loadMahjong();break;
@@ -308,7 +313,7 @@ function activateTab(tab,params={},fromHash=false){
 function refreshCurrent(){
   switch(STATE.currentTab){
     case 'dashboard':loadDashboard();break;
-    case 'house':loadHouses();break;
+    case 'house':loadHouses();loadHouseUsersLite(true);break;
     case 'insight':loadInsight();break;
     case 'reminders':loadBoard(STATE.remindersBoard);break;
     case 'mahjong':loadMahjong();break;
@@ -326,9 +331,23 @@ function refreshCurrent(){
   }
 }
 
+function switchUsersTab(name){
+  const key=name==='invites'?'invites':'accounts';
+  document.querySelectorAll('#users-tabs [data-users-tab]').forEach(b=>b.classList.toggle('on',b.dataset.usersTab===key));
+  $('users-pane-accounts')?.classList.toggle('hidden',key!=='accounts');
+  $('users-pane-invites')?.classList.toggle('hidden',key!=='invites');
+  if(key==='invites')loadMeterInvite();
+}
+document.addEventListener('click',e=>{
+  const tab=e.target.closest?.('#users-tabs [data-users-tab]');
+  if(tab)switchUsersTab(tab.dataset.usersTab);
+});
 function loadMeterInvite(){
   const frame=$('meter-invite-frame');
+  const mount=$('meter-invite-mount');
   if(!frame)return;
+  if(mount&&frame.parentElement!==mount)mount.appendChild(frame);
+  frame.classList.add('embedded');
   if(!frame.dataset.loaded){
     frame.dataset.loaded='1';
     frame.src=frame.dataset.src||'/m/admin?embed=1';
@@ -340,9 +359,6 @@ function reloadMeterInvite(){
   loadMeterInvite();
   try{frame.contentWindow?.location.reload()}catch(e){frame.src=frame.dataset.src||'/m/admin?embed=1'}
 }
-document.addEventListener('click',e=>{
-  if(e.target.closest('#meter-invite-refresh'))reloadMeterInvite();
-});
 
 /* ---------- 工作台 ---------- */
 async function loadDashboard(){
