@@ -483,8 +483,15 @@
           </div>
           <div id="rc-pane-wecom" class="hidden">
             <div class="card">
-              <div class="card-head"><div class="card-title"><b>企业微信指令清单</b><span>当前由电表值守服务内置处理；这里先按机器人指令清单形式集中展示实际可用入口</span></div><span class="chip green">线上生效</span></div>
-              <div class="table-wrap" style="margin-top:12px"><table class="command-readonly-table"><thead><tr><th style="width:170px">触发指令</th><th style="width:130px">使用场景</th><th>执行动作</th><th style="width:120px">状态</th></tr></thead><tbody id="wecom-command-rows"></tbody></table></div>
+              <div class="card-head"><div class="card-title"><b>企业微信指令清单</b><span>修改触发词或停用后，下一条企微消息立即按新配置识别；实际业务功能不变</span></div><span class="chip green">线上生效</span></div>
+              <div class="hint-box" style="margin-top:12px">带参数指令只修改前缀，后面的电表户号仍按原格式发送；BD 绑定码属于固定安全格式，只能启停，不能改格式。</div>
+              <div id="wc-groups" style="margin-top:12px"></div>
+              <div class="row" style="margin-top:14px">
+                <button class="btn primary" id="wc-save">保存全部</button>
+                <button class="btn ghost" id="wc-reset-all">全部恢复默认</button>
+                <button class="btn ghost" id="wc-refresh">刷新</button>
+                <span id="wc-result" class="subtitle"></span>
+              </div>
               <p class="subtitle" style="margin-top:10px">说明：企业微信指令与电表公众号查询身份、邀请开通和值守账户绑定联动；删除用户或邀请授权后会停止对应查询能力。</p>
             </div>
           </div>

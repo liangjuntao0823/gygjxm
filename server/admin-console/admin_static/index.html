@@ -1241,19 +1241,21 @@ tbody td .subtitle{font-size:9.5px;color:var(--faint);margin-top:2px}
 @media(max-width:1100px){#panel-push .channel-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
 
 /* 订阅：事件勾选与排除通道同一行 */
-.subs-event-inline{display:flex;align-items:flex-start;justify-content:space-between;gap:14px;flex-wrap:wrap}
-.subs-event-enable{font-size:15px}
-.subs-exclude-inline{display:flex;align-items:center;gap:8px;flex-wrap:wrap;color:var(--muted);font-size:13px}
+.subs-event-inline{display:flex;align-items:center;justify-content:flex-start;gap:18px;flex-wrap:wrap}
+.subs-event-enable{font-size:15px;margin:0;flex:0 0 auto}
+.subs-exclude-inline{display:flex;align-items:center;gap:8px;flex-wrap:wrap;color:var(--muted);font-size:13px;margin:0}
 .subs-exclude-inline .chk{font-weight:600}
 .subs-event-desc{margin:7px 0 0;line-height:1.6}
 
 /* 通知模板四列卡片 */
-#panel-notify .tpl-card-v2{display:grid!important;grid-template-columns:minmax(220px,260px) minmax(280px,1.15fr) minmax(260px,1fr) 112px;gap:16px;align-items:stretch;padding:18px;border:1px solid var(--line);border-radius:16px;background:var(--card,#fff);margin-bottom:14px}
-.tpl-meta-col .ev-name{font-size:16px;font-weight:900;margin-bottom:10px}
-.tpl-meta-col .ph{max-height:none;overflow:visible}
-.tpl-meta-col .ph-item{display:block;padding:8px 0;border-bottom:1px dashed var(--line);font-size:13px;line-height:1.55}
-.tpl-meta-col .ph-item code{font-size:12px;word-break:break-all}
-.tpl-meta-col .ph-item span{display:block;color:var(--muted);margin-top:3px}
+#panel-notify .tpl-card-v2{display:grid!important;grid-template-columns:minmax(280px,330px) minmax(300px,1.05fr) minmax(300px,1fr) 112px;gap:18px;align-items:stretch;padding:20px;border:1px solid var(--line);border-radius:16px;background:var(--card,#fff);margin-bottom:14px}
+.tpl-meta-col{min-width:0}
+.tpl-meta-col .ev-name{font-size:17px;font-weight:900;margin-bottom:10px;line-height:1.35}
+.tpl-meta-col .ph{max-height:none!important;overflow:visible!important;margin:0}
+.tpl-meta-col .ph-h{font-size:12px!important;margin-bottom:8px}
+.tpl-meta-col .ph-item{display:block!important;max-width:100%;padding:8px 0;border-bottom:1px dashed var(--line);font-size:13px;line-height:1.6;white-space:normal;overflow:visible;text-overflow:clip}
+.tpl-meta-col .ph-item code{display:inline-block;font-size:12.5px;word-break:break-all;white-space:normal}
+.tpl-meta-col .ph-item span{display:block!important;max-width:100%;color:var(--muted);margin-top:4px;font-size:12.5px;line-height:1.6;white-space:normal!important;overflow:visible!important;text-overflow:clip!important}
 .tpl-edit-col{display:grid;grid-template-rows:auto 1fr;gap:10px;min-width:0}
 .tpl-edit-col .tpl-body{min-height:132px;resize:vertical;line-height:1.6}
 .tpl-preview-col{min-width:0}
@@ -1449,7 +1451,7 @@ tbody td .subtitle{font-size:9.5px;color:var(--faint);margin-top:2px}
           <span class="dot" id="side-dot"></span>
           <div class="st"><b id="side-status">正在读取服务状态…</b><span id="side-services">meter-watch · nginx · relay</span></div>
         </div>
-        <div class="side-version">管理后台 v1.6</div>
+        <div class="side-version">管理后台 v1.7</div>
         <button class="side-user" id="side-user" title="账号菜单">
           <span class="avatar" id="side-avatar">涛</span>
           <span class="side-user-txt"><b id="side-name">涛</b><span id="side-role">管理员</span></span>
@@ -1786,8 +1788,15 @@ tbody td .subtitle{font-size:9.5px;color:var(--faint);margin-top:2px}
           </div>
           <div id="rc-pane-wecom" class="hidden">
             <div class="card">
-              <div class="card-head"><div class="card-title"><b>企业微信指令清单</b><span>当前由电表值守服务内置处理；这里先按机器人指令清单形式集中展示实际可用入口</span></div><span class="chip green">线上生效</span></div>
-              <div class="table-wrap" style="margin-top:12px"><table class="command-readonly-table"><thead><tr><th style="width:170px">触发指令</th><th style="width:130px">使用场景</th><th>执行动作</th><th style="width:120px">状态</th></tr></thead><tbody id="wecom-command-rows"></tbody></table></div>
+              <div class="card-head"><div class="card-title"><b>企业微信指令清单</b><span>修改触发词或停用后，下一条企微消息立即按新配置识别；实际业务功能不变</span></div><span class="chip green">线上生效</span></div>
+              <div class="hint-box" style="margin-top:12px">带参数指令只修改前缀，后面的电表户号仍按原格式发送；BD 绑定码属于固定安全格式，只能启停，不能改格式。</div>
+              <div id="wc-groups" style="margin-top:12px"></div>
+              <div class="row" style="margin-top:14px">
+                <button class="btn primary" id="wc-save">保存全部</button>
+                <button class="btn ghost" id="wc-reset-all">全部恢复默认</button>
+                <button class="btn ghost" id="wc-refresh">刷新</button>
+                <span id="wc-result" class="subtitle"></span>
+              </div>
               <p class="subtitle" style="margin-top:10px">说明：企业微信指令与电表公众号查询身份、邀请开通和值守账户绑定联动；删除用户或邀请授权后会停止对应查询能力。</p>
             </div>
           </div>
@@ -5811,33 +5820,85 @@ document.addEventListener('DOMContentLoaded', () => {
    机器人指令：场景 / 权限 / 触发词 / 执行功能
    ============================================================ */
 STATE.robotCommands = null;
+STATE.robotTab = 'robot';
 
-const WECOM_COMMANDS = [
-  {cmd:'开通', scene:'新房东接入', desc:'返回固定电表值守开通入口；已绑定账号时返回管理链接。'},
-  {cmd:'管理链接 / 电表链接 / 我的管理链接', scene:'已开通房东', desc:'重新获取当前微信对应的电表 H5 管理地址；旧链接被吊销时提示联系管理员。'},
-  {cmd:'我的电表', scene:'已绑定房东', desc:'返回电表管理入口和当前账号下的电表摘要。'},
-  {cmd:'查电表 + 户号', scene:'直接查询', desc:'按户号查询单块电表的最新读数与状态，例如“查电表 1-1154”。'},
-  {cmd:'直接查 + 户号', scene:'直接查询', desc:'“查电表”的兼容前缀，执行同一个查询动作。'},
-  {cmd:'电表管理 / 管理电表 / 电表入口', scene:'管理入口', desc:'打开电表清单、阈值、轮询设置等 H5 管理功能。'},
-  {cmd:'BD + 8位绑定码', scene:'网页授权', desc:'把当前企业微信身份与开通页生成的一次性激活流程绑定。'},
-  {cmd:'绑定 / 绑定码', scene:'绑定引导', desc:'返回开通入口和 BD 绑定码使用说明。'}
-];
-function renderWecomCommands(){
-  const tb=$('wecom-command-rows');if(!tb||tb.dataset.ready)return;
-  tb.dataset.ready='1';
-  tb.innerHTML=WECOM_COMMANDS.map(x=>`<tr>
-    <td><b>${esc(x.cmd)}</b></td>
-    <td><span class="tag a">${esc(x.scene)}</span></td>
-    <td class="muted">${esc(x.desc)}</td>
-    <td><span class="tag g">内置可用</span></td>
-  </tr>`).join('');
+STATE.wecomCommands = null;
+function wcRow(c){
+  const readonly = !c.editable;
+  const aliases = (c.aliases || []).join('，');
+  const modeText = c.mode === 'prefix' ? '前缀+电表户号' : (c.mode === 'code' ? '固定绑定码格式' : '整句匹配');
+  return `<div class="rc-row" data-wc-id="${esc(c.id)}" data-editable="${c.editable ? 1 : 0}">
+    <div>
+      <div class="rc-cmd-title"><b>${esc(c.title)}</b><span class="rc-scene">${esc(c.scene || '')}</span>${readonly ? '<span class="rc-tag">格式固定</span>' : ''}</div>
+      <div class="rc-cmd-desc">${esc(c.description || '')}${c.argsHint ? ' · 示例：' + esc(c.argsHint) : ''}<br>${modeText}${readonly ? '' : ' · 逗号分隔多个触发词'}</div>
+    </div>
+    ${readonly
+      ? `<div class="rc-alias" style="display:flex;align-items:center;color:var(--muted)">${esc(aliases)}</div>`
+      : `<input class="rc-alias wc-alias" value="${esc(aliases)}" placeholder="至少一个触发词" maxlength="240">`}
+    <label class="rc-toggle"><input type="checkbox" class="wc-enabled" ${c.enabled ? 'checked' : ''}> 启用</label>
+    <div class="rc-row-actions">${readonly ? '<span class="subtitle">不可改词</span>' : `<button data-wc-reset="${esc(c.id)}">恢复默认</button>`}</div>
+  </div>`;
+}
+function renderWecomCommands(d){
+  STATE.wecomCommands = d || STATE.wecomCommands;
+  const box=$('wc-groups');
+  if(!box || !STATE.wecomCommands) return;
+  const commands = STATE.wecomCommands.commands || [];
+  box.innerHTML = `<div class="rc-group"><div class="rc-group-head"><b>企业微信会话指令</b><span>开通、管理链接、电表直查和 BD 绑定</span></div>${commands.map(wcRow).join('')}</div>`;
+}
+function wcCollect(){
+  const commands={};
+  document.querySelectorAll('#wc-groups .rc-row').forEach(row=>{
+    const id=row.dataset.wcId;
+    const input=row.querySelector('.wc-alias');
+    const enabled=row.querySelector('.wc-enabled');
+    commands[id]={enabled:!!(enabled&&enabled.checked)};
+    if(input) commands[id].aliases=input.value.split(/[，,]/).map(x=>x.trim()).filter(Boolean);
+  });
+  return {commands};
+}
+async function loadWecomCommands(){
+  try{
+    renderWecomCommands(await api('/admin/api/meter-invites/wecom-commands'));
+  }catch(e){ toast('企业微信指令读取失败：'+e.message,true); }
+}
+async function wcSave(){
+  const result=$('wc-result');
+  if(result) result.textContent='保存中…';
+  try{
+    const d=await api('/admin/api/meter-invites/wecom-commands/save',{method:'POST',body:JSON.stringify(wcCollect())});
+    renderWecomCommands(d);
+    toast('企业微信指令已保存');
+    if(result) result.textContent='已保存，下一条消息立即生效';
+  }catch(e){
+    if(result) result.textContent='';
+    toast('保存失败：'+e.message,true);
+  }
+}
+async function wcReset(id){
+  if(!confirm(id?'恢复这条企业微信指令的默认触发词？':'全部企业微信指令恢复默认触发词？')) return;
+  try{
+    const d=await api('/admin/api/meter-invites/wecom-commands/reset',{method:'POST',body:JSON.stringify(id?{id}:{})});
+    renderWecomCommands(d);
+    toast('已恢复默认');
+  }catch(e){ toast('恢复失败：'+e.message,true); }
+}
+function bindWecomCommands(){
+  $('wc-save')?.addEventListener('click',wcSave);
+  $('wc-refresh')?.addEventListener('click',loadWecomCommands);
+  $('wc-reset-all')?.addEventListener('click',()=>wcReset(''));
+  $('wc-groups')?.addEventListener('click',e=>{
+    const btn=e.target.closest('[data-wc-reset]');
+    if(btn) wcReset(btn.dataset.wcReset);
+  });
 }
 function switchRobotTab(name){
   const key=name==='wecom'?'wecom':'robot';
+  STATE.robotTab=key;
   document.querySelectorAll('#rc-tabs [data-rc-tab]').forEach(b=>b.classList.toggle('on',b.dataset.rcTab===key));
   $('rc-pane-robot')?.classList.toggle('hidden',key!=='robot');
   $('rc-pane-wecom')?.classList.toggle('hidden',key!=='wecom');
-  if(key==='wecom')renderWecomCommands();
+  if(key==='wecom' && !STATE.wecomCommands) loadWecomCommands();
 }
 document.addEventListener('click',e=>{
   const tab=e.target.closest?.('#rc-tabs [data-rc-tab]');
@@ -5933,11 +5994,12 @@ async function rcReset(id) {
   } catch (e) { toast('恢复失败：' + e.message, true); }
 }
 function bindRobotCommands(){
+  bindWecomCommands();
   const refresh = $('rc-refresh'), save = $('rc-save'), save2 = $('rc-save-2'), resetAll = $('rc-reset-all');
-  if (refresh) refresh.onclick = loadRobotCommands;
-  if (save) save.onclick = rcSave;
+  if (refresh) refresh.onclick = () => STATE.robotTab === 'wecom' ? loadWecomCommands() : loadRobotCommands();
+  if (save) save.onclick = () => STATE.robotTab === 'wecom' ? wcSave() : rcSave();
   if (save2) save2.onclick = rcSave;
-  if (resetAll) resetAll.onclick = () => rcReset('');
+  if (resetAll) resetAll.onclick = () => STATE.robotTab === 'wecom' ? wcReset('') : rcReset('');
   const groups = $('rc-groups');
   if (groups) groups.onclick = (e) => {
     const btn = e.target.closest('[data-rc-reset]');

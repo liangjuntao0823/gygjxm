@@ -2,33 +2,85 @@
    机器人指令：场景 / 权限 / 触发词 / 执行功能
    ============================================================ */
 STATE.robotCommands = null;
+STATE.robotTab = 'robot';
 
-const WECOM_COMMANDS = [
-  {cmd:'开通', scene:'新房东接入', desc:'返回固定电表值守开通入口；已绑定账号时返回管理链接。'},
-  {cmd:'管理链接 / 电表链接 / 我的管理链接', scene:'已开通房东', desc:'重新获取当前微信对应的电表 H5 管理地址；旧链接被吊销时提示联系管理员。'},
-  {cmd:'我的电表', scene:'已绑定房东', desc:'返回电表管理入口和当前账号下的电表摘要。'},
-  {cmd:'查电表 + 户号', scene:'直接查询', desc:'按户号查询单块电表的最新读数与状态，例如“查电表 1-1154”。'},
-  {cmd:'直接查 + 户号', scene:'直接查询', desc:'“查电表”的兼容前缀，执行同一个查询动作。'},
-  {cmd:'电表管理 / 管理电表 / 电表入口', scene:'管理入口', desc:'打开电表清单、阈值、轮询设置等 H5 管理功能。'},
-  {cmd:'BD + 8位绑定码', scene:'网页授权', desc:'把当前企业微信身份与开通页生成的一次性激活流程绑定。'},
-  {cmd:'绑定 / 绑定码', scene:'绑定引导', desc:'返回开通入口和 BD 绑定码使用说明。'}
-];
-function renderWecomCommands(){
-  const tb=$('wecom-command-rows');if(!tb||tb.dataset.ready)return;
-  tb.dataset.ready='1';
-  tb.innerHTML=WECOM_COMMANDS.map(x=>`<tr>
-    <td><b>${esc(x.cmd)}</b></td>
-    <td><span class="tag a">${esc(x.scene)}</span></td>
-    <td class="muted">${esc(x.desc)}</td>
-    <td><span class="tag g">内置可用</span></td>
-  </tr>`).join('');
+STATE.wecomCommands = null;
+function wcRow(c){
+  const readonly = !c.editable;
+  const aliases = (c.aliases || []).join('，');
+  const modeText = c.mode === 'prefix' ? '前缀+电表户号' : (c.mode === 'code' ? '固定绑定码格式' : '整句匹配');
+  return `<div class="rc-row" data-wc-id="${esc(c.id)}" data-editable="${c.editable ? 1 : 0}">
+    <div>
+      <div class="rc-cmd-title"><b>${esc(c.title)}</b><span class="rc-scene">${esc(c.scene || '')}</span>${readonly ? '<span class="rc-tag">格式固定</span>' : ''}</div>
+      <div class="rc-cmd-desc">${esc(c.description || '')}${c.argsHint ? ' · 示例：' + esc(c.argsHint) : ''}<br>${modeText}${readonly ? '' : ' · 逗号分隔多个触发词'}</div>
+    </div>
+    ${readonly
+      ? `<div class="rc-alias" style="display:flex;align-items:center;color:var(--muted)">${esc(aliases)}</div>`
+      : `<input class="rc-alias wc-alias" value="${esc(aliases)}" placeholder="至少一个触发词" maxlength="240">`}
+    <label class="rc-toggle"><input type="checkbox" class="wc-enabled" ${c.enabled ? 'checked' : ''}> 启用</label>
+    <div class="rc-row-actions">${readonly ? '<span class="subtitle">不可改词</span>' : `<button data-wc-reset="${esc(c.id)}">恢复默认</button>`}</div>
+  </div>`;
+}
+function renderWecomCommands(d){
+  STATE.wecomCommands = d || STATE.wecomCommands;
+  const box=$('wc-groups');
+  if(!box || !STATE.wecomCommands) return;
+  const commands = STATE.wecomCommands.commands || [];
+  box.innerHTML = `<div class="rc-group"><div class="rc-group-head"><b>企业微信会话指令</b><span>开通、管理链接、电表直查和 BD 绑定</span></div>${commands.map(wcRow).join('')}</div>`;
+}
+function wcCollect(){
+  const commands={};
+  document.querySelectorAll('#wc-groups .rc-row').forEach(row=>{
+    const id=row.dataset.wcId;
+    const input=row.querySelector('.wc-alias');
+    const enabled=row.querySelector('.wc-enabled');
+    commands[id]={enabled:!!(enabled&&enabled.checked)};
+    if(input) commands[id].aliases=input.value.split(/[，,]/).map(x=>x.trim()).filter(Boolean);
+  });
+  return {commands};
+}
+async function loadWecomCommands(){
+  try{
+    renderWecomCommands(await api('/admin/api/meter-invites/wecom-commands'));
+  }catch(e){ toast('企业微信指令读取失败：'+e.message,true); }
+}
+async function wcSave(){
+  const result=$('wc-result');
+  if(result) result.textContent='保存中…';
+  try{
+    const d=await api('/admin/api/meter-invites/wecom-commands/save',{method:'POST',body:JSON.stringify(wcCollect())});
+    renderWecomCommands(d);
+    toast('企业微信指令已保存');
+    if(result) result.textContent='已保存，下一条消息立即生效';
+  }catch(e){
+    if(result) result.textContent='';
+    toast('保存失败：'+e.message,true);
+  }
+}
+async function wcReset(id){
+  if(!confirm(id?'恢复这条企业微信指令的默认触发词？':'全部企业微信指令恢复默认触发词？')) return;
+  try{
+    const d=await api('/admin/api/meter-invites/wecom-commands/reset',{method:'POST',body:JSON.stringify(id?{id}:{})});
+    renderWecomCommands(d);
+    toast('已恢复默认');
+  }catch(e){ toast('恢复失败：'+e.message,true); }
+}
+function bindWecomCommands(){
+  $('wc-save')?.addEventListener('click',wcSave);
+  $('wc-refresh')?.addEventListener('click',loadWecomCommands);
+  $('wc-reset-all')?.addEventListener('click',()=>wcReset(''));
+  $('wc-groups')?.addEventListener('click',e=>{
+    const btn=e.target.closest('[data-wc-reset]');
+    if(btn) wcReset(btn.dataset.wcReset);
+  });
 }
 function switchRobotTab(name){
   const key=name==='wecom'?'wecom':'robot';
+  STATE.robotTab=key;
   document.querySelectorAll('#rc-tabs [data-rc-tab]').forEach(b=>b.classList.toggle('on',b.dataset.rcTab===key));
   $('rc-pane-robot')?.classList.toggle('hidden',key!=='robot');
   $('rc-pane-wecom')?.classList.toggle('hidden',key!=='wecom');
-  if(key==='wecom')renderWecomCommands();
+  if(key==='wecom' && !STATE.wecomCommands) loadWecomCommands();
 }
 document.addEventListener('click',e=>{
   const tab=e.target.closest?.('#rc-tabs [data-rc-tab]');
@@ -124,11 +176,12 @@ async function rcReset(id) {
   } catch (e) { toast('恢复失败：' + e.message, true); }
 }
 function bindRobotCommands(){
+  bindWecomCommands();
   const refresh = $('rc-refresh'), save = $('rc-save'), save2 = $('rc-save-2'), resetAll = $('rc-reset-all');
-  if (refresh) refresh.onclick = loadRobotCommands;
-  if (save) save.onclick = rcSave;
+  if (refresh) refresh.onclick = () => STATE.robotTab === 'wecom' ? loadWecomCommands() : loadRobotCommands();
+  if (save) save.onclick = () => STATE.robotTab === 'wecom' ? wcSave() : rcSave();
   if (save2) save2.onclick = rcSave;
-  if (resetAll) resetAll.onclick = () => rcReset('');
+  if (resetAll) resetAll.onclick = () => STATE.robotTab === 'wecom' ? wcReset('') : rcReset('');
   const groups = $('rc-groups');
   if (groups) groups.onclick = (e) => {
     const btn = e.target.closest('[data-rc-reset]');

@@ -2546,11 +2546,45 @@ class HubRuntime:
 
     # 后台每个板块可编辑的推送事件（固定清单，不依赖历史事件是否出现过）。
     ADMIN_EVENT_CATALOG: tuple[dict[str, Any], ...] = (
-        # 服务器备份的标题/正文在后台「定向推送 → 服务器数据备份通知」单独编辑，
-        # 这里不重复放，避免两套模板叠加。
-        {"module": "system", "name": "通道", "events": (
+        # 备份默认文案仍由 backupNotify 保存；这里暴露统一模板入口和真实占位符，
+        # 未配置统一模板时继续使用 backupNotify 的标题/正文。
+        {"module": "system", "name": "系统通知", "events": (
+            {"event": "robot_offline", "name": "机器人掉线",
+             "placeholderDocs": {
+                 "{title}": "机器人掉线通知原始标题",
+                 "{body}": "机器人掉线时间、最近拉取时间、积压消息等完整正文",
+             }},
+            {"event": "robot_online", "name": "机器人恢复",
+             "placeholderDocs": {
+                 "{title}": "机器人恢复通知原始标题",
+                 "{body}": "掉线持续时间、最近拉取时间和恢复说明",
+             }},
+            {"event": "disk_low", "name": "磁盘余量不足",
+             "placeholderDocs": {
+                 "{title}": "服务器磁盘告警原始标题",
+                 "{body}": "磁盘剩余比例、容量和处理提示",
+             }},
+            {"event": "backup_failed", "name": "数据库备份失败",
+             "placeholderDocs": {
+                 "{title}": "备份失败原始标题",
+                 "{body}": "备份文件、失败原因和处理提示",
+             }},
+            {"event": "backup", "name": "备份完成",
+             "placeholders": ("{file}", "{size}", "{houses}", "{ledger}",
+                               "{media}", "{rows}", "{mode}"),
+             "placeholderDocs": {
+                 "{title}": "备份完成通知标题",
+                 "{body}": "备份完成通知正文；未自定义时使用备份通知设置中的正文",
+                 "{file}": "备份文件名",
+                 "{size}": "备份文件大小",
+                 "{houses}": "房源记录数",
+                 "{ledger}": "账本事件数",
+                 "{media}": "媒体记录数",
+                 "{rows}": "三类数据库记录总数",
+                 "{mode}": "自动 / 手动 / 测试",
+             }},
+            {"event": "admin_custom", "name": "管理员自定义通知"},
             {"event": "test", "name": "通道测试"},
-            {"event": "admin_custom", "name": "管理员通知"},
         )},
         {"module": "meter", "name": "电表", "events": (
             {"event": "low", "name": "低电量通知",
@@ -3456,8 +3490,10 @@ class HubRuntime:
         sent = 0
         for token in valid:
             try:
+                dispatch_data = {"backup": name, "test": bool(test)}
+                dispatch_data.update(vars_map)
                 res = self.dispatch(token, "system", "backup", title, body,
-                                    data={"backup": name, "test": bool(test)})
+                                    data=dispatch_data)
             except Exception as e:  # 单个用户失败不影响其他接收人
                 res = {"ok": False, "reason": "exception", "error": str(e)}
             results.append({"token": token[:8] + "…", "ok": bool(res.get("ok")),
@@ -4669,24 +4705,46 @@ class HubRuntime:
                 body = ("任务已完成：共检测 1782 块表，疑似空房 12 间，"
                         "有人居住 1650 间，数据不足 120 间；请到后台查看报告。")
             elif event_type == "robot_offline":
-                title = "微信推送机器人掉线"
-                body = "机器人已离线超过 10 分钟，请检查插件保活、网络和登录状态。"
+                title = "公寓管家 · 微信机器人掉线"
+                body = ("机器人已 5 分钟没有拉取（阈值 5 分钟）。\n"
+                        "最近拉取：2026-12-24 00:32:10\n"
+                        "时间：2026-12-24 00:37:10")
             elif event_type == "robot_online":
-                title = "微信推送机器人已恢复"
-                body = "机器人已重新上线，推送通道恢复正常。"
+                title = "公寓管家 · 微信机器人已恢复"
+                body = ("机器人已恢复在线，队列已重新开始拉取。\n"
+                        "掉线持续：约 5 分钟\n"
+                        "最近拉取：2026-12-24 00:37:05\n"
+                        "时间：2026-12-24 00:37:10")
             elif event_type in ("disk_low", "disk_space_low"):
                 title = "服务器磁盘空间不足"
                 body = "服务器剩余磁盘 8%（12.3GB / 160GB），请及时清理媒体或扩容。"
             elif event_type in ("backup_failed", "backup_error"):
                 title = "服务器备份失败"
-                body = "最近一次备份未完成：上传中断，请到后台备份记录查看并重试。"
+                body = "house_v2.db 备份失败：备份文件写入中断，请检查磁盘空间和数据库状态。"
             elif event_type in ("backup", "backup_done"):
-                title = "服务器备份完成"
-                body = "最近一次备份已完成：房源 520 套、媒体 3860 个，耗时 6 分 12 秒。"
+                backup_vars = {
+                    "file": "house_v2-20261224-030000.db",
+                    "size": "18.62 MB",
+                    "houses": "520",
+                    "ledger": "1820",
+                    "media": "3860",
+                    "rows": "6200",
+                    "time": "2026-12-24 03:00:08",
+                    "mode": "自动",
+                }
+                backup_settings = self._admin_push().get("backupNotify") or {}
+                title = render_text(str(backup_settings.get("title") or ""), backup_vars) \
+                    or "服务器数据备份完成"
+                body = render_text(str(backup_settings.get("body") or ""), backup_vars) \
+                    or ("备份文件：{file}\n房屋 {houses} 套｜账本 {ledger} 条｜媒体 {media} 个\n时间：{time}")
+                data = dict(backup_vars)
             else:
                 title = "系统通知"
                 body = "管理员通知：服务器有一条新的系统消息，请打开后台查看。"
-            data = {"title": title, "body": body, "test": True}
+            system_data = {"title": title, "body": body, "test": True}
+            if event_type in ("backup", "backup_done") and isinstance(data, dict):
+                system_data.update(data)
+            data = system_data
         return {"title": title, "body": body, "data": data}
 
     def _render_admin_template(self, module: str, event_type: str,

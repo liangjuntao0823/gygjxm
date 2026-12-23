@@ -35,7 +35,7 @@ MANAGE_TOKEN_TYP = "meter_mgr_v1"
 OAUTH_TOKEN_TYP = "meter_wecom_oauth_v1"
 OAUTH_STATE_SEC = 10 * 60
 WECOM_CLAIM_TYP = "meter_wecom_claim_v1"
-WECOM_CLAIM_SEC = 2 * 60 * 60
+WECOM_CLAIM_SEC = 30 * 60
 # 企微消息指令回链接时，内部回调拿到的 Host 可能是 127.0.0.1，需使用公网入口拼链接。
 DEFAULT_PUBLIC_BASE_URL = "http://114.132.200.210"
 # 域名备案、HTTPS 和企业微信授权域名未验收前，页面只开放手动填写 UserID。
@@ -921,11 +921,182 @@ class InviteStore:
         }
 
 
+def _normalize_wecom_command(text: str) -> str:
+    text = re.sub(r"\s+", "", str(text or ""))
+    return text.strip("，。.!！?？~～")
+
+
+WECOM_COMMAND_DEFS: list[dict[str, Any]] = [
+    {
+        "id": "onboard", "title": "开通电表值守", "scene": "新房东接入",
+        "description": "返回 30 分钟有效的微信身份识别开通链接；已开通账号发送该词时返回管理入口。",
+        "mode": "exact", "defaultAliases": sorted(ONBOARD_COMMANDS),
+        "argsHint": "开通",
+    },
+    {
+        "id": "manage", "title": "获取电表管理链接", "scene": "已开通房东",
+        "description": "重新获取当前企业微信对应的电表 H5 管理地址、电表清单和值守设置入口。",
+        "mode": "exact", "defaultAliases": sorted(MANAGE_LINK_COMMANDS),
+        "argsHint": "我的电表",
+    },
+    {
+        "id": "query", "title": "直接查询电表", "scene": "已绑定房东",
+        "description": "触发词后带 6 位电表户号，直接返回最新读数和状态，例如：查电表 012348。",
+        "mode": "prefix", "defaultAliases": ["直接查", "查电表"],
+        "argsHint": "查电表 012348",
+    },
+    {
+        "id": "bind", "title": "BD 绑定码激活", "scene": "网页授权",
+        "description": "识别开通页生成的 BD 绑定码并完成当前企业微信身份绑定；停用后不再处理 BD 指令。",
+        "mode": "code", "defaultAliases": ["BD + 绑定码"],
+        "argsHint": "BD12345678",
+    },
+]
+
+
+class WecomCommandStore:
+    """企业微信入站指令配置；只保存触发词和启停，不改变实际业务动作。"""
+
+    FILENAME = "wecom_commands.json"
+
+    def __init__(self, home: str | Path):
+        self.path = Path(home) / self.FILENAME
+        self.lock = threading.RLock()
+
+    def _doc(self) -> dict[str, Any]:
+        try:
+            if self.path.exists():
+                data = json.loads(self.path.read_text(encoding="utf-8"))
+                if isinstance(data, dict):
+                    return data
+        except Exception:
+            mw.log.exception("读取企业微信指令配置失败")
+        return {"commands": {}, "updatedAt": 0}
+
+    def _save(self, doc: dict[str, Any]) -> None:
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = self.path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(doc, ensure_ascii=False, indent=2), encoding="utf-8")
+        tmp.replace(self.path)
+
+    @staticmethod
+    def _clean_aliases(value: Any, mode: str) -> list[str]:
+        if mode == "code":
+            return []
+        if isinstance(value, str):
+            raw = re.split(r"[，,;；\n]", value)
+        elif isinstance(value, list):
+            raw = value
+        else:
+            raw = []
+        out: list[str] = []
+        for item in raw:
+            text = _normalize_wecom_command(str(item))
+            if not text or text in out or len(text) > 40:
+                continue
+            out.append(text)
+        return out
+
+    def overview(self) -> dict[str, Any]:
+        with self.lock:
+            doc = self._doc()
+            saved = doc.get("commands") if isinstance(doc.get("commands"), dict) else {}
+            commands = []
+            for definition in WECOM_COMMAND_DEFS:
+                cid = definition["id"]
+                override = saved.get(cid) if isinstance(saved.get(cid), dict) else {}
+                default_aliases = list(definition["defaultAliases"])
+                aliases = self._clean_aliases(override.get("aliases"), definition["mode"])
+                if not aliases:
+                    aliases = default_aliases
+                commands.append({
+                    **definition,
+                    "aliases": aliases,
+                    "enabled": bool(override.get("enabled", True)),
+                    "editable": definition["mode"] != "code",
+                    "customized": aliases != default_aliases,
+                })
+            return {"ok": True, "commands": commands,
+                    "updatedAt": doc.get("updatedAt") or 0}
+
+    def save(self, body: dict[str, Any]) -> dict[str, Any]:
+        incoming = (body or {}).get("commands")
+        if not isinstance(incoming, dict):
+            raise ValueError("commands 必须是对象")
+        valid_ids = {x["id"] for x in WECOM_COMMAND_DEFS}
+        with self.lock:
+            doc = self._doc()
+            saved = doc.get("commands") if isinstance(doc.get("commands"), dict) else {}
+            for cid, value in incoming.items():
+                if cid not in valid_ids or not isinstance(value, dict):
+                    continue
+                mode = next(x["mode"] for x in WECOM_COMMAND_DEFS if x["id"] == cid)
+                enabled = bool(value.get("enabled", True))
+                aliases = self._clean_aliases(value.get("aliases"), mode)
+                if mode != "code" and enabled and not aliases:
+                    raise ValueError("启用中的指令至少保留一个触发词")
+                saved[cid] = {"enabled": enabled}
+                if mode != "code":
+                    saved[cid]["aliases"] = aliases
+            doc["commands"] = saved
+            doc["updatedAt"] = time.time()
+            self._save(doc)
+            return self.overview()
+
+    def reset(self, command_id: str = "") -> dict[str, Any]:
+        with self.lock:
+            doc = self._doc()
+            saved = doc.get("commands") if isinstance(doc.get("commands"), dict) else {}
+            if command_id:
+                saved.pop(command_id, None)
+            else:
+                saved = {}
+            doc["commands"] = saved
+            doc["updatedAt"] = time.time()
+            self._save(doc)
+            return self.overview()
+
+    def _row(self, command_id: str) -> dict[str, Any]:
+        for row in self.overview().get("commands", []):
+            if row.get("id") == command_id:
+                return row
+        return {}
+
+    def enabled(self, command_id: str) -> bool:
+        return bool(self._row(command_id).get("enabled", True))
+
+    def aliases(self, command_id: str) -> list[str]:
+        row = self._row(command_id)
+        return [str(x) for x in (row.get("aliases") or row.get("defaultAliases") or [])]
+
+    def match_exact(self, content: str, command_id: str) -> bool:
+        if not self.enabled(command_id):
+            return False
+        text = _normalize_wecom_command(content)
+        return bool(text) and text in set(self.aliases(command_id))
+
+    def match_prefix(self, content: str, command_id: str) -> str | None:
+        if not self.enabled(command_id):
+            return None
+        text = _normalize_wecom_command(content)
+        for prefix in self.aliases(command_id):
+            if text == prefix or text.startswith(prefix):
+                return prefix
+        return None
+
+    def query_regex(self) -> re.Pattern[str]:
+        prefixes = sorted((re.escape(x) for x in self.aliases("query")), key=len, reverse=True)
+        if not prefixes:
+            return re.compile(r"a^")
+        return re.compile(r"^(?:%s)\s*(?P<arg>.+)$" % "|".join(prefixes))
+
+
 class InviteService:
     def __init__(self, store: mw.Store, hub: Any = None):
         self.store = store
         self.hub = hub
         self.invites = InviteStore(store.home)
+        self.wecom_commands = WecomCommandStore(store.home)
         self.events = self.invites.events
         self._inbound_rate_lock = threading.Lock()
         self._inbound_failures: dict[str, list[float]] = {}
@@ -1292,7 +1463,7 @@ class InviteService:
     def query_meter_for_wecom(self, user_id: str, content: str) -> dict[str, Any] | None:
         """企微会话内直接查询单表；返回 None 表示不是直查指令。"""
         text = str(content or "").strip()
-        match = DIRECT_METER_COMMAND_RE.match(text)
+        match = self.wecom_commands.query_regex().match(_normalize_wecom_command(text))
         if not match:
             return None
         arg = str(match.group("arg") or "").strip()
@@ -1490,17 +1661,18 @@ class InviteService:
             return existing
 
         base = self._manage_base_url(host_base)
-        url = f"{base}/m/"
+        claim = self.invites.wecom_claim_for(user_id, user_name)
+        url = f"{base}/m/invite?claim={urllib.parse.quote(claim)}"
         display_name = user_name or "你"
         return {
             "ok": True,
             "matched": True,
             "onboard": True,
-            "msgtype": "markdown",
             "reply": (
-                f"{display_name}，请点击下方提示进入开通页：\n"
-                f"[点击开通电表值守服务]({url})\n\n"
-                "打开后输入管理员提供的邀请码并按页面提示完成开通。"
+                f"{display_name}，点下面链接开通电表值守：\n"
+                f"{url}\n\n"
+                "打开后输入邀请码并按页面提示完成开通，系统会自动识别当前微信，"
+                "链接 30 分钟内有效，仅限本次开通使用。"
             ),
         }
 
@@ -1876,16 +2048,19 @@ class InviteService:
             return {"ok": False, "error": "rate_limited",
                     "reply": "操作过于频繁，请 10 分钟后再试，或直接联系管理员。"}
 
-        code = InviteStore.parse_bind_message(content)
+        bind_enabled = self.wecom_commands.enabled("bind")
+        code = InviteStore.parse_bind_message(content) if bind_enabled else None
         if not code:
-            direct_query = self.query_meter_for_wecom(user_id, content)
+            direct_query = None
+            if self.wecom_commands.enabled("query"):
+                direct_query = self.query_meter_for_wecom(user_id, content)
             if direct_query is not None:
                 return direct_query
-            if self.parse_manage_link_command(content):
+            if self.wecom_commands.match_exact(content, "manage"):
                 return self.handle_manage_link_request(user_id, host_base)
-            if self.parse_onboard_command(content):
+            if self.wecom_commands.match_exact(content, "onboard"):
                 return self.handle_onboard_request(user_id, user_name, host_base)
-            if re.search(r"BD|绑定", content, flags=re.IGNORECASE):
+            if bind_enabled and re.search(r"BD|绑定", content, flags=re.IGNORECASE):
                 return {"ok": True, "reply": "请发送「开通」获取开通地址；若页面已生成 BD 指令，请直接发送完整的 BD 开头内容。"}
             return {"ok": True, "reply": "", "ignored": True}
 
@@ -2705,9 +2880,20 @@ def _admin_api(handler: Any, method: str, path: str, svc: InviteService) -> bool
     if method == "GET" and path == base:
         return _json(handler, {"ok": True, "invites": svc.admin_rows(),
                                "periods": SERVICE_PERIODS})
+    if method == "GET" and path == base + "/wecom-commands":
+        return _json(handler, svc.wecom_commands.overview())
     if method != "POST":
         return _json(handler, {"ok": False, "error": "method_not_allowed"}, 405)
     body = handler._read_json() or {}
+
+    if path == base + "/wecom-commands/save":
+        try:
+            return _json(handler, svc.wecom_commands.save(body))
+        except ValueError as e:
+            return _json(handler, {"ok": False, "error": "invalid_commands",
+                                   "message": str(e)}, 400)
+    if path == base + "/wecom-commands/reset":
+        return _json(handler, svc.wecom_commands.reset(str(body.get("id") or "")))
 
     if path == base + "/create":
         rec, code = svc.invites.create_invite(

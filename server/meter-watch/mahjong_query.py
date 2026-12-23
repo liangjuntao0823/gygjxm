@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import sys
 import time
@@ -548,6 +549,26 @@ class MahjongQuery:
             return {"ok": True, "reply": "", "ignored": True}
         cid, arg = hit
 
+        if cid == "group.open_room":
+            configured_group = ""
+            if self.watcher is not None:
+                config = getattr(self.watcher, "config", None)
+                if isinstance(config, dict):
+                    configured_group = str(config.get("groupId") or "").strip()
+            current_group = str(group_id or "").strip()
+            if configured_group and current_group and current_group != configured_group:
+                return {"ok": True, "reply": "", "ignored": True}
+            game_url = str(
+                os.environ.get("MAHJONG_GAME_URL")
+                or "http://114.132.200.210:8878/"
+            ).strip()
+            return {
+                "ok": True,
+                "reply": f"麻将开房链接：\n{game_url}",
+                "command": cid,
+                "mentionWxid": sender_id if sender_name and sender_id else "",
+                "mentionName": sender_name,
+            }
         if cid == "group.fortune":
             configured_group = ""
             if self.watcher is not None:

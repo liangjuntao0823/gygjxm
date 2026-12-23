@@ -45,6 +45,14 @@ class MahjongQueryTests(unittest.TestCase):
             self.assertEqual(d.get("command"), "group.today_summary", text)
             self.assertIn("玩家收支汇总", d.get("reply") or "")
 
+    def test_open_room_replies_game_link_and_mention(self):
+        d = self.q.answer("@机器人 开房", group_id="123@chatroom",
+                          sender_id="wxid_test", sender_name="涛")
+        self.assertEqual(d.get("command"), "group.open_room")
+        self.assertIn("http://114.132.200.210:8878/", d.get("reply") or "")
+        self.assertTrue((d.get("reply") or "").startswith("@涛 "))
+        self.assertEqual(d.get("mentionWxid"), "wxid_test")
+
     def test_today_and_rank(self):
         d = self.q.answer("今日战绩")
         self.assertIn("今日战绩", d["reply"])

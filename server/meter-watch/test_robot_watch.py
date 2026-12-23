@@ -7,6 +7,7 @@ from __future__ import annotations
 import os
 import sys
 import unittest
+from types import SimpleNamespace
 from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -38,6 +39,13 @@ class DummyHub:
         return {"ok": True, "route": "subscription"}
 
 
+def _robot_config():
+    return SimpleNamespace(config_store=SimpleNamespace(data=lambda: {
+        "offlineAfterSec": 180,
+        "unclaimedFallbackSec": 20,
+    }))
+
+
 def _info(online, age):
     return {
         "enabled": True,
@@ -50,16 +58,16 @@ def _info(online, age):
 
 class TestRobotOfflineWatch(unittest.TestCase):
     def test_offline_without_alert_touser_still_notifies(self):
-        hub = DummyHub([_info(False, 600)])
+        hub = DummyHub([_info(False, 600), _info(False, 600)])
         with mock.patch("meter_api.time.sleep", return_value=None):
-            _robot_offline_watch(hub, object(), interval=1, max_cycles=1)
+            _robot_offline_watch(hub, _robot_config(), interval=1, max_cycles=2)
         self.assertEqual(len(hub.alerts), 1)
         self.assertEqual(hub.alerts[0][1], "robot_offline")
 
     def test_offline_then_online_sends_recovery(self):
-        hub = DummyHub([_info(False, 600), _info(True, 1)])
+        hub = DummyHub([_info(False, 600), _info(False, 600), _info(True, 1)])
         with mock.patch("meter_api.time.sleep", return_value=None):
-            _robot_offline_watch(hub, object(), interval=1, max_cycles=2)
+            _robot_offline_watch(hub, _robot_config(), interval=1, max_cycles=3)
         self.assertEqual([x[1] for x in hub.alerts], ["robot_offline", "robot_online"])
 
 

@@ -593,20 +593,39 @@ def test_manage_link_command_without_binding_guides_onboarding(env):
     assert "/m/invite?claim=" not in result["reply"]
 
 
-def test_onboard_command_returns_fixed_markdown_entry_without_claim(env):
+def test_onboard_command_returns_30_minute_plain_claim_link(env):
     _, _, svc = env
     result = svc.handle_wecom_inbound({
         "userId": "NewLandlordWx",
-        "userName": "新房东",
+        "userName": "AA米兰公馆房屋租赁梁涛",
         "content": "开通",
         "msgId": "onboard-1",
     }, "http://meter.example")
 
     assert result["ok"] is True, result
     assert result["onboard"] is True
-    assert result["msgtype"] == "markdown"
-    assert "[点击开通电表值守服务](http://meter.example/m/)" in result["reply"]
-    assert "/m/invite?claim=" not in result["reply"]
+    assert "msgtype" not in result
+    assert result["reply"].startswith("AA米兰公馆房屋租赁梁涛，点下面链接开通电表值守：\n")
+    assert "http://meter.example/m/invite?claim=" in result["reply"]
+    assert "链接 30 分钟内有效，仅限本次开通使用。" in result["reply"]
+    claim = result["reply"].split("claim=", 1)[1].splitlines()[0]
+    payload = svc.invites.verify_wecom_claim(claim)
+    assert payload and payload["uid"] == "NewLandlordWx"
+    assert mih.WECOM_CLAIM_SEC == 1800
+
+
+def test_wecom_command_switch_disables_direct_query(env):
+    _, _, svc = env
+    saved = svc.wecom_commands.save({
+        "commands": {"query": {"enabled": False, "aliases": ["直接查", "查电表"]}}
+    })
+    assert any(x["id"] == "query" and x["enabled"] is False for x in saved["commands"])
+    result = svc.handle_wecom_inbound({
+        "userId": "QuerySwitchWx",
+        "content": "直接查 0123456",
+        "msgId": "query-off-1",
+    })
+    assert result["ignored"] is True
 
 
 def test_claim_can_attach_to_unused_invite(env):
