@@ -24,8 +24,8 @@ from pathlib import Path
 from typing import Any
 
 PREFIX = "/api/robot"
-# 已终结消息（送达/撤销/过期/死信）在队列文件里最多保留多少条用于后台排查。
-MAX_ITEMS = 500
+# 已终结消息（送达/撤销/过期/死信）保留条数；0 表示不自动裁剪，后台可分页查全部。
+MAX_ITEMS = 0
 # 未终结消息（pending/claimed）的硬上限，只用于极端情况下防止文件无限膨胀；
 # 正常离线积压（几百到几千条）不会被删，超过硬顶的最旧消息会转死信文件并计数。
 MAX_ACTIVE_ITEMS = 5000
@@ -125,7 +125,7 @@ class PullDiary:
 
 
 class RobotQueue:
-    """线程安全的 JSON 队列；只保留最近 MAX_ITEMS 条。"""
+    """线程安全的 JSON 队列；默认保留全部终态记录，显式配置 max_items 时才裁剪。"""
 
     _fail_lock = threading.Lock()
     _fails: dict[str, list[float]] = {}
@@ -208,12 +208,13 @@ class RobotQueue:
 
     @staticmethod
     def _trim_loaded(items: list[dict[str, Any]], terminal_keep: int = MAX_ITEMS) -> list[dict[str, Any]]:
-        """保留全部未终结消息，已终结消息只留最后 terminal_keep 条，并按 id 排序。"""
+        """保留全部未终结消息；terminal_keep>0 时终态只留最后 N 条，并按 id 排序。"""
         active = [it for it in items
                   if isinstance(it, dict) and it.get("status") not in TERMINAL_STATUSES]
         terminal = [it for it in items
                     if isinstance(it, dict) and it.get("status") in TERMINAL_STATUSES]
-        terminal = terminal[-terminal_keep:]
+        if terminal_keep > 0:
+            terminal = terminal[-terminal_keep:]
         kept = active + terminal
         kept.sort(key=lambda x: int(x.get("id") or 0))
         return kept
@@ -339,7 +340,7 @@ class RobotQueue:
         items = self.doc["items"]
         active = [it for it in items if it.get("status") not in TERMINAL_STATUSES]
         terminal = [it for it in items if it.get("status") in TERMINAL_STATUSES]
-        if len(terminal) > self.max_items:
+        if self.max_items > 0 and len(terminal) > self.max_items:
             terminal = terminal[-self.max_items:]
         overflow = max(0, len(active) - MAX_ACTIVE_ITEMS)
         if overflow:
@@ -373,33 +374,62 @@ class RobotQueue:
         except Exception:
             log.exception("记录插件自身信息失败")
 
-    def snapshot(self, limit: int = 50) -> list[dict[str, Any]]:
-        """后台“机器人队列最近记录”用：按 id 倒序返回摘要，正文只留前 40 字。"""
-        lim = max(1, min(200, int(limit or 50)))
-        out: list[dict[str, Any]] = []
+    @staticmethod
+    def _snapshot_item(it: dict[str, Any]) -> dict[str, Any]:
+        raw = str(it.get("text") or it.get("title") or it.get("body") or "")
+        title = raw.replace("\n", " ")[:40]
+        return {
+            "id": int(it.get("id") or 0),
+            "status": str(it.get("status") or ""),
+            "channel": str(it.get("channel") or ""),
+            "module": str(it.get("module") or ""),
+            "title": title,
+            "target": str(it.get("target") or "")[-12:],
+            "claimCount": int(it.get("claim_count") or 0),
+            "failCount": int(it.get("fail_count") or 0),
+            "lastError": str(it.get("last_error") or "")[:60],
+            "at": str(it.get("at") or it.get("created_at") or ""),
+            "claimedAt": str(it.get("claimed_at") or ""),
+            "deliveredAt": str(it.get("delivered_at") or ""),
+            "finishedAt": str(it.get("finished_at") or ""),
+            "finishReason": str(it.get("finish_reason") or "")[:60],
+        }
+
+    def snapshot_page(self, page: int = 1, page_size: int = 100) -> dict[str, Any]:
+        """后台机器人队列分页：按 id 倒序返回摘要，并给出全量状态计数。"""
+        try:
+            page = max(1, int(page or 1))
+        except (TypeError, ValueError):
+            page = 1
+        try:
+            page_size = max(1, min(200, int(page_size or 100)))
+        except (TypeError, ValueError):
+            page_size = 100
         with self.lock:
             items = list(self.doc.get("items") or [])
             items.sort(key=lambda x: int(x.get("id") or 0), reverse=True)
-            for it in items[:lim]:
-                raw = str(it.get("text") or it.get("title") or it.get("body") or "")
-                title = raw.replace("\n", " ")[:40]
-                out.append({
-                    "id": int(it.get("id") or 0),
-                    "status": str(it.get("status") or ""),
-                    "channel": str(it.get("channel") or ""),
-                    "module": str(it.get("module") or ""),
-                    "title": title,
-                    "target": str(it.get("target") or "")[-12:],
-                    "claimCount": int(it.get("claim_count") or 0),
-                    "failCount": int(it.get("fail_count") or 0),
-                    "lastError": str(it.get("last_error") or "")[:60],
-                    "at": str(it.get("at") or it.get("created_at") or ""),
-                    "claimedAt": str(it.get("claimed_at") or ""),
-                    "deliveredAt": str(it.get("delivered_at") or ""),
-                    "finishedAt": str(it.get("finished_at") or ""),
-                    "finishReason": str(it.get("finish_reason") or "")[:60],
-                })
-        return out
+            total = len(items)
+            pages = max(1, (total + page_size - 1) // page_size) if total else 1
+            page = min(page, pages)
+            start = (page - 1) * page_size
+            page_items = items[start:start + page_size]
+            pending = sum(1 for it in items
+                          if str(it.get("status") or "") in ("pending", "queued"))
+            claimed = sum(1 for it in items if str(it.get("status") or "") == "claimed")
+            return {
+                "items": [self._snapshot_item(it) for it in page_items],
+                "total": total,
+                "page": page,
+                "pageSize": page_size,
+                "pages": pages,
+                "pending": pending,
+                "claimed": claimed,
+                "lastPullAt": str(self.doc.get("lastPullAt") or ""),
+            }
+
+    def snapshot(self, limit: int = 100) -> list[dict[str, Any]]:
+        """兼容旧调用：返回第一页摘要，正文只留前 40 字。"""
+        return self.snapshot_page(1, limit)["items"]
 
     def pull(self, since: int = 0, limit: int = 20, client_ip: str = "") -> list[dict[str, Any]]:
         limit = max(0, min(int(limit or 20), 50))

@@ -1451,7 +1451,7 @@ tbody td .subtitle{font-size:9.5px;color:var(--faint);margin-top:2px}
           <span class="dot" id="side-dot"></span>
           <div class="st"><b id="side-status">正在读取服务状态…</b><span id="side-services">meter-watch · nginx · relay</span></div>
         </div>
-        <div class="side-version">管理后台 v1.7</div>
+        <div class="side-version">管理后台 v1.8</div>
         <button class="side-user" id="side-user" title="账号菜单">
           <span class="avatar" id="side-avatar">涛</span>
           <span class="side-user-txt"><b id="side-name">涛</b><span id="side-role">管理员</span></span>
@@ -1948,30 +1948,46 @@ tbody td .subtitle{font-size:9.5px;color:var(--faint);margin-top:2px}
 
         <!-- 独立投递记录 -->
         <section class="panel" id="panel-deliveries">
-          <div class="delivery-toolbar">
-            <div class="card-title"><b>投递记录</b><span>主通道失败切备选、机器人超时未领取、两个通道都不通的记录都在这里</span></div>
-            <div class="page-actions">
-              <div class="seg mini" id="subs-delivery-filter">
-                <button class="on" data-df="all" onclick="subsDeliveryFilter('all')">全部</button>
-                <button data-df="bad" onclick="subsDeliveryFilter('bad')">只看异常</button>
-                <button data-df="delivered" onclick="subsDeliveryFilter('delivered')">只看已送达</button>
-                <button data-df="skipped" onclick="subsDeliveryFilter('skipped')">查看已跳过</button>
+          <div class="admin-tabs" id="delivery-tabs">
+            <button type="button" class="admin-tab on" data-dtab="records" onclick="switchDeliveryTab('records')">投递记录</button>
+            <button type="button" class="admin-tab" data-dtab="queue" onclick="switchDeliveryTab('queue')">机器人队列</button>
+          </div>
+
+          <div id="dtab-records">
+            <div class="delivery-toolbar">
+              <div class="card-title"><b>投递记录</b><span>保留全部投递历史，每页 100 个事件；主通道失败切备选、机器人超时未领取、两个通道都不通的记录都在这里</span></div>
+              <div class="page-actions">
+                <div class="seg mini" id="subs-delivery-filter">
+                  <button class="on" data-df="all" onclick="subsDeliveryFilter('all')">全部</button>
+                  <button data-df="bad" onclick="subsDeliveryFilter('bad')">只看异常</button>
+                  <button data-df="delivered" onclick="subsDeliveryFilter('delivered')">只看已送达</button>
+                  <button data-df="skipped" onclick="subsDeliveryFilter('skipped')">查看已跳过</button>
+                </div>
+                <select id="subs-delivery-module" onchange="subsDeliveryModule(this.value)" style="max-width:160px"><option value="">全部板块</option><option value="system">系统通知</option><option value="meter">电表值守</option><option value="house">房源动态</option><option value="todo">待办提醒</option><option value="business">经营提醒</option><option value="mahjong">麻将通知</option></select>
+                <button class="btn ghost sm" onclick="reloadDeliveries()"><svg class="ico"><use href="#i-refresh"/></svg>刷新</button>
               </div>
-              <select id="subs-delivery-module" onchange="subsDeliveryModule(this.value)" style="max-width:160px"><option value="">全部板块</option><option value="system">系统通知</option><option value="meter">电表值守</option><option value="house">房源动态</option><option value="todo">待办提醒</option><option value="business">经营提醒</option><option value="mahjong">麻将通知</option></select>
-              <button class="btn ghost sm" onclick="loadDeliveries()"><svg class="ico"><use href="#i-refresh"/></svg>刷新</button>
+            </div>
+            <div class="card">
+              <div class="table-wrap delivery-table-wrap"><table id="subs-deliveries" class="delivery-table"><thead><tr><th style="width:145px">时间</th><th>事件内容</th><th style="width:210px">投递用户</th><th style="width:110px">结果</th><th style="width:150px">通道</th><th style="width:130px">操作</th></tr></thead><tbody></tbody></table></div>
+              <div class="table-foot">
+                <div class="pager-summary"><span id="subs-delivery-summary" class="subtitle" style="margin:0"></span></div>
+                <div class="pager" id="subs-delivery-pager"></div>
+              </div>
             </div>
           </div>
-          <div class="card">
-            <div class="table-wrap delivery-table-wrap"><table id="subs-deliveries" class="delivery-table"><thead><tr><th style="width:145px">时间</th><th>事件内容</th><th style="width:210px">投递用户</th><th style="width:110px">结果</th><th style="width:150px">通道</th><th style="width:130px">操作</th></tr></thead><tbody></tbody></table></div>
-            <p class="subtitle" id="subs-delivery-summary" style="margin-top:8px"></p>
-          </div>
-          <div class="card" style="margin-top:14px">
-            <div class="card-head">
-              <div class="card-title"><b>机器人队列最近记录</b><span>手机插件领取/发送/被备选接管的原始记录；只有这里能看出“领取几次、为什么没发出去”</span></div>
-              <div class="page-actions"><button class="btn ghost sm" id="rq-refresh">刷新</button></div>
+
+          <div id="dtab-queue" hidden>
+            <div class="card">
+              <div class="card-head">
+                <div class="card-title"><b>机器人队列</b><span>保留全部队列记录，每页 100 条；手机插件领取/发送/被备选接管的原始记录都在这里</span></div>
+                <div class="page-actions"><button class="btn ghost sm" id="rq-refresh">刷新</button></div>
+              </div>
+              <div class="table-wrap" style="margin-top:10px"><table id="robot-queue"><thead><tr><th>时间</th><th>标题</th><th>状态</th><th>领取次数</th><th>失败原因</th><th>目标</th></tr></thead><tbody><tr><td colspan="6" class="muted">正在读取…</td></tr></tbody></table></div>
+              <div class="table-foot">
+                <div class="pager-summary"><span id="rq-summary" class="subtitle" style="margin:0"></span></div>
+                <div class="pager" id="rq-pager"></div>
+              </div>
             </div>
-            <div class="table-wrap" style="margin-top:10px"><table id="robot-queue"><thead><tr><th>时间</th><th>标题</th><th>状态</th><th>领取次数</th><th>失败原因</th><th>目标</th></tr></thead><tbody><tr><td colspan="6" class="muted">点“刷新”读取最近 50 条</td></tr></tbody></table></div>
-            <p class="subtitle" id="rq-summary" style="margin-top:8px"></p>
           </div>
         </section>
 
@@ -2433,7 +2449,11 @@ function activateTab(tab,params={},fromHash=false){
     case 'push':loadPush();loadWeCom();break;
     case 'subs':loadSubscriptions();break;
     case 'notify':loadPushSettings();break;
-    case 'deliveries':loadDeliveries();loadRobotQueue();break;
+    case 'deliveries':{
+      const queuePane=$('dtab-queue');
+      if(queuePane&&!queuePane.hidden)loadRobotQueue();else loadDeliveries();
+      break;
+    }
     case 'robotcmd':loadRobotCommands();break;
     case 'sys':loadSys();break;
     case 'files':loadFiles();break;
@@ -4846,8 +4866,9 @@ async function loadRobotLogs(){
     }).join('');
   }catch(e){if(cnt)cnt.textContent='查询失败：'+(e.message||e);}
 }
-/* ---------- 机器人队列最近记录 + 日志导出 ---------- */
-let RQ_ITEMS=[];
+/* ---------- 机器人队列记录 + 日志导出 ---------- */
+const RQ_PAGE_SIZE=100;
+let RQ_ITEMS=[],RQ_PAGE=1,RQ_DATA={},RQ_REQ_SEQ=0;
 function rqChip(s,reason,finish){
   const st=String(s||''),fr=String(finish||'');
   if(st==='delivered')return '<span class="chip green"><span class="dot"></span>已送达</span>';
@@ -4860,12 +4881,22 @@ function rqChip(s,reason,finish){
   }
   return '<span class="chip">'+esc(st||'—')+'</span>';
 }
+function rqGoPage(p){
+  const pages=Number(RQ_DATA.pages)||1;
+  RQ_PAGE=Math.max(1,Math.min(pages,Number(p)||1));
+  loadRobotQueue();
+}
 async function loadRobotQueue(){
+  const seq=++RQ_REQ_SEQ;
   const tb=$('robot-queue');if(!tb)return;
   const sm=$('rq-summary');
   try{
-    const d=await api('/admin/api/robot/queue?limit=50');
+    const q=new URLSearchParams({page:String(RQ_PAGE),pageSize:String(RQ_PAGE_SIZE)});
+    const d=await api('/admin/api/robot/queue?'+q.toString());
+    if(seq!==RQ_REQ_SEQ)return;
     if(!d||!d.ok)throw new Error((d&&d.error)||'读取失败');
+    RQ_DATA=d;
+    RQ_PAGE=Number(d.page)||1;
     RQ_ITEMS=d.items||[];
     const body=tb.querySelector('tbody');
     if(!RQ_ITEMS.length){body.innerHTML='<tr><td colspan="6" class="muted">队列为空</td></tr>';}
@@ -4879,11 +4910,17 @@ async function loadRobotQueue(){
         '<td class="muted">'+esc(r.target||'—')+'</td></tr>';
     }).join('');
     if(sm){
-      const pending=RQ_ITEMS.filter(r=>r.status==='pending'||r.status==='queued').length;
-      const claimed=RQ_ITEMS.filter(r=>r.status==='claimed').length;
-      sm.textContent='最近 50 条：待领取 '+pending+'、领取中 '+claimed+'；最近一次手机拉取 '+(d.lastPullAt||'—')+'。';
+      sm.textContent='共 '+(d.total||0)+' 条；待领取 '+(d.pending||0)+'、领取中 '+(d.claimed||0)+
+        '；第 '+(d.page||1)+'/'+(d.pages||1)+' 页，每页 '+(d.pageSize||RQ_PAGE_SIZE)+
+        ' 条；最近一次手机拉取 '+(d.lastPullAt||'—')+'。';
+    }
+    const pager=$('rq-pager');
+    if(pager){
+      pager.innerHTML=(typeof deliveryPagerHtml==='function')
+        ?deliveryPagerHtml(d.page,d.pages,'rqGoPage'):'';
     }
   }catch(e){
+    if(seq!==RQ_REQ_SEQ)return;
     const body=tb.querySelector('tbody');
     if(body)body.innerHTML='<tr><td colspan="6" class="muted">读取失败：'+esc(e.message||'')+'</td></tr>';
   }
@@ -5493,7 +5530,9 @@ async function loadSubscriptions(){
 }
 
 /* ---------- 独立投递记录 ---------- */
-let SUBS_DELIVERY_FILTER='all',SUBS_DELIVERY_MODULE='';
+const DELIVERY_PAGE_SIZE=100;
+let SUBS_DELIVERY_FILTER='all',SUBS_DELIVERY_MODULE='',SUBS_DELIVERY_PAGE=1;
+let DELIVERY_TAB='records',DELIVERY_REQ_SEQ=0;
 function subsDeliveryTime(s){return String(s||'').replace('T',' ').slice(0,16)}
 function subsStatusChip(s){
   if(s==='sent'||s==='partial'||s==='ok'||s==='wecom'||s==='wechat')return '<span class="chip green"><span class="dot"></span>已送达</span>';
@@ -5503,18 +5542,52 @@ function subsStatusChip(s){
   if(s==='skipped')return '<span class="chip gray"><span class="dot"></span>已跳过</span>';
   return `<span class="chip">${esc(s||'—')}</span>`;
 }
+function deliveryPagerHtml(page,pages,goFn){
+  page=Number(page)||1;pages=Number(pages)||1;
+  if(pages<=1)return '';
+  return `<button type="button" class="btn ghost sm" ${page<=1?'disabled':''} onclick="${goFn}(${page-1})">上一页</button>
+    <span class="pager-summary" style="font-size:11px">第 ${page} / ${pages} 页</span>
+    <button type="button" class="btn ghost sm" ${page>=pages?'disabled':''} onclick="${goFn}(${page+1})">下一页</button>`;
+}
+function switchDeliveryTab(tab){
+  DELIVERY_TAB=tab==='queue'?'queue':'records';
+  document.querySelectorAll('#delivery-tabs [data-dtab]').forEach(b=>b.classList.toggle('on',b.dataset.dtab===DELIVERY_TAB));
+  const records=$('dtab-records'),queue=$('dtab-queue');
+  if(records)records.hidden=DELIVERY_TAB!=='records';
+  if(queue)queue.hidden=DELIVERY_TAB!=='queue';
+  if(DELIVERY_TAB==='queue'&&typeof loadRobotQueue==='function')loadRobotQueue();
+}
 async function loadDeliveries(){
+  const seq=++DELIVERY_REQ_SEQ;
   let d;
-  const q=new URLSearchParams({limit:'200'});
+  const q=new URLSearchParams({
+    page:String(SUBS_DELIVERY_PAGE),
+    pageSize:String(DELIVERY_PAGE_SIZE),
+    days:'0',
+  });
+  if(SUBS_DELIVERY_MODULE)q.set('module',SUBS_DELIVERY_MODULE);
   if(SUBS_DELIVERY_FILTER==='bad')q.set('undelivered','1');
   if(SUBS_DELIVERY_FILTER==='delivered')q.set('result','delivered');
   if(SUBS_DELIVERY_FILTER==='skipped')q.set('result','skipped');
-  try{d=await api('/admin/api/push/deliveries?'+q.toString())}catch(e){return}
-  if(!d.ok)return;
+  try{d=await api('/admin/api/push/deliveries?'+q.toString())}catch(e){
+    if(seq!==DELIVERY_REQ_SEQ)return;
+    const tb=$('subs-deliveries');
+    if(tb)tb.querySelector('tbody').innerHTML=`<tr><td colspan="6" class="empty">读取失败：${esc(e.message||'网络错误')}</td></tr>`;
+    return;
+  }
+  if(seq!==DELIVERY_REQ_SEQ||!d.ok)return;
+  SUBS_DELIVERY_PAGE=Number(d.page)||1;
   STATE.deliveries=d;
   const badge=$('nav-delivery-bad');
   if(badge){const bad=Number(d.bad||0);badge.textContent=bad>99?'99+':String(bad);badge.classList.toggle('hidden',bad===0)}
   renderDeliveryPanel();
+}
+function reloadDeliveries(){return loadDeliveries()}
+function deliveryGoPage(p){
+  const d=STATE.deliveries||{};
+  const pages=Number(d.pages)||1;
+  SUBS_DELIVERY_PAGE=Math.max(1,Math.min(pages,Number(p)||1));
+  loadDeliveries();
 }
 function deliveryMembersHtml(members){
   if(!members||!members.length)return '<span class="muted">—</span>';
@@ -5526,10 +5599,9 @@ function deliveryMembersHtml(members){
   }).join('')}</div>`;
 }
 function renderDeliveryPanel(){
-  const d=STATE.deliveries||{groups:[],rows:[],total:0,bad:0};
+  const d=STATE.deliveries||{groups:[],total:0,groupTotal:0,bad:0,page:1,pages:1};
   const tb=$('subs-deliveries');if(!tb)return;
-  let groups=d.groups||[];
-  if(SUBS_DELIVERY_MODULE)groups=groups.filter(r=>r.module===SUBS_DELIVERY_MODULE);
+  const groups=d.groups||[];
   tb.innerHTML=groups.length?groups.map(r=>{
     const failed=(r.members||[]).some(x=>x.result!=='sent'&&x.result!=='fallback');
     const refs=(r.refs||[]).filter(Boolean);
@@ -5544,7 +5616,13 @@ function renderDeliveryPanel(){
       <td><div class="row" style="gap:6px;flex-wrap:wrap">${ops}</div></td>
     </tr>`
   }).join(''):'<tr><td colspan="6" class="empty">没有记录</td></tr>';
-  const sum=$('subs-delivery-summary');if(sum)sum.textContent=`当前筛选 ${d.total||0} 条用户投递，聚合为 ${groups.length} 个事件；全部 ${d.allTotal||0} 条，异常 ${d.bad||0} 条。`;
+  const sum=$('subs-delivery-summary');
+  if(sum){
+    const page=Number(d.page)||1,pages=Number(d.pages)||1;
+    sum.textContent=`共 ${d.groupTotal||groups.length||0} 个事件、${d.total||0} 条用户投递；异常 ${d.bad||0} 条；第 ${page}/${pages} 页，每页 ${d.pageSize||DELIVERY_PAGE_SIZE} 条。`;
+  }
+  const pager=$('subs-delivery-pager');
+  if(pager)pager.innerHTML=deliveryPagerHtml(d.page,d.pages,'deliveryGoPage');
   const mod=$('subs-delivery-module');if(mod&&mod.value!==SUBS_DELIVERY_MODULE)mod.value=SUBS_DELIVERY_MODULE;
   const bar=$('subs-delivery-filter');
   if(bar)bar.querySelectorAll('button').forEach(b=>b.classList.toggle('on',b.dataset.df===SUBS_DELIVERY_FILTER));
@@ -5587,13 +5665,15 @@ async function resendDeliveryRefs(refs){
 }
 function subsDeliveryFilter(mode){
   SUBS_DELIVERY_FILTER=['all','bad','delivered','skipped'].includes(mode)?mode:'all';
+  SUBS_DELIVERY_PAGE=1;
   const bar=$('subs-delivery-filter');
   if(bar)bar.querySelectorAll('button').forEach(b=>b.classList.toggle('on',b.dataset.df===SUBS_DELIVERY_FILTER));
   loadDeliveries();
 }
 function subsDeliveryModule(v){
   SUBS_DELIVERY_MODULE=v||'';
-  renderDeliveryPanel();
+  SUBS_DELIVERY_PAGE=1;
+  loadDeliveries();
 }
 document.addEventListener('click',e=>{
   const user=e.target.closest?.('.delivery-user');

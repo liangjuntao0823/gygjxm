@@ -12,6 +12,7 @@ class RobotQueueTest(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.path = Path(self.tmp.name) / "robot_queue.json"
         self.q = wr.RobotQueue(self.path, token="test-token", codes=["9823"])
+        self.q.group_provider = lambda: "test@chatroom"
 
     def tearDown(self):
         self.tmp.cleanup()
@@ -40,6 +41,7 @@ class RobotQueueTest(unittest.TestCase):
     def test_persist_and_seq(self):
         eid = self.q.enqueue("meter", "low", "低电量", "2-1418")
         q2 = wr.RobotQueue(self.path, token="test-token", codes=["9823"])
+        q2.group_provider = lambda: "test@chatroom"
         self.assertEqual(q2.pull(0, 10)[0]["id"], eid)
         self.assertEqual(q2.doc["seq"], eid)
         eid2 = q2.enqueue("meter", "low", "低电量2", "2-1418")
@@ -114,6 +116,24 @@ class RobotQueueTest(unittest.TestCase):
         # 重启后同样保留 active。
         q2 = wr.RobotQueue(self.path, token="t", codes=["9823"], max_items=50)
         self.assertIsNotNone(q2.item(active_id))
+
+    def test_default_keeps_all_terminal_records_and_paginates(self):
+        with self.q.lock:
+            for i in range(250):
+                self.q.doc["items"].append({
+                    "id": 20000 + i, "status": "delivered", "ts": wr.time.time(),
+                    "title": f"history-{i}", "body": str(i)})
+            self.q._trim_locked()
+        self.assertEqual(len(self.q.doc["items"]), 250)
+
+        page1 = self.q.snapshot_page(1, 100)
+        self.assertEqual(page1["total"], 250)
+        self.assertEqual(page1["pages"], 3)
+        self.assertEqual(len(page1["items"]), 100)
+        self.assertEqual(page1["items"][0]["id"], 20249)
+        page3 = self.q.snapshot_page(3, 100)
+        self.assertEqual(len(page3["items"]), 50)
+        self.assertEqual(page3["items"][-1]["id"], 20000)
 
     def test_stats_exposes_claimed_breakdown(self):
         self.q.enqueue("house", "x", "T1", "B1")

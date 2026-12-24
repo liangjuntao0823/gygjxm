@@ -257,7 +257,9 @@ async function loadSubscriptions(){
 }
 
 /* ---------- 独立投递记录 ---------- */
-let SUBS_DELIVERY_FILTER='all',SUBS_DELIVERY_MODULE='';
+const DELIVERY_PAGE_SIZE=100;
+let SUBS_DELIVERY_FILTER='all',SUBS_DELIVERY_MODULE='',SUBS_DELIVERY_PAGE=1;
+let DELIVERY_TAB='records',DELIVERY_REQ_SEQ=0;
 function subsDeliveryTime(s){return String(s||'').replace('T',' ').slice(0,16)}
 function subsStatusChip(s){
   if(s==='sent'||s==='partial'||s==='ok'||s==='wecom'||s==='wechat')return '<span class="chip green"><span class="dot"></span>已送达</span>';
@@ -267,18 +269,52 @@ function subsStatusChip(s){
   if(s==='skipped')return '<span class="chip gray"><span class="dot"></span>已跳过</span>';
   return `<span class="chip">${esc(s||'—')}</span>`;
 }
+function deliveryPagerHtml(page,pages,goFn){
+  page=Number(page)||1;pages=Number(pages)||1;
+  if(pages<=1)return '';
+  return `<button type="button" class="btn ghost sm" ${page<=1?'disabled':''} onclick="${goFn}(${page-1})">上一页</button>
+    <span class="pager-summary" style="font-size:11px">第 ${page} / ${pages} 页</span>
+    <button type="button" class="btn ghost sm" ${page>=pages?'disabled':''} onclick="${goFn}(${page+1})">下一页</button>`;
+}
+function switchDeliveryTab(tab){
+  DELIVERY_TAB=tab==='queue'?'queue':'records';
+  document.querySelectorAll('#delivery-tabs [data-dtab]').forEach(b=>b.classList.toggle('on',b.dataset.dtab===DELIVERY_TAB));
+  const records=$('dtab-records'),queue=$('dtab-queue');
+  if(records)records.hidden=DELIVERY_TAB!=='records';
+  if(queue)queue.hidden=DELIVERY_TAB!=='queue';
+  if(DELIVERY_TAB==='queue'&&typeof loadRobotQueue==='function')loadRobotQueue();
+}
 async function loadDeliveries(){
+  const seq=++DELIVERY_REQ_SEQ;
   let d;
-  const q=new URLSearchParams({limit:'200'});
+  const q=new URLSearchParams({
+    page:String(SUBS_DELIVERY_PAGE),
+    pageSize:String(DELIVERY_PAGE_SIZE),
+    days:'0',
+  });
+  if(SUBS_DELIVERY_MODULE)q.set('module',SUBS_DELIVERY_MODULE);
   if(SUBS_DELIVERY_FILTER==='bad')q.set('undelivered','1');
   if(SUBS_DELIVERY_FILTER==='delivered')q.set('result','delivered');
   if(SUBS_DELIVERY_FILTER==='skipped')q.set('result','skipped');
-  try{d=await api('/admin/api/push/deliveries?'+q.toString())}catch(e){return}
-  if(!d.ok)return;
+  try{d=await api('/admin/api/push/deliveries?'+q.toString())}catch(e){
+    if(seq!==DELIVERY_REQ_SEQ)return;
+    const tb=$('subs-deliveries');
+    if(tb)tb.querySelector('tbody').innerHTML=`<tr><td colspan="6" class="empty">读取失败：${esc(e.message||'网络错误')}</td></tr>`;
+    return;
+  }
+  if(seq!==DELIVERY_REQ_SEQ||!d.ok)return;
+  SUBS_DELIVERY_PAGE=Number(d.page)||1;
   STATE.deliveries=d;
   const badge=$('nav-delivery-bad');
   if(badge){const bad=Number(d.bad||0);badge.textContent=bad>99?'99+':String(bad);badge.classList.toggle('hidden',bad===0)}
   renderDeliveryPanel();
+}
+function reloadDeliveries(){return loadDeliveries()}
+function deliveryGoPage(p){
+  const d=STATE.deliveries||{};
+  const pages=Number(d.pages)||1;
+  SUBS_DELIVERY_PAGE=Math.max(1,Math.min(pages,Number(p)||1));
+  loadDeliveries();
 }
 function deliveryMembersHtml(members){
   if(!members||!members.length)return '<span class="muted">—</span>';
@@ -290,10 +326,9 @@ function deliveryMembersHtml(members){
   }).join('')}</div>`;
 }
 function renderDeliveryPanel(){
-  const d=STATE.deliveries||{groups:[],rows:[],total:0,bad:0};
+  const d=STATE.deliveries||{groups:[],total:0,groupTotal:0,bad:0,page:1,pages:1};
   const tb=$('subs-deliveries');if(!tb)return;
-  let groups=d.groups||[];
-  if(SUBS_DELIVERY_MODULE)groups=groups.filter(r=>r.module===SUBS_DELIVERY_MODULE);
+  const groups=d.groups||[];
   tb.innerHTML=groups.length?groups.map(r=>{
     const failed=(r.members||[]).some(x=>x.result!=='sent'&&x.result!=='fallback');
     const refs=(r.refs||[]).filter(Boolean);
@@ -308,7 +343,13 @@ function renderDeliveryPanel(){
       <td><div class="row" style="gap:6px;flex-wrap:wrap">${ops}</div></td>
     </tr>`
   }).join(''):'<tr><td colspan="6" class="empty">没有记录</td></tr>';
-  const sum=$('subs-delivery-summary');if(sum)sum.textContent=`当前筛选 ${d.total||0} 条用户投递，聚合为 ${groups.length} 个事件；全部 ${d.allTotal||0} 条，异常 ${d.bad||0} 条。`;
+  const sum=$('subs-delivery-summary');
+  if(sum){
+    const page=Number(d.page)||1,pages=Number(d.pages)||1;
+    sum.textContent=`共 ${d.groupTotal||groups.length||0} 个事件、${d.total||0} 条用户投递；异常 ${d.bad||0} 条；第 ${page}/${pages} 页，每页 ${d.pageSize||DELIVERY_PAGE_SIZE} 条。`;
+  }
+  const pager=$('subs-delivery-pager');
+  if(pager)pager.innerHTML=deliveryPagerHtml(d.page,d.pages,'deliveryGoPage');
   const mod=$('subs-delivery-module');if(mod&&mod.value!==SUBS_DELIVERY_MODULE)mod.value=SUBS_DELIVERY_MODULE;
   const bar=$('subs-delivery-filter');
   if(bar)bar.querySelectorAll('button').forEach(b=>b.classList.toggle('on',b.dataset.df===SUBS_DELIVERY_FILTER));
@@ -351,13 +392,15 @@ async function resendDeliveryRefs(refs){
 }
 function subsDeliveryFilter(mode){
   SUBS_DELIVERY_FILTER=['all','bad','delivered','skipped'].includes(mode)?mode:'all';
+  SUBS_DELIVERY_PAGE=1;
   const bar=$('subs-delivery-filter');
   if(bar)bar.querySelectorAll('button').forEach(b=>b.classList.toggle('on',b.dataset.df===SUBS_DELIVERY_FILTER));
   loadDeliveries();
 }
 function subsDeliveryModule(v){
   SUBS_DELIVERY_MODULE=v||'';
-  renderDeliveryPanel();
+  SUBS_DELIVERY_PAGE=1;
+  loadDeliveries();
 }
 document.addEventListener('click',e=>{
   const user=e.target.closest?.('.delivery-user');

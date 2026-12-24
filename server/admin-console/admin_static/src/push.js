@@ -474,8 +474,9 @@ async function loadRobotLogs(){
     }).join('');
   }catch(e){if(cnt)cnt.textContent='查询失败：'+(e.message||e);}
 }
-/* ---------- 机器人队列最近记录 + 日志导出 ---------- */
-let RQ_ITEMS=[];
+/* ---------- 机器人队列记录 + 日志导出 ---------- */
+const RQ_PAGE_SIZE=100;
+let RQ_ITEMS=[],RQ_PAGE=1,RQ_DATA={},RQ_REQ_SEQ=0;
 function rqChip(s,reason,finish){
   const st=String(s||''),fr=String(finish||'');
   if(st==='delivered')return '<span class="chip green"><span class="dot"></span>已送达</span>';
@@ -488,12 +489,22 @@ function rqChip(s,reason,finish){
   }
   return '<span class="chip">'+esc(st||'—')+'</span>';
 }
+function rqGoPage(p){
+  const pages=Number(RQ_DATA.pages)||1;
+  RQ_PAGE=Math.max(1,Math.min(pages,Number(p)||1));
+  loadRobotQueue();
+}
 async function loadRobotQueue(){
+  const seq=++RQ_REQ_SEQ;
   const tb=$('robot-queue');if(!tb)return;
   const sm=$('rq-summary');
   try{
-    const d=await api('/admin/api/robot/queue?limit=50');
+    const q=new URLSearchParams({page:String(RQ_PAGE),pageSize:String(RQ_PAGE_SIZE)});
+    const d=await api('/admin/api/robot/queue?'+q.toString());
+    if(seq!==RQ_REQ_SEQ)return;
     if(!d||!d.ok)throw new Error((d&&d.error)||'读取失败');
+    RQ_DATA=d;
+    RQ_PAGE=Number(d.page)||1;
     RQ_ITEMS=d.items||[];
     const body=tb.querySelector('tbody');
     if(!RQ_ITEMS.length){body.innerHTML='<tr><td colspan="6" class="muted">队列为空</td></tr>';}
@@ -507,11 +518,17 @@ async function loadRobotQueue(){
         '<td class="muted">'+esc(r.target||'—')+'</td></tr>';
     }).join('');
     if(sm){
-      const pending=RQ_ITEMS.filter(r=>r.status==='pending'||r.status==='queued').length;
-      const claimed=RQ_ITEMS.filter(r=>r.status==='claimed').length;
-      sm.textContent='最近 50 条：待领取 '+pending+'、领取中 '+claimed+'；最近一次手机拉取 '+(d.lastPullAt||'—')+'。';
+      sm.textContent='共 '+(d.total||0)+' 条；待领取 '+(d.pending||0)+'、领取中 '+(d.claimed||0)+
+        '；第 '+(d.page||1)+'/'+(d.pages||1)+' 页，每页 '+(d.pageSize||RQ_PAGE_SIZE)+
+        ' 条；最近一次手机拉取 '+(d.lastPullAt||'—')+'。';
+    }
+    const pager=$('rq-pager');
+    if(pager){
+      pager.innerHTML=(typeof deliveryPagerHtml==='function')
+        ?deliveryPagerHtml(d.page,d.pages,'rqGoPage'):'';
     }
   }catch(e){
+    if(seq!==RQ_REQ_SEQ)return;
     const body=tb.querySelector('tbody');
     if(body)body.innerHTML='<tr><td colspan="6" class="muted">读取失败：'+esc(e.message||'')+'</td></tr>';
   }

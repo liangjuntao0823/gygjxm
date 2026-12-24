@@ -643,30 +643,46 @@
 
         <!-- 独立投递记录 -->
         <section class="panel" id="panel-deliveries">
-          <div class="delivery-toolbar">
-            <div class="card-title"><b>投递记录</b><span>主通道失败切备选、机器人超时未领取、两个通道都不通的记录都在这里</span></div>
-            <div class="page-actions">
-              <div class="seg mini" id="subs-delivery-filter">
-                <button class="on" data-df="all" onclick="subsDeliveryFilter('all')">全部</button>
-                <button data-df="bad" onclick="subsDeliveryFilter('bad')">只看异常</button>
-                <button data-df="delivered" onclick="subsDeliveryFilter('delivered')">只看已送达</button>
-                <button data-df="skipped" onclick="subsDeliveryFilter('skipped')">查看已跳过</button>
+          <div class="admin-tabs" id="delivery-tabs">
+            <button type="button" class="admin-tab on" data-dtab="records" onclick="switchDeliveryTab('records')">投递记录</button>
+            <button type="button" class="admin-tab" data-dtab="queue" onclick="switchDeliveryTab('queue')">机器人队列</button>
+          </div>
+
+          <div id="dtab-records">
+            <div class="delivery-toolbar">
+              <div class="card-title"><b>投递记录</b><span>保留全部投递历史，每页 100 个事件；主通道失败切备选、机器人超时未领取、两个通道都不通的记录都在这里</span></div>
+              <div class="page-actions">
+                <div class="seg mini" id="subs-delivery-filter">
+                  <button class="on" data-df="all" onclick="subsDeliveryFilter('all')">全部</button>
+                  <button data-df="bad" onclick="subsDeliveryFilter('bad')">只看异常</button>
+                  <button data-df="delivered" onclick="subsDeliveryFilter('delivered')">只看已送达</button>
+                  <button data-df="skipped" onclick="subsDeliveryFilter('skipped')">查看已跳过</button>
+                </div>
+                <select id="subs-delivery-module" onchange="subsDeliveryModule(this.value)" style="max-width:160px"><option value="">全部板块</option><option value="system">系统通知</option><option value="meter">电表值守</option><option value="house">房源动态</option><option value="todo">待办提醒</option><option value="business">经营提醒</option><option value="mahjong">麻将通知</option></select>
+                <button class="btn ghost sm" onclick="reloadDeliveries()"><svg class="ico"><use href="#i-refresh"/></svg>刷新</button>
               </div>
-              <select id="subs-delivery-module" onchange="subsDeliveryModule(this.value)" style="max-width:160px"><option value="">全部板块</option><option value="system">系统通知</option><option value="meter">电表值守</option><option value="house">房源动态</option><option value="todo">待办提醒</option><option value="business">经营提醒</option><option value="mahjong">麻将通知</option></select>
-              <button class="btn ghost sm" onclick="loadDeliveries()"><svg class="ico"><use href="#i-refresh"/></svg>刷新</button>
+            </div>
+            <div class="card">
+              <div class="table-wrap delivery-table-wrap"><table id="subs-deliveries" class="delivery-table"><thead><tr><th style="width:145px">时间</th><th>事件内容</th><th style="width:210px">投递用户</th><th style="width:110px">结果</th><th style="width:150px">通道</th><th style="width:130px">操作</th></tr></thead><tbody></tbody></table></div>
+              <div class="table-foot">
+                <div class="pager-summary"><span id="subs-delivery-summary" class="subtitle" style="margin:0"></span></div>
+                <div class="pager" id="subs-delivery-pager"></div>
+              </div>
             </div>
           </div>
-          <div class="card">
-            <div class="table-wrap delivery-table-wrap"><table id="subs-deliveries" class="delivery-table"><thead><tr><th style="width:145px">时间</th><th>事件内容</th><th style="width:210px">投递用户</th><th style="width:110px">结果</th><th style="width:150px">通道</th><th style="width:130px">操作</th></tr></thead><tbody></tbody></table></div>
-            <p class="subtitle" id="subs-delivery-summary" style="margin-top:8px"></p>
-          </div>
-          <div class="card" style="margin-top:14px">
-            <div class="card-head">
-              <div class="card-title"><b>机器人队列最近记录</b><span>手机插件领取/发送/被备选接管的原始记录；只有这里能看出“领取几次、为什么没发出去”</span></div>
-              <div class="page-actions"><button class="btn ghost sm" id="rq-refresh">刷新</button></div>
+
+          <div id="dtab-queue" hidden>
+            <div class="card">
+              <div class="card-head">
+                <div class="card-title"><b>机器人队列</b><span>保留全部队列记录，每页 100 条；手机插件领取/发送/被备选接管的原始记录都在这里</span></div>
+                <div class="page-actions"><button class="btn ghost sm" id="rq-refresh">刷新</button></div>
+              </div>
+              <div class="table-wrap" style="margin-top:10px"><table id="robot-queue"><thead><tr><th>时间</th><th>标题</th><th>状态</th><th>领取次数</th><th>失败原因</th><th>目标</th></tr></thead><tbody><tr><td colspan="6" class="muted">正在读取…</td></tr></tbody></table></div>
+              <div class="table-foot">
+                <div class="pager-summary"><span id="rq-summary" class="subtitle" style="margin:0"></span></div>
+                <div class="pager" id="rq-pager"></div>
+              </div>
             </div>
-            <div class="table-wrap" style="margin-top:10px"><table id="robot-queue"><thead><tr><th>时间</th><th>标题</th><th>状态</th><th>领取次数</th><th>失败原因</th><th>目标</th></tr></thead><tbody><tr><td colspan="6" class="muted">点“刷新”读取最近 50 条</td></tr></tbody></table></div>
-            <p class="subtitle" id="rq-summary" style="margin-top:8px"></p>
           </div>
         </section>
 

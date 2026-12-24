@@ -301,7 +301,11 @@ function activateTab(tab,params={},fromHash=false){
     case 'push':loadPush();loadWeCom();break;
     case 'subs':loadSubscriptions();break;
     case 'notify':loadPushSettings();break;
-    case 'deliveries':loadDeliveries();loadRobotQueue();break;
+    case 'deliveries':{
+      const queuePane=$('dtab-queue');
+      if(queuePane&&!queuePane.hidden)loadRobotQueue();else loadDeliveries();
+      break;
+    }
     case 'robotcmd':loadRobotCommands();break;
     case 'sys':loadSys();break;
     case 'files':loadFiles();break;

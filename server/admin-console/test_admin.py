@@ -909,6 +909,43 @@ class PushAdminOnlyTests(unittest.TestCase):
         bad = pc.deliveries(100, True, 7)
         self.assertEqual(bad["total"], 1)
 
+    def test_delivery_module_filter_all_history_and_group_pagination(self):
+        old_at = time.strftime("%Y-%m-%d %H:%M:%S",
+                               time.localtime(time.time() - 400 * 86400))
+        events = []
+        for i in range(5):
+            events.append({
+                "id": f"ev_house_{i}", "module": "house", "type": "新增房源",
+                "title": f"房源通知 {i}", "body": f"1-{100+i}",
+                "at": _recent_delivery_at(100 - i),
+                "status": "sent", "sent": 1, "total": 1,
+                "route": {"used": "robot"}, "robotFinal": "delivered",
+                "results": [{"channel": "robot", "ok": True}],
+            })
+        events.append({
+            "id": "ev_meter_old", "module": "meter", "type": "low",
+            "title": "很早的电表记录", "at": old_at,
+            "status": "sent", "sent": 1, "total": 1,
+            "route": {"used": "robot"}, "robotFinal": "delivered",
+            "results": [{"channel": "robot", "ok": True}],
+        })
+        hub = FakeHub({"hub-admin": {"username": "涛", "role": "admin", "events": events}})
+        pc = apush.PushConsole(hub, None)
+
+        page1 = pc.deliveries(page=1, page_size=2)
+        self.assertEqual(page1["groupTotal"], 6)
+        self.assertEqual(page1["pages"], 3)
+        self.assertEqual(len(page1["groups"]), 2)
+        self.assertEqual(page1["page"], 1)
+
+        page3 = pc.deliveries(page=3, page_size=2)
+        self.assertEqual(len(page3["groups"]), 2)
+        self.assertEqual(page3["groups"][0]["title"], "房源通知 0")
+
+        meter = pc.deliveries(module_filter="meter")
+        self.assertEqual(meter["total"], 1)
+        self.assertEqual(meter["groups"][0]["title"], "很早的电表记录")
+
     def test_delete_and_resend_failed_delivery(self):
         hub = FakeHub({"hub-admin": {
             "username": "涛", "role": "admin",

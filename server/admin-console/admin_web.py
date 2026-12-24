@@ -843,15 +843,27 @@ def route_request(handler: Any, method: str, path: str, admin: Any) -> bool:
             return True
         q = urllib.parse.parse_qs(urllib.parse.urlparse(handler.path).query)
         try:
-            limit = int((q.get("limit") or ["50"])[0])
+            page = int((q.get("page") or ["1"])[0])
         except ValueError:
-            limit = 50
+            page = 1
         try:
-            items = robot_obj.snapshot(limit)
-            _send_json(handler, 200, {"ok": True, "items": items,
-                                      "total": len(items),
-                                      "lastPullAt": str(getattr(robot_obj, "last_pull_at", "") or
-                                                        (robot_obj.doc.get("lastPullAt") if hasattr(robot_obj, "doc") else "") or "")})
+            page_size = int((q.get("pageSize") or q.get("limit") or ["100"])[0])
+        except ValueError:
+            page_size = 100
+        try:
+            if hasattr(robot_obj, "snapshot_page"):
+                data = robot_obj.snapshot_page(page, page_size)
+                data["ok"] = True
+                if not data.get("lastPullAt"):
+                    data["lastPullAt"] = str(getattr(robot_obj, "last_pull_at", "") or "")
+                _send_json(handler, 200, data)
+            else:
+                items = robot_obj.snapshot(page_size)
+                _send_json(handler, 200, {"ok": True, "items": items,
+                                          "total": len(items), "page": 1,
+                                          "pageSize": page_size, "pages": 1,
+                                          "lastPullAt": str(getattr(robot_obj, "last_pull_at", "") or
+                                                            (robot_obj.doc.get("lastPullAt") if hasattr(robot_obj, "doc") else "") or "")})
         except Exception as exc:  # 只影响展示，不影响收发
             _send_json(handler, 503, {"ok": False, "error": "queue_error",
                                       "message": str(exc)[:80]})
@@ -927,17 +939,23 @@ def route_request(handler: Any, method: str, path: str, admin: Any) -> bool:
     if path == PREFIX + "/api/push/deliveries" and method == "GET":
         q = urllib.parse.parse_qs(urllib.parse.urlparse(handler.path).query)
         try:
-            limit = int((q.get("limit") or ["100"])[0])
+            limit = int((q.get("limit") or q.get("pageSize") or ["100"])[0])
         except ValueError:
             limit = 100
+        try:
+            page = int((q.get("page") or ["1"])[0])
+        except ValueError:
+            page = 1
         undelivered = str((q.get("undelivered") or ["0"])[0]).lower() in ("1", "true", "yes")
         result_filter = str((q.get("result") or [""])[0]).strip()
+        module_filter = str((q.get("module") or [""])[0]).strip()
         try:
-            days = int((q.get("days") or ["7"])[0])
+            days = int((q.get("days") or ["0"])[0])
         except ValueError:
-            days = 7
+            days = 0
         _send_json(handler, 200, admin.push.deliveries(limit, undelivered, days,
-                                                       result_filter))
+                                                       result_filter, page, limit,
+                                                       module_filter))
         return True
     if path == PREFIX + "/api/push/deliveries/delete" and method == "POST":
         body = _read_body(handler)

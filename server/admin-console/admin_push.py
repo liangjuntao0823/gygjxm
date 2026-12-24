@@ -1096,19 +1096,25 @@ class PushConsole:
             return {"ok": False, "error": "notify_hub_unavailable"}
         return self.hub.set_admin_settings(payload)
 
-    def deliveries(self, limit: int = 100, undelivered: bool = False, days: int = 7,
-                   result_filter: str = "") -> dict[str, Any]:
-        """最近投递记录：跨用户展开事件，标记失败/备选/未领取超时。"""
+    def deliveries(self, limit: int = 100, undelivered: bool = False, days: int = 0,
+                   result_filter: str = "", page: int = 1, page_size: int = 100,
+                   module_filter: str = "") -> dict[str, Any]:
+        """投递记录：跨用户展开事件，默认不限时间，并按聚合事件分页。"""
         if self.hub is None:
             return {"ok": False, "error": "notify_hub_unavailable"}
         doc = self.hub.store.doc()
         users = doc.get("users") if isinstance(doc.get("users"), dict) else {}
         tenant_by_hub = self._tenant_map()
         try:
-            days = max(1, min(int(days), 90))
+            days = int(days)
         except (TypeError, ValueError):
-            days = 7
-        cutoff = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(time.time() - days * 86400))
+            days = 0
+        # 0 表示保留全部时间；兼容旧接口的正数时间窗，最长限制到 10 年。
+        cutoff = ""
+        if days > 0:
+            days = min(days, 3650)
+            cutoff = time.strftime("%Y-%m-%d %H:%M:%S",
+                                   time.localtime(time.time() - days * 86400))
         rows: list[dict[str, Any]] = []
         for token, user in users.items():
             if not isinstance(user, dict):
@@ -1119,7 +1125,7 @@ class PushConsole:
                 route = ev.get("route") if isinstance(ev.get("route"), dict) else {}
                 status = str(ev.get("status") or "")
                 at = str(ev.get("at") or "")
-                if at and at < cutoff:
+                if cutoff and at and at < cutoff:
                     continue
                 bad = status in ("failed", "fallback", "pending") or ev.get("robotFinal") in ("undelivered", "fallback")
                 sent = int(ev.get("sent") or 0)
@@ -1164,6 +1170,9 @@ class PushConsole:
                                    if isinstance(r, dict) and not r.get("ok")), ""),
                 })
         rows.sort(key=lambda x: x.get("at") or "", reverse=True)
+        module_filter = str(module_filter or "").strip().lower()
+        if module_filter:
+            rows = [r for r in rows if str(r.get("module") or "").lower() == module_filter]
         all_total = len(rows)
         bad_total = sum(1 for r in rows if r["result"] in ("failed", "fallback", "pending", "skipped"))
         mode = str(result_filter or "").strip().lower()
@@ -1176,16 +1185,19 @@ class PushConsole:
         elif mode in ("failed", "pending", "fallback", "sent"):
             rows = [r for r in rows if r["result"] == mode]
         try:
-            limit = max(1, min(int(limit), 500))
+            page_size = max(1, min(int(page_size or limit or 100), 200))
         except (TypeError, ValueError):
-            limit = 100
-        page_rows = rows[:limit]
+            page_size = 100
+        try:
+            page = max(1, int(page or 1))
+        except (TypeError, ValueError):
+            page = 1
 
         # 同一业务事件会按接收人各存一份。投递记录按“一个事件一行”聚合；
         # 非接收人/订阅关闭等未实际进入投递流程的 skipped 不显示为投递用户。
         rank = {"failed": 4, "pending": 3, "fallback": 2, "sent": 1}
         grouped: dict[str, dict[str, Any]] = {}
-        for r in page_rows:
+        for r in rows:
             if r.get("result") == "skipped":
                 continue
             minute = str(r.get("at") or "")[:16]
@@ -1231,10 +1243,20 @@ class PushConsole:
             if rank.get(r.get("result"), 0) > rank.get(group["result"], 0):
                 group["result"] = r.get("result")
                 group["reason"] = r.get("reason") or r.get("error") or group["reason"]
-        groups = sorted(grouped.values(), key=lambda x: x.get("at") or "", reverse=True)
+        all_groups = sorted(grouped.values(), key=lambda x: x.get("at") or "", reverse=True)
+        group_total = len(all_groups)
+        pages = max(1, (group_total + page_size - 1) // page_size) if group_total else 1
+        page = min(page, pages)
+        start = (page - 1) * page_size
+        groups = all_groups[start:start + page_size]
+        # rows 保留给旧调用/测试；后台页面使用按业务事件聚合后的 groups。
+        row_start = (page - 1) * page_size
+        page_rows = rows[row_start:row_start + page_size]
 
         return {"ok": True, "rows": page_rows, "groups": groups, "total": len(rows),
-                "allTotal": all_total, "bad": bad_total, "filter": mode}
+                "groupTotal": group_total, "page": page, "pageSize": page_size,
+                "pages": pages, "allTotal": all_total, "bad": bad_total,
+                "module": module_filter, "filter": mode}
 
     def _find_delivery(self, ref: str) -> tuple[str, dict[str, Any], dict[str, Any], int] | tuple[None, None, None, int]:
         token, event_id = _parse_delivery_ref(ref)

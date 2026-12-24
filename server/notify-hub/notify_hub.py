@@ -48,8 +48,9 @@ except Exception:  # pragma: no cover
 log = logging.getLogger("notify-hub")
 
 MAX_DEVICES_PER_USER = 10
-MAX_EVENTS_PER_USER = 50       # 磁盘每用户最多保留事件
-EVENTS_RETURN = 20             # API 最近事件返回条数
+# 0 表示投递历史不按用户条数自动裁剪；后台投递记录需要保留全部历史。
+MAX_EVENTS_PER_USER = 0
+EVENTS_RETURN = 20             # App API 最近事件返回条数
 # 超过这个时间仍是 pending 的历史事件视为“旧记录未回写”，界面不再显示“发送中”。
 STALE_PENDING_SECONDS = 600
 MAX_REMINDERS_PER_SOURCE = 5000 # 每台设备最多上报的未来提醒（经营提醒按房量放大）
@@ -2428,6 +2429,9 @@ class HubRuntime:
 
     @staticmethod
     def _trim_events(user: dict[str, Any]) -> None:
+        # 投递记录页要求保留全部历史；只有显式配置正数上限时才裁剪。
+        if MAX_EVENTS_PER_USER <= 0:
+            return
         evs = user.get("events")
         if isinstance(evs, list) and len(evs) > MAX_EVENTS_PER_USER:
             user["events"] = evs[-MAX_EVENTS_PER_USER:]
