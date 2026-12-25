@@ -338,6 +338,11 @@ struct MeterExportSheet: View {
         exporting = true
         defer { exporting = false }
 
+        // 批量导出可能包含官方绑定或手动输入、但未加入轮询清单的户号；
+        // 先一次性同步只读充值授权，避免逐表 PUT，也不会把这些户号加入轮询。
+        progressText = "正在同步充值读取权限…"
+        await MeterCloudSync.shared.prepareRechargeAccess(store: store, uids: uids)
+
         var rows: [[String]] = [["房号", "电表用户号", "订单号", "充值金额", "充值时间", "状态"]]
         for (i, uid) in uids.enumerated() {
             let room = store.meters.first { $0.uid == uid }?.room ?? ""

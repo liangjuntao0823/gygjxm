@@ -387,6 +387,8 @@ final class MeterCloudSync {
     private var pushTask: Task<Void, Never>?
     private var lastPayloadData: Data?
     private var lastPullAt: Date?
+    // 批量导出/公众号绑定中出现、但未加入轮询清单的户号；只用于总库充值读取授权。
+    private var extraRechargeUids = Set<String>()
     // 内存缓存：保证一次会话内 hasToken 稳定，不闪断
     private var cachedToken: String?
     private init() {}
@@ -519,7 +521,7 @@ final class MeterCloudSync {
         normalizedEndpoint(store.settings.cloudEndpoint)
     }
 
-    private func buildPayload(store: MeterStore, enabled: Bool) -> [String: Any] {
+    private func buildPayload(store: MeterStore, enabled: Bool, rechargeUids: [String]) -> [String: Any] {
         let s = store.settings
         let settingsDict: [String: Any] = [
             "queryLink": s.queryLink,
@@ -542,6 +544,9 @@ final class MeterCloudSync {
             "settings": settingsDict,
             "meters": metersArray
         ]
+        if !rechargeUids.isEmpty {
+            payload["rechargeUids"] = rechargeUids.sorted()
+        }
         // 已在「云端推送通道」建档登录：电表租户绑定该通知用户，服务端据此只投其本人设备
         if let ut = KeychainStore.load(NotifyHubConfig.tokenKey), !ut.isEmpty {
             payload["userToken"] = ut
@@ -550,7 +555,8 @@ final class MeterCloudSync {
     }
 
     @discardableResult
-    func pushConfig(store: MeterStore, enabled: Bool) async -> Bool {
+    func pushConfig(store: MeterStore, enabled: Bool, rechargeUids: [String]? = nil) async -> Bool {
+        let effectiveRechargeUids = rechargeUids ?? Array(extraRechargeUids.sorted())
         guard let endpoint = currentEndpoint(store: store) else {
             store.cloudStatusText = "云端服务器地址无效"
             return false
@@ -563,7 +569,7 @@ final class MeterCloudSync {
         store.cloudBusy = true
         defer { store.cloudBusy = false }
 
-        let payload = buildPayload(store: store, enabled: enabled)
+        let payload = buildPayload(store: store, enabled: enabled, rechargeUids: effectiveRechargeUids)
         guard let body = try? JSONSerialization.data(withJSONObject: payload, options: [.sortedKeys]) else { return false }
         // 同步指纹未变时不发无效 PUT；enabled=false 也可去重，避免关闭轮询后保存房号反复请求。
         if let last = lastPayloadData, last == body {
@@ -600,6 +606,28 @@ final class MeterCloudSync {
 
     // MARK: 后台总库充值记录（App 充值记录唯一数据源，不再直连公众号充值列表）
 
+    /// 把充值导出候选户号同步为“只读授权户号”。
+    /// 这些户号可以来自公众号绑定或手动输入，但不会加入轮询清单，也不会触发新增电表查询。
+    @discardableResult
+    func prepareRechargeAccess(store: MeterStore, uids: [String]) async -> Bool {
+        let cleaned = Set(uids.compactMap { raw -> String? in
+            let uid = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard uid.count == 6, uid.allSatisfy({ $0.isNumber }) else { return nil }
+            return uid
+        })
+        guard !cleaned.isEmpty else { return true }
+        let merged = extraRechargeUids.union(cleaned)
+        guard merged != extraRechargeUids else { return true }
+        let ordered = merged.sorted()
+        let ok = await pushConfig(
+            store: store,
+            enabled: store.settings.cloudWatchEnabled,
+            rechargeUids: ordered
+        )
+        if ok { extraRechargeUids = merged }
+        return ok
+    }
+
     func fetchLibraryRecharges(store: MeterStore, uid: String) async throws -> [MeterPayRecord] {
         let cleanUID = uid.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cleanUID.isEmpty else { throw MeterQueryError.msg("缺少电表户号") }
@@ -607,9 +635,9 @@ final class MeterCloudSync {
               let token = token, !token.isEmpty else {
             throw MeterQueryError.msg("尚未连接服务器，无法读取后台总库充值记录")
         }
-        // 首次打开或旧版本未同步过清单时，先幂等 PUT 一次当前电表清单，
+        // 首次打开或旧版本未同步过清单时，先幂等 PUT 一次当前电表清单和充值授权户号，
         // 服务端租户归属表才能校验这块表；enabled 仍取用户开关，关闭时不会启动轮询。
-        let synced = await pushConfig(store: store, enabled: store.settings.cloudWatchEnabled)
+        let synced = await prepareRechargeAccess(store: store, uids: [cleanUID])
         guard synced else {
             throw MeterQueryError.msg(store.cloudStatusText.isEmpty
                 ? "电表清单同步失败，暂时无法读取后台充值记录"
@@ -636,7 +664,10 @@ final class MeterCloudSync {
         // 收到归属拒绝时强制重推一次清单，再重试读取；仍失败才向用户报错。
         if httpCode == 403, decoded?.error == "meter_not_authorized" {
             lastPayloadData = nil
-            if await pushConfig(store: store, enabled: store.settings.cloudWatchEnabled) {
+            let retryUids = Array(extraRechargeUids.union([cleanUID]).sorted())
+            if await pushConfig(store: store,
+                                enabled: store.settings.cloudWatchEnabled,
+                                rechargeUids: retryUids) {
                 var retryReq = req
                 retryReq.cachePolicy = .reloadIgnoringLocalCacheData
                 let retry = try await URLSession.shared.data(for: retryReq)
@@ -720,6 +751,7 @@ final class MeterCloudSync {
         }
         cachedToken = t
         lastPayloadData = nil
+        extraRechargeUids.removeAll()
         return t
     }
 
@@ -768,6 +800,7 @@ final class MeterCloudSync {
         deleteFileToken()
         cachedToken = nil
         lastPayloadData = nil
+        extraRechargeUids.removeAll()
     }
 
     // MARK: 测试推送（经服务器本机自建 Bark 下发）
