@@ -346,7 +346,12 @@ def route_request(handler: Any, method: str, path: str, admin: Any) -> bool:
     # 登录 / 退出 免鉴权
     if path == PREFIX + "/api/login" and method == "POST":
         body = _read_body(handler)
-        res = auth.login(str(body.get("username") or ""), str(body.get("password") or ""))
+        client_ip = ""
+        client = getattr(handler, "client_address", None)
+        if isinstance(client, (tuple, list)) and client:
+            client_ip = str(client[0])
+        res = auth.login(str(body.get("username") or ""),
+                         str(body.get("password") or ""), client_ip)
         if res.get("ok"):
             _audit_record(admin, str(res.get("username") or body.get("username") or ""),
                           "login", "后台", "登录成功")
@@ -354,8 +359,9 @@ def route_request(handler: Any, method: str, path: str, admin: Any) -> bool:
                        cookies={SESSION_COOKIE: res["token"]})
         else:
             _audit_record(admin, str(body.get("username") or "unknown"),
-                          "login", "后台", "登录失败")
-            _send_json(handler, 401, res)
+                          "login", "后台",
+                          "登录尝试过多" if res.get("error") == "too_many_attempts" else "登录失败")
+            _send_json(handler, 429 if res.get("error") == "too_many_attempts" else 401, res)
         return True
 
     if path == PREFIX + "/api/logout" and method == "POST":

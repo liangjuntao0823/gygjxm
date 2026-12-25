@@ -48,6 +48,9 @@ _manual_run_lock = threading.Lock()
 _manual_run_last: dict[str, float] = {}
 BIND_CODE_MAX_ATTEMPTS = 5
 MAX_EVENTS_PER_TENANT = 500
+PUBLIC_RATE_WINDOW_SEC = 10 * 60
+PUBLIC_RATE_LIMIT = 120
+PUBLIC_ACTIVATE_RATE_LIMIT = 60
 MANAGE_LINK_COMMANDS = {
     "我的电表", "电表管理", "管理电表", "电表链接", "管理链接", "管理地址",
     "我的管理链接", "电表管理链接", "电表管理地址", "电表入口",
@@ -87,6 +90,43 @@ def _now() -> float:
 
 def _iso(ts: float | None = None) -> str:
     return time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(ts if ts is not None else _now()))
+
+
+class SlidingWindowLimiter:
+    """单机内存滑动窗口限流；服务重启后计数清空，足以挡住突发尝试。"""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._buckets: dict[str, list[float]] = {}
+
+    def allow(self, key: str, limit: int, window_sec: float,
+              now: float | None = None) -> bool:
+        key = str(key or "")[:240]
+        if not key or limit <= 0:
+            return True
+        current = float(now if now is not None else _now())
+        with self._lock:
+            arr = [ts for ts in self._buckets.get(key, []) if current - ts < window_sec]
+            if len(arr) >= limit:
+                self._buckets[key] = arr
+                return False
+            arr.append(current)
+            self._buckets[key] = arr
+            return True
+
+    def reset(self) -> None:
+        with self._lock:
+            self._buckets.clear()
+
+
+public_limiter = SlidingWindowLimiter()
+
+
+def _client_ip(handler: Any) -> str:
+    client = getattr(handler, "client_address", None)
+    if isinstance(client, (tuple, list)) and client:
+        return str(client[0])[:64]
+    return "unknown"
 
 
 def _b64url_encode(raw: bytes) -> str:
@@ -263,6 +303,8 @@ class InviteStore:
         doc = mw.read_json_file(self.path, {"version": 1, "invites": {}})
         if not isinstance(doc, dict) or not isinstance(doc.get("invites"), dict):
             return {"version": 1, "invites": {}}
+        if not isinstance(doc.get("consumedClaims"), dict):
+            doc["consumedClaims"] = {}
         return doc
 
     def _save(self, doc: dict[str, Any]) -> None:
@@ -374,10 +416,52 @@ class InviteStore:
             raise ValueError("missing_user_id")
         return self._sign({
             "typ": WECOM_CLAIM_TYP,
+            "jti": secrets.token_hex(12),
             "uid": user_id,
             "name": str(user_name or "").strip()[:40],
             "exp": int(_now()) + WECOM_CLAIM_SEC,
         })
+
+    @staticmethod
+    def _claim_id(payload: dict[str, Any], body: str = "") -> str:
+        jti = str((payload or {}).get("jti") or "").strip()
+        if jti:
+            return "jti:" + jti[:80]
+        # 兼容升级前已经发出、仍在 30 分钟有效期内的旧 claim。
+        digest = hashlib.sha256(str(body or "").encode("utf-8")).hexdigest()
+        return "legacy:" + digest
+
+    def _purge_consumed_claims_locked(self, doc: dict[str, Any], now: float) -> None:
+        rows = doc.get("consumedClaims")
+        if not isinstance(rows, dict):
+            doc["consumedClaims"] = {}
+            return
+        expired = [key for key, exp in rows.items()
+                   if not isinstance(exp, (int, float)) or float(exp) < now]
+        for key in expired:
+            rows.pop(key, None)
+
+    def is_claim_consumed(self, claim_id: str) -> bool:
+        claim_id = str(claim_id or "").strip()
+        if not claim_id:
+            return False
+        with self._lock:
+            doc = self._doc()
+            self._purge_consumed_claims_locked(doc, _now())
+            return claim_id in (doc.get("consumedClaims") or {})
+
+    def consume_claim(self, claim_id: str, expires_at: float = 0) -> None:
+        claim_id = str(claim_id or "").strip()
+        if not claim_id:
+            return
+        with self._lock:
+            doc = self._doc()
+            now = _now()
+            self._purge_consumed_claims_locked(doc, now)
+            rows = doc.setdefault("consumedClaims", {})
+            # 已过期 claim 不需要长期留痕；正常 claim 最多保留到原过期时间后 1 小时。
+            rows[claim_id] = float(expires_at or (now + WECOM_CLAIM_SEC)) + 3600
+            self._save(doc)
 
     def verify_wecom_claim(self, token: str) -> dict[str, Any] | None:
         try:
@@ -390,22 +474,29 @@ class InviteStore:
                 return None
             if int(payload.get("exp") or 0) < int(_now()):
                 return None
+            claim_id = self._claim_id(payload, body)
+            if self.is_claim_consumed(claim_id):
+                return None
+            payload["cid"] = claim_id
             return payload
         except Exception:
             return None
 
     def attach_pending_wecom(self, invite_id: str, user_id: str,
-                             user_name: str = "") -> dict[str, Any] | None:
+                             user_name: str = "", claim_id: str | None = None) -> dict[str, Any] | None:
         user_id = str(user_id or "").strip()[:128]
         if not user_id:
             return None
         user_name = str(user_name or "").strip()[:40]
+        claim_value = None if claim_id is None else str(claim_id or "").strip()[:160]
 
         def change(r: dict[str, Any]) -> None:
             if self.effective_status(r) in ("unused", "activating"):
                 r["pendingWecomUserId"] = user_id
                 r["pendingWecomUserName"] = user_name
                 r["pendingWecomAt"] = _iso()
+                if claim_value is not None:
+                    r["pendingWecomClaimId"] = claim_value
         return self._mutate(invite_id, change)
 
     @staticmethod
@@ -725,8 +816,14 @@ class InviteStore:
     def complete_activation(self, invite_id: str, activation_id: str,
                             tenant_token: str, notify_token: str,
                             service_expires_at: float,
-                            open_id: str = "", meter_count: int = 0) -> dict[str, Any] | None:
+                            open_id: str = "", meter_count: int = 0,
+                            claim_id: str = "", claim_expires_at: float = 0) -> dict[str, Any] | None:
+        claim_to_consume = str(claim_id or "").strip()
+
         def change(r: dict[str, Any]) -> None:
+            nonlocal claim_to_consume
+            if not claim_to_consume:
+                claim_to_consume = str(r.get("pendingWecomClaimId") or "")
             r["status"] = "consumed"
             r["consumedAt"] = _iso()
             r["consumedEpoch"] = int(_now())
@@ -737,13 +834,17 @@ class InviteStore:
             r["pendingWecomUserId"] = ""
             r["pendingWecomUserName"] = ""
             r["pendingWecomAt"] = ""
+            r["pendingWecomClaimId"] = ""
             r["serviceExpiresAt"] = float(service_expires_at or 0)
             r["activationExpiresEpoch"] = 0
             if open_id:
                 r["openIdHash"] = self._identity_hash(open_id)
                 r["openIdMasked"] = mw.mask_secret(str(open_id), 4, 4)
                 r["meterCount"] = int(meter_count or 0)
-        return self._mutate(invite_id, change)
+        updated = self._mutate(invite_id, change)
+        if updated and claim_to_consume:
+            self.consume_claim(claim_to_consume, claim_expires_at)
+        return updated
 
     def revoke_unused(self, invite_id: str) -> dict[str, Any] | None:
         def change(r: dict[str, Any]) -> None:
@@ -786,6 +887,7 @@ class InviteStore:
             r["pendingWecomUserId"] = ""
             r["pendingWecomUserName"] = ""
             r["pendingWecomAt"] = ""
+            r["pendingWecomClaimId"] = ""
             for ticket in r.get("wecomBindTickets") or []:
                 if isinstance(ticket, dict) and ticket.get("purpose") == "activate" \
                         and ticket.get("status") == "issued":
@@ -1162,6 +1264,11 @@ class InviteService:
             return {"ok": False, "error": err}
         assert rec
         invite_id = rec["id"]
+        pending_claim_id = str(rec.get("pendingWecomClaimId") or "")
+        if pending_claim_id and self.invites.is_claim_consumed(pending_claim_id):
+            self.invites.fail_activation(invite_id, activation_id)
+            return {"ok": False, "error": "claim_used",
+                    "message": "该微信开通链接已用于其他邀请，请重新发送「开通」获取新链接。"}
         try:
             query_link = _clean_query_link(payload.get("queryLink"))
             open_id, items = self.platform_items(query_link)
@@ -1261,7 +1368,8 @@ class InviteService:
             self.invites.complete_activation(
                 invite_id, activation_id, token, notify_token,
                 float(tenant["service_expires_at"]),
-                open_id=open_id, meter_count=len(uids))
+                open_id=open_id, meter_count=len(uids),
+                claim_id=pending_claim_id)
             self.events.add(token, "activated", True, len(uids), "邀请开通完成")
             manage_url = self.manage_url(invite_id, host_base)
             return {
@@ -1688,7 +1796,8 @@ class InviteService:
                     "message": "邀请码当前不可用，请确认邀请码未使用、未过期或已作废。"}
         user_id = str(payload.get("uid") or "")
         user_name = str(payload.get("name") or "")
-        updated = self.invites.attach_pending_wecom(rec["id"], user_id, user_name)
+        updated = self.invites.attach_pending_wecom(
+            rec["id"], user_id, user_name, claim_id=str(payload.get("cid") or ""))
         if not updated:
             return {"ok": False, "error": "bind_failed", "message": "开通状态已变化，请刷新后重试。"}
         return {"ok": True, "wecomBound": True,
@@ -2082,7 +2191,8 @@ class InviteService:
         invite_id = str(rec.get("id") or "")
         purpose = str(ticket.get("purpose") or "activate")
         if purpose == "activate":
-            updated = self.invites.attach_pending_wecom(invite_id, user_id, user_name)
+            updated = self.invites.attach_pending_wecom(
+                invite_id, user_id, user_name, claim_id="")
             if not updated:
                 return {"ok": False, "error": "invite_unavailable",
                         "reply": "开通状态已变化，请返回开通页面刷新后重试。"}
@@ -2182,7 +2292,7 @@ class InviteService:
         invite_id = str(rec["id"])
 
         if purpose == "activate":
-            self.invites.attach_pending_wecom(invite_id, user_id)
+            self.invites.attach_pending_wecom(invite_id, user_id, claim_id="")
             return {"ok": True, "purpose": "activate",
                     "message": "企业微信身份已获取，请返回开通页继续确认开通。"}
 
@@ -2247,9 +2357,21 @@ class InviteService:
         token = str(rec.get("tenantToken") or "")
         if token in tenants:
             tenants[token]["service_expires_at"] = expires
+            # 按已确认的现行业务规则：续费成功同时清除管理员停用并恢复启用。
             tenants[token]["admin_stopped"] = False
             tenants[token]["enabled"] = True
             self.store.save_tenants(tenants)
+        try:
+            state_doc = self.store.load_state_doc()
+            tenant_state = state_doc.get("tenants", {}).get(token)
+            if isinstance(tenant_state, dict):
+                tenant_state.pop("service_reminders", None)
+                if tenant_state.get("last_error") == "service_expired":
+                    tenant_state["last_error"] = ""
+                self.store.save_state_doc(state_doc)
+        except Exception:
+            # 状态标记清理失败不能回滚已经成功的续费；下一轮提醒幂等判断仍可兜底。
+            pass
         self.events.add(token, "renewed", True, len(tenant.get("meters") or []), "使用新邀请码续期")
         return {"ok": True, "serviceExpiresAt": _iso(expires) if expires else "永久"}
 
@@ -2721,6 +2843,25 @@ h2{{color:{color};margin-top:0}}a{{color:#2563eb;font-weight:700}}</style></head
         # 中继在本机转发时 Host 可能是回环地址；消息内链接使用服务端公网基准配置。
         result = svc.handle_wecom_inbound(body if isinstance(body, dict) else {})
         return _json(handler, result, 200 if result.get("ok") else 400)
+
+    public_rate_paths = {
+        "/api/meter-h5/inspect",
+        "/api/meter-h5/claim-bind",
+        "/api/meter-h5/bindings",
+        "/api/meter-h5/activate",
+        "/api/meter-h5/bind-code/create",
+        "/api/meter-h5/bind-code/state",
+    }
+    if path in public_rate_paths:
+        rate_limit = (PUBLIC_ACTIVATE_RATE_LIMIT if path.endswith("/activate")
+                      else PUBLIC_RATE_LIMIT)
+        if not public_limiter.allow(
+                f"{path}:{_client_ip(handler)}", rate_limit, PUBLIC_RATE_WINDOW_SEC):
+            return _json(handler, {
+                "ok": False,
+                "error": "rate_limited",
+                "message": "操作过于频繁，请稍后再试。",
+            }, 429)
 
     try:
         if path == "/api/meter-h5/inspect":

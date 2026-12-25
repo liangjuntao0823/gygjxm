@@ -161,6 +161,19 @@ class AuthTests(unittest.TestCase):
     def test_wrong_password_rejected(self) -> None:
         self.assertFalse(self.auth.login("admin", "nope")["ok"])
 
+    def test_repeated_login_failures_lock_ip_username_pair(self) -> None:
+        for _ in range(aauth.LOGIN_MAX_FAILURES):
+            res = self.auth.login("admin", "bad", "203.0.113.9")
+            self.assertEqual(res["error"], "invalid_credentials")
+        locked = self.auth.login("admin", "admin", "203.0.113.9")
+        self.assertFalse(locked["ok"])
+        self.assertEqual(locked["error"], "too_many_attempts")
+        self.assertGreater(int(locked.get("retryAfter") or 0), 0)
+
+        # 另一来源 IP 不受该 IP+账号锁定影响。
+        other = self.auth.login("admin", "admin", "203.0.113.10")
+        self.assertTrue(other["ok"])
+
     def test_change_password_clears_flag_and_old_fails(self) -> None:
         login = self.auth.login("admin", "admin")
         token = login["token"]

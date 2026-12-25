@@ -25,6 +25,9 @@ from pathlib import Path
 from typing import Any
 
 SESSION_TTL_SEC = 12 * 3600
+LOGIN_MAX_FAILURES = 8
+LOGIN_LOCK_SEC = 15 * 60
+LOGIN_IP_MAX_FAILURES = 40
 PBKDF2_ROUNDS = 100_000
 INITIAL_USERNAME = "admin"
 INITIAL_PASSWORD = "admin"
@@ -72,6 +75,8 @@ class AdminAuth:
         self._lock = threading.RLock()
         # 会话仅内存：token -> {"username": str, "expires": float}
         self._sessions: dict[str, dict[str, Any]] = {}
+        # 登录失败计数也只放内存，重启即清空；key 为 IP+用户名 / IP。
+        self._login_failures: dict[str, dict[str, float | int]] = {}
         self._ensure_default()
 
     # ---- 账号落盘 ----
@@ -106,19 +111,62 @@ class AdminAuth:
         return rec if isinstance(rec, dict) else None
 
     # ---- 会话 ----
-    def login(self, username: str, password: str) -> dict[str, Any]:
+    def _login_key_state(self, key: str, now: float) -> dict[str, float | int]:
+        state = self._login_failures.get(key)
+        if not isinstance(state, dict):
+            state = {"count": 0, "lockedUntil": 0.0, "firstAt": now}
+            self._login_failures[key] = state
+        window_start = float(state.get("firstAt") or now)
+        if now - window_start > LOGIN_LOCK_SEC:
+            state.update({"count": 0, "firstAt": now, "lockedUntil": 0.0})
+        return state
+
+    def _login_locked(self, keys: list[str], now: float) -> int:
+        retry_after = 0
+        for key in keys:
+            state = self._login_key_state(key, now)
+            locked_until = float(state.get("lockedUntil") or 0)
+            if locked_until > now:
+                retry_after = max(retry_after, int(locked_until - now) + 1)
+        return retry_after
+
+    def _record_login_failure(self, keys: list[str], limit: int, now: float) -> None:
+        for key in keys:
+            state = self._login_key_state(key, now)
+            count = int(state.get("count") or 0) + 1
+            state["count"] = count
+            if count >= limit:
+                state["lockedUntil"] = now + LOGIN_LOCK_SEC
+
+    def _clear_login_failures(self, keys: list[str]) -> None:
+        for key in keys:
+            self._login_failures.pop(key, None)
+
+    def login(self, username: str, password: str, client_ip: str = "") -> dict[str, Any]:
         username = str(username or "").strip()
         password = str(password or "")
+        client_ip = str(client_ip or "unknown")[:64]
+        pair_key = f"login:{client_ip}:{username.lower()}"
+        ip_key = f"login-ip:{client_ip}"
         with self._lock:
-            rec = self._user(username)
-            if rec is None:
-                return {"ok": False, "error": "invalid_credentials"}
-            expect = str(rec.get("hash") or "")
-            actual = _hash_password(password, str(rec.get("salt") or ""))
-            if not hmac.compare_digest(expect, actual):
-                return {"ok": False, "error": "invalid_credentials"}
-            token = secrets.token_urlsafe(32)
             now = time.time()
+            retry_after = self._login_locked([pair_key, ip_key], now)
+            if retry_after:
+                return {"ok": False, "error": "too_many_attempts",
+                        "retryAfter": retry_after}
+            rec = self._user(username)
+            password_ok = False
+            if rec is not None:
+                expect = str(rec.get("hash") or "")
+                actual = _hash_password(password, str(rec.get("salt") or ""))
+                password_ok = hmac.compare_digest(expect, actual)
+            if rec is None or not password_ok:
+                # 用户名错误也按同一口径计数，避免通过响应差异枚举账号。
+                self._record_login_failure([pair_key], LOGIN_MAX_FAILURES, now)
+                self._record_login_failure([ip_key], LOGIN_IP_MAX_FAILURES, now)
+                return {"ok": False, "error": "invalid_credentials"}
+            self._clear_login_failures([pair_key, ip_key])
+            token = secrets.token_urlsafe(32)
             self._sessions[token] = {"username": username, "expires": now + SESSION_TTL_SEC}
             rec["lastLogin"] = time.strftime("%Y-%m-%dT%H:%M:%S")
             rec["loginCount"] = int(rec.get("loginCount") or 0) + 1

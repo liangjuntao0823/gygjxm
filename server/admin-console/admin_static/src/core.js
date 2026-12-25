@@ -132,6 +132,7 @@ $('li-btn').onclick=async()=>{
   try{
     const r=await api('/admin/api/login',{method:'POST',body:JSON.stringify({username:$('li-user').value,password:$('li-pass').value})});
     if(r.ok){STATE.meta=r;if(r.mustChange)show('view-changepw');else enterApp()}
+    else if(r.error==='too_many_attempts'){$('li-err').textContent=`失败次数过多，请 ${Math.ceil(Number(r.retryAfter||900)/60)} 分钟后再试`}
     else $('li-err').textContent='账号或密码错误';
   }catch(e){$('li-err').textContent='登录失败：'+e.message}
   btn.disabled=false;btn.textContent='登录后台';

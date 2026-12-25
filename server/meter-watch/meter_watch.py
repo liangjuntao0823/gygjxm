@@ -891,6 +891,45 @@ class Engine:
             self.store.save_state_doc(doc)
 
     # ---- 单租户 ----
+    def _notify_service_period(self, svc: dict[str, Any], token: str,
+                               tenant: dict[str, Any], ts: dict[str, Any]) -> None:
+        """到期前 3 天/1 天/到期当天各提醒一次；续费成功后由开通服务清除标记。"""
+        try:
+            expires = float(tenant.get("service_expires_at") or 0)
+        except (TypeError, ValueError):
+            expires = 0.0
+        if expires <= 0:
+            return
+        now = now_ts()
+        remaining_days = (expires - now) / 86400.0
+        if expires <= now:
+            kind, event_type, title = "expired", "service_expired", "电表值守已到期"
+            body = "电表值守服务已到期，自动查询和告警已暂停。续费后将立即恢复。"
+        elif remaining_days <= 1:
+            kind, event_type, title = "d1", "service_expiring", "电表值守明天到期"
+            body = f"电表值守服务将于 {time.strftime('%Y-%m-%d', time.localtime(expires))} 到期，续费后可继续自动查询和告警。"
+        elif remaining_days <= 3:
+            kind, event_type, title = "d3", "service_expiring", "电表值守即将到期"
+            body = f"电表值守服务将于 {time.strftime('%Y-%m-%d', time.localtime(expires))} 到期（剩余约 {max(1, int(remaining_days + 0.999))} 天），请及时续费。"
+        else:
+            return
+
+        markers = ts.setdefault("service_reminders", {})
+        if not isinstance(markers, dict):
+            markers = {}
+            ts["service_reminders"] = markers
+        if markers.get(kind):
+            return
+        self._push_tenant(
+            svc, tenant, title, body, event_type=event_type, tenant_token=token,
+            data={
+                "serviceExpiresAt": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(expires)),
+                "remainingDays": max(0, int(remaining_days + 0.999)),
+                "reminder": kind,
+            },
+            idem_key=f"meter-service:{token}:{int(expires)}:{kind}")
+        markers[kind] = time.strftime("%Y-%m-%d %H:%M:%S")
+
     def run_tenant(self, token: str, svc: dict[str, Any], tenant: dict[str, Any],
                   ts: dict[str, Any], startup: bool,
                   only_uids: set[str] | None = None) -> None:
@@ -901,11 +940,13 @@ class Engine:
             first_expired = str(ts.get("last_error") or "") != "service_expired"
             ts["last_error"] = "service_expired"
             log.info("租户服务期已到，停止轮询 token=%s", mask_secret(token, 6, 4))
-            # 定时 worker 会反复唤醒到期租户；只在刚到期时写一条事件，避免刷爆客户事件列表。
+            # 定时 worker 会反复唤醒到期租户；只在刚到期时写本地事件，避免刷爆事件列表。
             if first_expired:
                 self._emit_event(token, "service_expired", False,
                                  len(tenant.get("meters") or []), "服务期限已到，续期后恢复")
+            self._notify_service_period(svc, token, tenant, ts)
             return
+        self._notify_service_period(svc, token, tenant, ts)
         settings = tenant.get("settings") if isinstance(tenant.get("settings"), dict) else {}
         open_id = str(settings.get("openId") or "").strip()
         if not open_id and settings.get("queryLink"):
@@ -1190,7 +1231,8 @@ class Engine:
     def _push_tenant(self, svc: dict[str, Any], tenant: dict[str, Any],
                      title: str, body: str, keys: list[str] | None = None,
                      event_type: str = "alert", data: dict[str, Any] | None = None,
-                     subtitle: str = "", tenant_token: str = "") -> int:
+                     subtitle: str = "", tenant_token: str = "",
+                     idem_key: str = "") -> int:
         """电表告警只走统一推送中心。
 
         租户必须先在 App 里登记推送用户并绑定 Bark 设备；没有绑定时宁可
@@ -1220,8 +1262,11 @@ class Engine:
             record_alert(False, "通知中心未装配")
             return 0
         try:
+            dispatch_kwargs: dict[str, Any] = {"data": data or {}, "subtitle": subtitle}
+            if idem_key:
+                dispatch_kwargs["idem_key"] = idem_key
             res = self.hub.dispatch(user_token, "meter", event_type, title, body,
-                                    data=data or {}, subtitle=subtitle)
+                                    **dispatch_kwargs)
             total = int(res.get("total") or 0)
             sent_count = int(res.get("sent") or 0)
             if total > 0:

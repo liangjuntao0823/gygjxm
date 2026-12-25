@@ -603,7 +603,8 @@ class TestAdminPushCustomization(unittest.TestCase):
         """后台每个占位符都必须带说明，避免只看到 {xxx} 不知道引用什么数据。"""
         catalog = self.hub.admin_catalog()
         meter = next(m for m in catalog["modules"] if m["module"] == "meter")
-        self.assertEqual([e["event"] for e in meter["events"]], ["low", "recharge"])
+        self.assertEqual([e["event"] for e in meter["events"]], [
+            "low", "recharge", "service_expiring", "service_expired"])
         recharge = next(e for e in meter["events"] if e["event"] == "recharge")
         self.assertEqual(recharge["name"], "充值提醒")
         self.assertIn("电表充值到账", recharge["previewTitle"])

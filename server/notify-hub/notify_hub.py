@@ -2605,6 +2605,21 @@ class HubRuntime:
                  "{orderNo}": "平台交易单号",
                  "{paidAt}": "平台显示的到账时间",
              }},
+            {"event": "service_expiring", "name": "服务到期提醒",
+             "placeholders": ("{title}", "{body}", "{serviceExpiresAt}", "{remainingDays}"),
+             "placeholderDocs": {
+                 "{title}": "通知标题",
+                 "{body}": "通知正文",
+                 "{serviceExpiresAt}": "服务到期时间",
+                 "{remainingDays}": "剩余天数",
+             }},
+            {"event": "service_expired", "name": "服务已到期",
+             "placeholders": ("{title}", "{body}", "{serviceExpiresAt}"),
+             "placeholderDocs": {
+                 "{title}": "通知标题",
+                 "{body}": "通知正文",
+                 "{serviceExpiresAt}": "服务到期时间",
+             }},
         )},
         {"module": "house", "name": "房源", "events": (
             {"event": "新增房源", "name": "新增房源",
@@ -4634,6 +4649,17 @@ class HubRuntime:
                 data = {"label": "1座2334上", "room": "1座2334上", "uid": "011064",
                         "amount": "100", "orderNo": "KDE20261211203111001",
                         "paidAt": "12-11 20:31", "test": True}
+            elif event_type == "service_expiring":
+                title = "电表值守即将到期"
+                body = "电表值守服务将于 2027-01-02 到期（剩余约 3 天），请及时续费。"
+                data = {"title": title, "body": body,
+                        "serviceExpiresAt": "2027-01-02 11:00:00",
+                        "remainingDays": "3", "test": True}
+            elif event_type == "service_expired":
+                title = "电表值守已到期"
+                body = "电表值守服务已到期，自动查询和告警已暂停。续费后将立即恢复。"
+                data = {"title": title, "body": body,
+                        "serviceExpiresAt": "2027-01-02 11:00:00", "test": True}
             else:
                 title = "【电表低电量】1座2334上"
                 body = "1座2334上 剩余 12.5 度（阈值 30 度），请及时充值。12-08 19:30"

@@ -16,6 +16,7 @@ import json
 import base64
 import hashlib
 import os
+import queue
 import re
 import secrets
 import threading
@@ -45,6 +46,8 @@ METER_INBOUND_URL = os.environ.get(
     "http://127.0.0.1:8082/api/meter-h5/internal/wecom/inbound",
 ).strip()
 QYAPI = "https://qyapi.weixin.qq.com/cgi-bin"
+METER_INBOUND_TIMEOUT_SEC = float(os.environ.get("METER_INBOUND_TIMEOUT_SEC", "60"))
+METER_WAIT_HINT_SEC = float(os.environ.get("METER_WAIT_HINT_SEC", "1.5"))
 
 _state_lock = threading.Lock()
 _token_lock = threading.Lock()
@@ -216,7 +219,7 @@ def forward_meter_inbound(message: dict[str, str]) -> dict[str, Any]:
         },
     )
     try:
-        with urllib.request.urlopen(req, timeout=4.2) as resp:
+        with urllib.request.urlopen(req, timeout=METER_INBOUND_TIMEOUT_SEC) as resp:
             obj = json.loads(resp.read(64 * 1024).decode("utf-8", "replace"))
             return obj if isinstance(obj, dict) else {"ok": False}
     except urllib.error.HTTPError as exc:
@@ -231,6 +234,57 @@ def forward_meter_inbound(message: dict[str, str]) -> dict[str, Any]:
     except Exception as exc:
         print("forward meter inbound failed: %s" % exc, flush=True)
         return {"ok": False, "error": "meter_unavailable", "reply": "绑定服务暂时不可用，请稍后重试。"}
+
+
+def _meter_wait_hint(content: str) -> str:
+    text = str(content or "")
+    if re.search(r"\d{6}|直接查|查电表|查询|电量", text):
+        return "正在查询，请稍等…"
+    return "正在处理，请稍等…"
+
+
+def _send_meter_result(result: dict[str, Any], user_id: str) -> None:
+    if not isinstance(result, dict) or result.get("duplicate"):
+        return
+    reply = str(result.get("reply") or "").strip()
+    if not reply:
+        return
+    if str(result.get("msgtype") or "") == "markdown":
+        sent = send_markdown(reply, user_id)
+        if not sent.get("ok"):
+            send_text("", reply, user_id)
+    else:
+        sent = send_text("", reply, user_id)
+    if not sent.get("ok"):
+        print("wecom meter reply failed: %s" % sent.get("error"), flush=True)
+
+
+def process_meter_message_async(message: dict[str, str],
+                                wait_hint_sec: float = METER_WAIT_HINT_SEC) -> None:
+    """企微回调先 ACK；慢查询超过提示阈值时先反馈，最终结果由后台线程主动发送。"""
+    user_id = str(message.get("userId") or "")
+    if not user_id:
+        return
+    result_q: "queue.Queue[dict[str, Any]]" = queue.Queue(maxsize=1)
+
+    def worker() -> None:
+        try:
+            result = forward_meter_inbound(message)
+        except Exception as exc:  # 兜底：线程异常不能静默丢失用户反馈。
+            print("meter async worker failed: %s" % exc, flush=True)
+            result = {"ok": False, "reply": "查询服务暂时异常，请稍后再试。"}
+        result_q.put(result if isinstance(result, dict) else {"ok": False})
+
+    threading.Thread(target=worker, name="wecom-meter-inbound", daemon=True).start()
+    try:
+        result = result_q.get(timeout=max(0.1, wait_hint_sec))
+    except queue.Empty:
+        try:
+            send_text("", _meter_wait_hint(message.get("content", "")), user_id)
+        except Exception as exc:
+            print("meter wait hint failed: %s" % exc, flush=True)
+        result = result_q.get()
+    _send_meter_result(result, user_id)
 
 
 def _rate_ok(ip: str, limit: int = 30, window: float = 60.0) -> bool:
@@ -685,17 +739,13 @@ class Handler(BaseHTTPRequestHandler):
                     message["userName"] = get_user_name(message["userId"])
                 except Exception:
                     message["userName"] = ""
-                result = forward_meter_inbound(message)
-                reply = str((result or {}).get("reply") or "").strip()
-                if reply and not result.get("duplicate"):
-                    if str(result.get("msgtype") or "") == "markdown":
-                        sent = send_markdown(reply, message["userId"])
-                        if not sent.get("ok"):
-                            sent = send_text("", reply, message["userId"])
-                    else:
-                        sent = send_text("", reply, message["userId"])
-                    if not sent.get("ok"):
-                        print("wecom bind reply failed: %s" % sent.get("error"), flush=True)
+                # 不能阻塞企微回调；慢查询先给等待提示，完成后再主动推送最终结果。
+                threading.Thread(
+                    target=process_meter_message_async,
+                    args=(message,),
+                    name="wecom-callback-meter",
+                    daemon=True,
+                ).start()
             return
 
         body = self._body(raw_body)

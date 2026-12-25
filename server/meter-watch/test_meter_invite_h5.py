@@ -19,6 +19,7 @@ import notify_hub as nh  # noqa: E402
 
 @pytest.fixture()
 def env(tmp_path):
+    mih.public_limiter.reset()
     store = mw.Store(tmp_path)
     hub = nh.HubRuntime(tmp_path / "notify.json")
 
@@ -415,9 +416,24 @@ def test_renewal_extends_service_and_revoked_manage_token_stops(env):
     rec1 = svc.invites.get(svc.invites.find_by_code(code1)["id"])
     old_expires = float(rec1["serviceExpiresAt"])
 
+    ttoken = rec1["tenantToken"]
+    state_doc = store.load_state_doc()
+    state_doc["tenants"][ttoken] = {
+        "last_error": "service_expired",
+        "service_reminders": {"d3": "sent", "d1": "sent", "expired": "sent"},
+    }
+    store.save_state_doc(state_doc)
+
     _, code2 = svc.invites.create_invite("王五续期", "3m")
     renewed = svc.renew(rec1, code2)
     assert renewed["ok"] is True, renewed
+
+    renewed_state = store.load_state_doc()["tenants"][ttoken]
+    assert renewed_state.get("service_reminders") in ({}, None)
+    assert renewed_state.get("last_error") == ""
+    renewed_tenant = store.load_tenants()[ttoken]
+    assert renewed_tenant["enabled"] is True
+    assert renewed_tenant["admin_stopped"] is False
     rec2 = svc.invites.find_by_code(code2)
     assert rec2["status"] == "consumed"
     assert rec2["renewedFrom"] == rec1["id"]
@@ -641,6 +657,13 @@ def test_claim_can_attach_to_unused_invite(env):
     assert rec["pendingWecomUserName"] == "待开通房东"
 
 
+def test_public_sliding_window_limiter_blocks_burst_and_recovers():
+    limiter = mih.SlidingWindowLimiter()
+    assert all(limiter.allow("ip", 2, 60, now=100) for _ in range(2))
+    assert limiter.allow("ip", 2, 60, now=101) is False
+    assert limiter.allow("ip", 2, 60, now=161) is True
+
+
 def test_invalid_claim_cannot_attach(env):
     _, _, svc = env
     _, code = svc.invites.create_invite("待开通房东", "1m")
@@ -661,6 +684,45 @@ def test_claim_bind_route_attaches_identity(env):
     assert handler.status == 200
     assert handler.payload["ok"] is True
     assert svc.invites.find_by_code(code)["pendingWecomUserId"] == "RouteClaimWx"
+
+
+def test_claim_is_consumed_only_after_successful_activation(env):
+    _, _, svc = env
+    _, code = svc.invites.create_invite("一次性身份房东", "1m")
+    claim = svc.invites.wecom_claim_for("OneTimeWx", "一次性身份房东")
+    assert svc.bind_wecom_claim_to_invite(code, claim)["ok"] is True
+
+    result = svc.activate({
+        "code": code,
+        "queryLink": "http://example.test/?openId=openid-test",
+        "uids": ["010401"],
+    }, "http://activate.example")
+    assert result["ok"] is True, result
+
+    # 已完成开通的 claim 不能再绑定第二个邀请码。
+    assert svc.invites.verify_wecom_claim(claim) is None
+    _, code2 = svc.invites.create_invite("第二个房东", "1m")
+    second = svc.bind_wecom_claim_to_invite(code2, claim)
+    assert second["ok"] is False
+    assert second["error"] == "claim_invalid"
+
+
+def test_failed_activation_does_not_consume_claim(env):
+    _, _, svc = env
+    _, code = svc.invites.create_invite("失败重试房东", "1m")
+    claim = svc.invites.wecom_claim_for("RetryWx", "失败重试房东")
+    assert svc.bind_wecom_claim_to_invite(code, claim)["ok"] is True
+
+    rec = svc.invites.find_by_code(code)
+    started, err = svc.invites.begin_activation(code, "act-retry")
+    assert err is None and started["id"] == rec["id"]
+    svc.invites.fail_activation(rec["id"], "act-retry")
+
+    payload = svc.invites.verify_wecom_claim(claim)
+    assert payload is not None and payload["uid"] == "RetryWx"
+    rec = svc.invites.find_by_code(code)
+    assert rec["status"] == "unused"
+    assert rec.get("pendingWecomClaimId")
 
 
 def test_manage_link_command_lists_multiple_accounts(env):
@@ -749,6 +811,42 @@ def test_service_expiry_stops_engine_but_keeps_data(tmp_path):
     engine.run_tenant("expired-token", {}, tenant, state, False)
     assert state["last_error"] == "service_expired"
     assert [e[1] for e in events if e[1] == "service_expired"] == ["service_expired"]
+
+
+def test_service_period_reminders_are_deduplicated(tmp_path):
+    engine = mw.Engine(mw.Store(tmp_path))
+
+    class FakeHub:
+        def __init__(self):
+            self.calls = []
+
+        def dispatch(self, user_token, module, event_type, title, body, **kwargs):
+            self.calls.append((user_token, event_type, title, body, kwargs))
+            return {"ok": True, "total": 1, "sent": 1}
+
+    hub = FakeHub()
+    engine.hub = hub
+    tenant = {
+        "enabled": True,
+        "notify_user_token": "notify-token",
+        "service_expires_at": mw.time.time() + 2 * 86400,
+        "meters": [],
+    }
+    state = {}
+
+    engine.run_tenant("reminder-token", {}, tenant, state, False)
+    engine.run_tenant("reminder-token", {}, tenant, state, False)
+
+    assert len(hub.calls) == 1
+    assert hub.calls[0][1] == "service_expiring"
+    assert state["service_reminders"]["d3"]
+
+    tenant["service_expires_at"] = mw.time.time() - 60
+    engine.run_tenant("reminder-token", {}, tenant, state, False)
+    engine.run_tenant("reminder-token", {}, tenant, state, False)
+    expired = [c for c in hub.calls if c[1] == "service_expired"]
+    assert len(expired) == 1
+    assert state["last_error"] == "service_expired"
 
 
 def test_admin_rows_keep_recoverable_code_and_delete_regenerate(env):
