@@ -1,7 +1,7 @@
 //
 //  MeterRecordView.swift
 //  公寓管家 · 单表充值记录 + 用电趋势
-//  点击记录按钮即自动拉取最新官方充值记录；支持手动刷新与 CSV 导出；
+//  点击记录按钮即自动拉取服务器后台总库充值记录；支持手动刷新与 CSV 导出；
 //  分段查看「用电趋势」：每次刷新自动积累的剩余电量走势
 //
 
@@ -94,7 +94,7 @@ struct MeterRecordView: View {
     private var recordsBody: some View {
         Group {
             if loading && records.isEmpty {
-                ProgressView("正在拉取充值记录…")
+                ProgressView("正在拉取后台充值记录…")
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 List {
@@ -104,9 +104,10 @@ struct MeterRecordView: View {
                                 Text("该电表暂无充值记录")
                                     .font(.system(size: 14))
                                     .foregroundColor(.themeText3)
-                                Text("提示：官方接口仅返回本微信身份充值的记录")
+                                Text("记录来自服务器后台总库；机器人漏抓时可在后台补录")
                                     .font(.system(size: 11))
                                     .foregroundColor(.themeText3.opacity(0.7))
+                                    .multilineTextAlignment(.center)
                             }
                             .frame(maxWidth: .infinity, alignment: .center)
                             .padding(.vertical, 30)

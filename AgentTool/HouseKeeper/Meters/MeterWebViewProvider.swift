@@ -3,7 +3,7 @@
 //  公寓管家 · 电表数据兜底方案：WebView 页面环境执行官方接口
 //  背景：官方服务端当前只放行「页面环境」请求（打开页面后 JS 建立会话，直接 POST 被拒）。
 //  本方案加载官方页面（微信 UA、非持久会话），在真实页面环境内用 fetch 完成
-//  index→getBindList→electricMeterQuery→electricPayRecordList 全链路，一次加载查全部。
+//  index→getBindList→electricMeterQuery 全链路，一次加载查全部；充值记录改读后台总库。
 //  与直连方案共用同一数据出口（MeterLedger），设置页可切换。仅读取，不做任何资金操作。
 //
 
@@ -138,24 +138,9 @@ final class MeterWebViewProvider: NSObject, MeterQuerying, WKNavigationDelegate 
         return r
     }
 
-    /// 充值记录（页面环境拉取官方列表）
+    /// 充值记录统一读服务器后台总库；WebView 只继续承担读数/绑定等官方页面能力。
     func payRecords(store: MeterStore, uid: String) async throws -> [MeterPayRecord] {
-        guard !store.settings.openId.isEmpty else { throw MeterQueryError.msg("未配置电表查询链接") }
-        struct RecordsResp: Decodable {
-            struct D: Decodable { let list: [MeterPayRecord]? }
-            let code: Int?
-            let data: D?
-        }
-        let items = try await runInPage(openId: store.settings.openId, task: .records(uid))
-        guard let s = items.first?.payloadText, !s.isEmpty else {
-            return []
-        }
-        if let data = s.data(using: .utf8),
-           let resp = try? JSONDecoder().decode(RecordsResp.self, from: data),
-           resp.code == 0 {
-            return resp.data?.list ?? []
-        }
-        throw MeterQueryError.msg("获取充值记录失败（\(uid)）")
+        return try await MeterCloudSync.shared.fetchLibraryRecharges(store: store, uid: uid)
     }
 
     // MARK: - 页面任务

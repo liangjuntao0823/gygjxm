@@ -4,7 +4,7 @@
 //  已验证链路（微信 UA 直连，业务接口无签名）：
 //    index(openId) → wechatId → getBindList(wechatId) → 用户号列表
 //    electricMeterQuery(wechatId, uid) → {shengyu, leiji, zhuangtai, shijian}
-//    electricPayRecordList(wechatId, uid) → 充值记录
+//  充值记录已改读服务器后台总库 /api/meter/recharges，不再请求公众号列表。
 //  约束：串行查询、单台间隔约 1.5s、失败单台重试一次、openId 不进日志
 //
 
@@ -182,15 +182,8 @@ final class MeterQueryService: MeterQuerying {
     // MARK: - 充值记录
 
     func payRecords(store: MeterStore, uid: String) async throws -> [MeterPayRecord] {
-        try await ensureWechatId(store: store)
-        struct RResp: Decodable {
-            let code: Int?
-            let data: [MeterPayRecord]?
-        }
-        let body: [String: String] = ["wechatUserId": store.wechatId, "electricUserUid": uid]
-        let resp: RResp = try await post(path: "/kddz/electricmeterpost/electricPayRecordList", body: body)
-        guard resp.code == 0 else { throw MeterQueryError.msg("获取充值记录失败（\(uid)）") }
-        return resp.data ?? []
+        // 充值记录统一读服务器后台总库，不再直连公众号 electricPayRecordList。
+        return try await MeterCloudSync.shared.fetchLibraryRecharges(store: store, uid: uid)
     }
 
     // MARK: - 通用 POST（官方接口只认 application/x-www-form-urlencoded 表单格式）

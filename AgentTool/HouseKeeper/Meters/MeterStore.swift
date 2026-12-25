@@ -348,6 +348,27 @@ private struct MeterAckResponse: Codable {
     let via: String?
 }
 
+/// 后台电表总库返回的单表充值记录。
+struct MeterLibraryRecharge: Codable, Identifiable {
+    let id: Int
+    let orderNo: String?
+    let amount: Double?
+    let paidAt: String?
+    let capturedAt: String?
+    let source: String?
+    let sourceName: String?
+}
+
+private struct MeterLibraryRechargeResponse: Codable {
+    let ok: Bool?
+    let error: String?
+    let uid: String?
+    let room: String?
+    let count: Int?
+    let amount: Double?
+    let rows: [MeterLibraryRecharge]?
+}
+
 enum MeterCloudError: LocalizedError {
     case badEndpoint
     case server(String)
@@ -467,13 +488,19 @@ final class MeterCloudSync {
     }
 
     private func syncAfterChange(store: MeterStore) async {
-        if store.settings.cloudWatchEnabled {
-            defaults.set(true, forKey: MeterCloudConfig.wasEnabledKey)
-            _ = await pushConfig(store: store, enabled: true)
+        // 电表清单即使关闭云端轮询也要同步一份：后台总库充值记录接口用租户清单做归属校验。
+        // enabled=false 时服务器只保存配置和清单，不会唤醒或启动轮询。
+        if hasToken {
+            if store.settings.cloudWatchEnabled {
+                defaults.set(true, forKey: MeterCloudConfig.wasEnabledKey)
+            }
+            let ok = await pushConfig(store: store, enabled: store.settings.cloudWatchEnabled)
+            if ok, !store.settings.cloudWatchEnabled {
+                defaults.set(false, forKey: MeterCloudConfig.wasEnabledKey)
+            }
         } else if defaults.bool(forKey: MeterCloudConfig.wasEnabledKey) {
-            // 开关从开→关：尽力补发一次 enabled=false，让服务器停止该租户轮询（配置保留便于再次开启）
-            let ok = await pushConfig(store: store, enabled: false)
-            if ok { defaults.set(false, forKey: MeterCloudConfig.wasEnabledKey) }
+            // 开关从开→关且令牌已丢失：无法补发 enabled=false，保留本地标记，下次接入后再同步。
+            _ = await pushConfig(store: store, enabled: false)
         }
     }
 
@@ -538,9 +565,9 @@ final class MeterCloudSync {
 
         let payload = buildPayload(store: store, enabled: enabled)
         guard let body = try? JSONSerialization.data(withJSONObject: payload, options: [.sortedKeys]) else { return false }
-        // 开启状态下同步指纹未变（如本地读数刷新触发 saveMeters，但同步字段无变化）则不发无效 PUT，也避免唤醒服务器空轮询
-        if enabled, let last = lastPayloadData, last == body {
-            if store.cloudStatusText.isEmpty { store.cloudStatusText = "配置已是最新" }
+        // 同步指纹未变时不发无效 PUT；enabled=false 也可去重，避免关闭轮询后保存房号反复请求。
+        if let last = lastPayloadData, last == body {
+            if enabled, store.cloudStatusText.isEmpty { store.cloudStatusText = "配置已是最新" }
             return true
         }
         guard let url = URL(string: endpoint + "/api/meter/config") else { return false }
@@ -555,10 +582,10 @@ final class MeterCloudSync {
             let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
             let ack = try? JSONDecoder().decode(MeterAckResponse.self, from: data)
             if code == 200, ack?.ok == true {
-                if enabled { lastPayloadData = body }
+                lastPayloadData = body
                 defaults.set(false, forKey: MeterCloudConfig.dirtyKey)
                 let t = DateFormatter.localizedString(from: Date(), dateStyle: .none, timeStyle: .short)
-                store.cloudStatusText = enabled ? "已同步 · \(t)" : "云端轮询已关闭"
+                store.cloudStatusText = enabled ? "已同步 · \(t)" : "云端轮询已关闭，电表清单已同步"
                 return true
             }
             defaults.set(true, forKey: MeterCloudConfig.dirtyKey)
@@ -568,6 +595,91 @@ final class MeterCloudSync {
             defaults.set(true, forKey: MeterCloudConfig.dirtyKey)
             store.cloudStatusText = "同步失败：\(error.localizedDescription)"
             return false
+        }
+    }
+
+    // MARK: 后台总库充值记录（App 充值记录唯一数据源，不再直连公众号充值列表）
+
+    func fetchLibraryRecharges(store: MeterStore, uid: String) async throws -> [MeterPayRecord] {
+        let cleanUID = uid.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanUID.isEmpty else { throw MeterQueryError.msg("缺少电表户号") }
+        guard let endpoint = currentEndpoint(store: store),
+              let token = token, !token.isEmpty else {
+            throw MeterQueryError.msg("尚未连接服务器，无法读取后台总库充值记录")
+        }
+        // 首次打开或旧版本未同步过清单时，先幂等 PUT 一次当前电表清单，
+        // 服务端租户归属表才能校验这块表；enabled 仍取用户开关，关闭时不会启动轮询。
+        let synced = await pushConfig(store: store, enabled: store.settings.cloudWatchEnabled)
+        guard synced else {
+            throw MeterQueryError.msg(store.cloudStatusText.isEmpty
+                ? "电表清单同步失败，暂时无法读取后台充值记录"
+                : store.cloudStatusText)
+        }
+
+        guard var comps = URLComponents(string: endpoint + "/api/meter/recharges") else {
+            throw MeterQueryError.msg("云端服务器地址无效")
+        }
+        comps.queryItems = [URLQueryItem(name: "uid", value: cleanUID)]
+        guard let url = comps.url else { throw MeterQueryError.msg("充值记录地址无效") }
+
+        var req = URLRequest(url: url)
+        req.httpMethod = "GET"
+        req.timeoutInterval = 15
+        req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        req.setValue("application/json", forHTTPHeaderField: "Accept")
+
+        var (data, response) = try await URLSession.shared.data(for: req)
+        var httpCode = (response as? HTTPURLResponse)?.statusCode ?? 0
+        var decoded = try? JSONDecoder().decode(MeterLibraryRechargeResponse.self, from: data)
+
+        // 内存指纹可能认为清单已同步，但服务端租户被删除/重建或清单落库失败。
+        // 收到归属拒绝时强制重推一次清单，再重试读取；仍失败才向用户报错。
+        if httpCode == 403, decoded?.error == "meter_not_authorized" {
+            lastPayloadData = nil
+            if await pushConfig(store: store, enabled: store.settings.cloudWatchEnabled) {
+                var retryReq = req
+                retryReq.cachePolicy = .reloadIgnoringLocalCacheData
+                let retry = try await URLSession.shared.data(for: retryReq)
+                data = retry.0
+                response = retry.1
+                httpCode = (response as? HTTPURLResponse)?.statusCode ?? 0
+                decoded = try? JSONDecoder().decode(MeterLibraryRechargeResponse.self, from: data)
+            }
+        }
+
+        guard httpCode == 200, decoded?.ok == true else {
+            if httpCode == 401 {
+                throw MeterQueryError.msg("云端令牌已失效，请重新填写服务器授权码")
+            }
+            if httpCode == 403 {
+                throw MeterQueryError.msg(decoded?.error == "meter_not_authorized"
+                    ? "该电表不属于当前云端账号，请先在电表管理中保存清单后重试"
+                    : "没有权限读取这块电表的充值记录")
+            }
+            if httpCode == 404 {
+                throw MeterQueryError.msg("后台总库暂无这块电表的充值记录")
+            }
+            if httpCode == 503 {
+                throw MeterQueryError.msg("后台充值总库暂不可用，请稍后重试")
+            }
+            let detail = decoded?.error.map { "：\($0)" } ?? ""
+            throw MeterQueryError.msg("读取后台充值记录失败（\(httpCode)）\(detail)")
+        }
+
+        return (decoded?.rows ?? []).map { row in
+            let amount = String(format: "%.2f", row.amount ?? 0)
+            let paidAt = row.paidAt?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let capturedAt = row.capturedAt?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            return MeterPayRecord(
+                paymentId: row.id,
+                paymentOrder: row.orderNo ?? "",
+                paymentCreateDate: capturedAt,
+                paymentPayMoney: amount,
+                paymentPayDate: paidAt,
+                // 总库只收录充值成功通知与后台补录的真实订单，统一按已到账展示。
+                paymentPayStuts: "1",
+                paymentMeterId: cleanUID
+            )
         }
     }
 

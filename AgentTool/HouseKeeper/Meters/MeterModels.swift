@@ -67,7 +67,7 @@ struct MeterQueryResult: Codable {
     let shijian: String
 }
 
-/// 官方返回的充值记录（electricPayRecordList 单条）
+/// 充值记录展示模型；当前由后台电表总库接口映射，保留字段以兼容页面和 CSV 导出。
 struct MeterPayRecord: Codable, Identifiable, Equatable {
     var id: Int { paymentId }
     let paymentId: Int
