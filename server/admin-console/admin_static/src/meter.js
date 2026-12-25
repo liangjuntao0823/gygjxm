@@ -46,7 +46,7 @@ function meterDetail(i){
       <td><input class="meter-room-input" data-uid="${esc(m.uid)}" value="${esc(m.roomManual||'')}" placeholder="${esc(m.roomAuto||'自动识别')}" style="width:118px;height:30px;font-size:11px"><div class="subtitle">${esc(source)}${m.roomAuto?`：${esc(m.roomAuto)}`:''}</div></td>
       <td>${esc(m.uid)}</td><td>${m.shengyu} 度</td><td>${m.leiji}</td><td>${esc(m.zhuangtai||'—')}</td>
       <td>${esc(m.lastReadAt||'—')}</td><td>${m.low?'<span class="tag r">低电量</span>':'<span class="tag g">正常</span>'}</td>
-      <td><div class="row-actions"><button class="row-btn" onclick="saveMeterRoom('${esc(t.token)}','${esc(m.uid)}',this)">保存房号</button><button class="row-btn" onclick="meterRecords(${i},'${esc(m.uid)}')">刷新记录</button></div></td></tr>`;
+      <td><div class="row-actions"><button class="row-btn" onclick="saveMeterRoom('${esc(t.token)}','${esc(m.uid)}',this)">保存房号</button><button class="row-btn" onclick="meterRecords(${i},'${esc(m.uid)}')">刷新记录</button><button class="row-btn" onclick="meterMeterRecords('${esc(m.uid)}',${i})">充值记录</button></div></td></tr>`;
   }).join('');
   openModal(`<div class="modal-close"><button class="btn ghost sm" onclick="closeModal()">关闭</button></div>
     <h3>账户 ${esc(t.hub?.username||t.device||t.token)} 电表明细</h3>
@@ -531,25 +531,35 @@ async function meterLibRepush(id){
   }else toast('补发失败：'+(r.error||r.reason||'未知错误'),true);
   loadMeterLibrary();
 }
-async function meterMeterRecords(uid){
+let METER_RECHARGE_RETURN=null;
+async function meterMeterRecords(uid,accountIndex=null){
+  const fromAccount=Number.isInteger(accountIndex);
+  METER_RECHARGE_RETURN=fromAccount?{type:'account',index:accountIndex,uid}:null;
   try{
     const r=await api('/admin/api/meter/library/meters/'+encodeURIComponent(uid)+'/recharges');
     if(!r.ok)throw new Error(r.error||'读取失败');
     const money=v=>Number(v||0).toFixed(2).replace(/\.00$/,'');
-    const rows=(r.rows||[]).map(x=>`<tr><td>${esc(x.paidAt||x.capturedAt||'—')}</td><td><b>${money(x.amount)} 元</b></td><td><code>${esc(x.orderNo)}</code></td><td>${esc(x.sourceName||meterSourceName(x.source))}</td><td>${x.pushFailed?`<span class="tag r">失败 ${x.pushFailed}</span>`:(x.pushOk?`<span class="tag g">成功 ${x.pushOk}</span>`:'<span class="tag gray">未推送</span>')}</td><td><button class="row-btn danger" onclick="meterLibDeleteRecharge(${x.id},'${esc(r.room||r.uid)}')">删除</button></td></tr>`).join('');
+    const rows=(r.rows||[]).map(x=>`<tr><td>${esc(x.paidAt||x.capturedAt||'—')}</td><td><b>${money(x.amount)} 元</b></td><td><code>${esc(x.orderNo)}</code></td><td>${esc(x.sourceName||meterSourceName(x.source))}</td><td>${x.pushFailed?`<span class="tag r">失败 ${x.pushFailed}</span>`:(x.pushOk?`<span class="tag g">成功 ${x.pushOk}</span>`:'<span class="tag gray">未推送</span>')}</td><td><button class="row-btn danger" onclick="meterLibDeleteRecharge(${x.id},'${esc(r.room||r.uid)}','${esc(r.uid)}')">删除</button></td></tr>`).join('');
     openModal(`<div class="modal-close"><button class="btn ghost sm" onclick="closeModal()">关闭</button></div>
       <h3>${esc(r.room||r.uid)} · 充值记录</h3>
       <p class="subtitle">户号 <code>${esc(r.uid)}</code> · 累计 <b>${r.count||0} 笔 / ${money(r.amount)} 元</b>${r.firstAt?` · 首次 ${esc(r.firstAt)} · 最近 ${esc(r.lastAt)}`:''}</p>
-      <div class="row" style="margin:10px 0"><button class="btn sm" onclick="meterLibRecharge('${esc(r.uid)}','${esc(r.room||'')}')">补录一笔充值</button></div>
+      <div class="row" style="margin:10px 0"><button class="btn sm" onclick="meterLibRecharge('${esc(r.uid)}','${esc(r.room||'')}',true)">补录一笔充值</button></div>
       <div class="table-wrap" style="max-height:420px"><table><thead><tr><th>到账时间</th><th>金额</th><th>订单号</th><th>来源</th><th>推送</th><th>操作</th></tr></thead><tbody>${rows||'<tr><td colspan="6"><div class="empty">这块表还没有充值记录</div></td></tr>'}</tbody></table></div>`,null,true);
   }catch(e){toast('单表充值记录读取失败：'+e.message,true)}
 }
-async function meterLibDeleteRecharge(id,name){
+async function meterLibDeleteRecharge(id,name,uid=''){
   if(!await uiConfirm(`删除这笔充值记录？\n${name||''} #${id}\n删除后总库、统计和单表账本都会同步消失，不能恢复。`,{title:'删除充值记录',okText:'删除'}))return;
   const r=await api('/admin/api/meter/recharges/'+id,{method:'DELETE'});
   if(!r.ok){toast('删除失败：'+(r.error||'未知错误'),true);return}
+  const back=uid?METER_RECHARGE_RETURN:null;
+  if(back&&back.type==='account'&&Number.isInteger(back.index)&&back.uid===uid){
+    toast('已删除充值记录 #'+id);
+    await meterMeterRecords(uid,back.index);
+    return;
+  }
   closeModal();
   toast('已删除充值记录 #'+id);
+  METER_RECHARGE_RETURN=null;
   if(METER_LIB.tab==='masters')await loadMeterLibrary();
   else await meterLibOpen(METER_LIB.tab);
 }
@@ -565,7 +575,8 @@ async function meterLibHistory(uid,room){
       <div class="table-wrap"><table><thead><tr><th>刷新时间</th><th>剩余电量</th><th>累计用量</th></tr></thead><tbody>${rows||'<tr><td colspan="3"><div class="empty">这块表还没有刷新记录</div></td></tr>'}</tbody></table></div>`,null,true,false,true);
   }catch(e){toast('刷新记录读取失败：'+e.message,true)}
 }
-function meterLibRecharge(uid,room){
+function meterLibRecharge(uid,room,fromAccount=false){
+  if(!fromAccount)METER_RECHARGE_RETURN=null;
   openModal(`<div class="modal-close"><button class="btn ghost sm" onclick="closeModal()">关闭</button></div>
     <h3>${esc(room||'')} · 补录充值</h3>
     <p class="subtitle">用于机器人漏抓时手工补齐真实充值单；这里不发起微信支付，实际充值仍在米兰公馆公众号完成。补录后按该户号登记的电表关系推送。</p>
@@ -584,8 +595,16 @@ async function meterLibDoManual(){
   const body={amount,orderNo:($('man-order').value||'').trim(),paidAt:($('man-paid').value||'').trim(),push:!!$('man-push').checked};
   const r=await api('/admin/api/meter/library/meters/'+encodeURIComponent(uid)+'/recharge',{method:'POST',body:JSON.stringify(body)});
   if(!r.ok){toast('补录失败：'+(r.error||'未知错误'),true);return}
-  closeModal(); toast(r.duplicate?'这个订单号已存在，没有重复入库':`已补录：${r.room||uid} ${Number(r.amount).toFixed(0)} 元${r.queued?'，正在按登记关系推送':''}`);
-  await loadMeterLibrary(); meterLibOpen(METER_LIB.tab);
+  const back=METER_RECHARGE_RETURN;
+  toast(r.duplicate?'这个订单号已存在，没有重复入库':`已补录：${r.room||uid} ${Number(r.amount).toFixed(0)} 元${r.queued?'，正在按登记关系推送':''}`);
+  await loadMeterLibrary();
+  if(back&&back.type==='account'&&Number.isInteger(back.index)&&back.uid===uid){
+    await meterMeterRecords(uid,back.index);
+  }else{
+    closeModal();
+    METER_RECHARGE_RETURN=null;
+    meterLibOpen(METER_LIB.tab);
+  }
 }
 function meterLibSimulate(){
   const stamp=new Date().toISOString().replace(/[-:TZ.]/g,'').slice(0,14);

@@ -50,6 +50,26 @@ class FakePusher:
         return [t for _, t, _ in self.calls]
 
 
+class FakeRechargeLibrary:
+    def __init__(self, payload=None):
+        self.calls = []
+        self.payload = payload or {
+            "ok": True, "uid": "012348", "room": "1座2348", "count": 1,
+            "amount": 100.0, "firstAt": "2026-12-20 10:00:00",
+            "lastAt": "2026-12-20 10:00:00",
+            "rows": [{
+                "id": 9001, "orderNo": "KDE-API-1", "amount": 100.0,
+                "paidAt": "2026-12-20 10:00:00", "capturedAt": "2026-12-20 10:01:00",
+                "source": "plugin", "sourceName": "机器人",
+                "pushOk": 1, "pushFailed": 0,
+            }],
+        }
+
+    def meter_recharges(self, uid, limit=200, require_master=True):
+        self.calls.append((uid, limit, require_master))
+        return self.payload
+
+
 class TestPlatformClient(unittest.TestCase):
     def test_parse_index_bind_query(self):
         client = mw.MeterPlatformClient(request_interval=0, sleeper=lambda _s: None)
@@ -593,10 +613,12 @@ class TestApiFlow(unittest.TestCase):
                                       "default_bark_keys": []})
         self.store = mw.Store(self.tmp.name)
         self.engine = mw.Engine(self.store, dry_run=True)
+        self.recharge_library = FakeRechargeLibrary()
         self.httpd = ThreadingHTTPServer(("127.0.0.1", 0), CloudHandler)
         self.port = self.httpd.server_address[1]
         self.httpd.ctx = types.SimpleNamespace(  # type: ignore[attr-defined]
             store=self.store, engine=self.engine, wake=threading.Event(),
+            meter_library=self.recharge_library,
             kick_lock=threading.Lock(), kick_tokens=set())
         self.thread = threading.Thread(target=self.httpd.serve_forever, daemon=True)
         self.thread.start()
@@ -708,6 +730,53 @@ class TestApiFlow(unittest.TestCase):
 
         code, obj = self._req("PUT", "/api/meter/config", token=token, raw="{not-json")
         self.assertEqual(code, 400)
+
+    def test_app_recharges_use_library_and_enforce_tenant_ownership(self):
+        code, obj = self._req("GET", "/api/meter/recharges?uid=012348")
+        self.assertEqual(code, 401)
+
+        code, obj = self._req("POST", "/api/meter/enroll", {"code": "code-123", "device": "iphone"})
+        token = obj["token"]
+        code, _ = self._req("PUT", "/api/meter/config", token=token, body={
+            "enabled": False,
+            "settings": {"openId": "ox-api"},
+            "meters": [{"uid": "012348", "room": "1座2348"}],
+        })
+        self.assertEqual(code, 200)
+
+        code, obj = self._req("GET", "/api/meter/recharges?uid=012348", token=token)
+        self.assertEqual(code, 200)
+        self.assertTrue(obj["ok"])
+        self.assertEqual(obj["uid"], "012348")
+        self.assertEqual(obj["count"], 1)
+        self.assertEqual(obj["rows"][0]["orderNo"], "KDE-API-1")
+        self.assertEqual(obj["rows"][0]["sourceName"], "机器人")
+        self.assertEqual(self.recharge_library.calls, [("012348", 200, False)])
+
+        # 不属于当前租户的户号必须在访问总库前被拒绝。
+        code, obj = self._req("GET", "/api/meter/recharges?uid=010401", token=token)
+        self.assertEqual(code, 403)
+        self.assertEqual(obj["error"], "meter_not_authorized")
+        self.assertEqual(len(self.recharge_library.calls), 1)
+
+        code, obj = self._req("GET", "/api/meter/recharges?uid=abc", token=token)
+        self.assertEqual(code, 400)
+        self.assertEqual(obj["error"], "bad_uid")
+
+        # 历史字典形态的租户电表清单也要能识别归属。
+        self.assertEqual(
+            CloudHandler._meter_uids({"meters": {"012348": {"room": "1座2348"}}}),
+            {"012348"})
+
+    def test_app_recharges_library_unavailable(self):
+        code, obj = self._req("POST", "/api/meter/enroll", {"code": "code-123", "device": "iphone"})
+        token = obj["token"]
+        self._req("PUT", "/api/meter/config", token=token, body={
+            "enabled": False, "meters": [{"uid": "012348"}]})
+        self.httpd.ctx.meter_library = None  # type: ignore[attr-defined]
+        code, obj = self._req("GET", "/api/meter/recharges?uid=012348", token=token)
+        self.assertEqual(code, 503)
+        self.assertEqual(obj["error"], "library_unavailable")
 
     def test_run_now_auth_gate_enable_gate_queue_and_throttle(self):
         # 无令牌 401

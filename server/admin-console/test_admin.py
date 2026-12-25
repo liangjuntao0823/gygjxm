@@ -1345,6 +1345,15 @@ class AdminStaticMobileScrollTests(unittest.TestCase):
         self.assertIn("overflow-y:auto", built)
         self.assertIn(".modal .box.wide.eh-fit>.table-wrap", built)
 
+    def test_account_meter_detail_has_library_recharge_entry(self) -> None:
+        source = (HERE / "admin_static" / "src" / "meter.js").read_text(encoding="utf-8")
+        built = (HERE / "admin_static" / "index.html").read_text(encoding="utf-8")
+
+        self.assertIn("meterMeterRecords('${esc(m.uid)}',${i})", source)
+        self.assertIn("async function meterMeterRecords(uid,accountIndex=null)", source)
+        self.assertIn("meterMeterRecords('", built)
+        self.assertIn("METER_RECHARGE_RETURN", built)
+
 
 class WeComRemovalListTests(unittest.TestCase):
     def setUp(self) -> None:

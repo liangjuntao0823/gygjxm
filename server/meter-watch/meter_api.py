@@ -10,6 +10,7 @@
     GET  /api/meter/config    读取当前租户已同步配置（不回传完整 Bark key）
     PUT  /api/meter/config    全量同步开关/设置/电表清单（Bearer），写入后唤醒值守线程
     GET  /api/meter/state     读取最近一轮云端值守快照（App 进电表页时拉取）
+    GET  /api/meter/recharges?uid=... 读取该租户名下电表的后台总库充值记录
     POST /api/meter/test-push 向该租户 Bark 设备发一条测试推送（Bearer）
     POST /api/meter/run-now 手动触发该租户立即轮询一轮（Bearer，10 秒节流，唤醒 worker 异步执行）
 
@@ -33,6 +34,7 @@ import sys
 import threading
 import time
 import types
+import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
@@ -322,6 +324,9 @@ class CloudHandler(BaseHTTPRequestHandler):
                 "bark_keys_masked": masked,
             })
             return
+        if path == "/api/meter/recharges":
+            self._handle_recharges()
+            return
         if path == "/api/meter/state":
             auth = self._require_auth()
             if not auth:
@@ -330,6 +335,58 @@ class CloudHandler(BaseHTTPRequestHandler):
             self._send({"ok": True, **self._snapshot(token, tenant)})
             return
         self._send({"ok": False, "error": "not_found"}, 404)
+
+    def _handle_recharges(self) -> None:
+        """App 充值记录只允许读取当前租户清单内的户号，数据来自后台电表总库。"""
+        auth = self._require_auth()
+        if not auth:
+            return
+        _, tenant = auth
+        query = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+        uid = "".join(ch for ch in str((query.get("uid") or [""])[0] or "") if ch.isdigit())[:6]
+        if len(uid) != 6:
+            self._send({"ok": False, "error": "bad_uid"}, 400)
+            return
+        allowed = self._meter_uids(tenant)
+        if uid not in allowed:
+            log.warning("拒绝跨租户读取充值记录 uid=%s", uid)
+            self._send({"ok": False, "error": "meter_not_authorized"}, 403)
+            return
+        library = getattr(self.ctx, "meter_library", None)
+        if library is None:
+            self._send({"ok": False, "error": "library_unavailable"}, 503)
+            return
+        try:
+            res = library.meter_recharges(uid, limit=200, require_master=False)
+        except Exception:
+            log.exception("读取总库充值记录异常 uid=%s", uid)
+            self._send({"ok": False, "error": "library_error"}, 500)
+            return
+        if not isinstance(res, dict) or not res.get("ok"):
+            error = str((res or {}).get("error") or "recharge_read_failed")
+            code = 400 if error == "bad_uid" else 404
+            self._send({"ok": False, "error": error}, code)
+            return
+        # 只下发 App 展示/导出需要的字段，不把推送明细和内部 raw 原文带给客户端。
+        rows = [{
+            "id": int(item.get("id") or 0),
+            "orderNo": str(item.get("orderNo") or ""),
+            "amount": float(item.get("amount") or 0.0),
+            "paidAt": str(item.get("paidAt") or ""),
+            "capturedAt": str(item.get("capturedAt") or ""),
+            "source": str(item.get("source") or ""),
+            "sourceName": str(item.get("sourceName") or ""),
+        } for item in (res.get("rows") or []) if isinstance(item, dict)]
+        self._send({
+            "ok": True,
+            "uid": uid,
+            "room": str(res.get("room") or ""),
+            "count": int(res.get("count") or len(rows)),
+            "amount": float(res.get("amount") or 0.0),
+            "firstAt": str(res.get("firstAt") or ""),
+            "lastAt": str(res.get("lastAt") or ""),
+            "rows": rows,
+        })
 
     def _snapshot(self, token: str, tenant: dict) -> dict:
         doc = self.ctx.store.load_state_doc().get("tenants", {}).get(token, {}) or {}
@@ -576,9 +633,21 @@ class CloudHandler(BaseHTTPRequestHandler):
 
     @staticmethod
     def _meter_uids(tenant: dict | None) -> set[str]:
-        return {str(m.get("uid") or "").strip()
-                for m in ((tenant or {}).get("meters") or [])
-                if isinstance(m, dict) and str(m.get("uid") or "").strip()}
+        meters = (tenant or {}).get("meters") or []
+        uids: set[str] = set()
+        if isinstance(meters, dict):
+            # 兼容历史/状态文档中 {uid: meter_state} 的字典形态。
+            for key, value in meters.items():
+                uid = str(key or "").strip()
+                if uid:
+                    uids.add(uid)
+                if isinstance(value, dict) and str(value.get("uid") or "").strip():
+                    uids.add(str(value["uid"]).strip())
+            return uids
+        for m in meters:
+            if isinstance(m, dict) and str(m.get("uid") or "").strip():
+                uids.add(str(m["uid"]).strip())
+        return uids
 
     def _refresh_new_meters(self, token: str, uids: set[str]) -> None:
         engine = getattr(self.ctx, "engine", None)
@@ -1235,6 +1304,7 @@ def serve(store: mw.Store, engine: mw.Engine) -> int:
     stop = threading.Event()
     httpd.ctx = types.SimpleNamespace(store=store, engine=engine, wake=wake, hub=hub,
                                       house_store=house_store, admin=admin_ctx, robot=robot,
+                                      meter_library=meter_library,
                                       kick_lock=threading.Lock(), kick_tokens=set())
 
     server_thread = threading.Thread(target=httpd.serve_forever,

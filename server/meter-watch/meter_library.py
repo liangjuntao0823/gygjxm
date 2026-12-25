@@ -924,8 +924,13 @@ class MeterLibrary:
                         "amount": float(r["amount"] or 0)} for r in by_tower],
         }
 
-    def meter_recharges(self, uid: str, limit: int = 200) -> dict[str, Any]:
-        """单块表：累计金额、笔数、全部真实充值订单。"""
+    def meter_recharges(self, uid: str, limit: int = 200,
+                        require_master: bool = True) -> dict[str, Any]:
+        """单块表：累计金额、笔数、全部真实充值订单。
+
+        App 租户接口已先校验户号归属；总库底表暂时缺该户号时，仍应返回其充值记录，
+        避免新表因底表未同步而被误显示成“无权限/不存在”。
+        """
         uid = "".join(ch for ch in str(uid or "") if ch.isdigit())[:6]
         if len(uid) != 6:
             return {"ok": False, "error": "bad_uid"}
@@ -935,7 +940,7 @@ class MeterLibrary:
             master = conn.execute(
                 "SELECT uid,tower,floor,room,note FROM meter_master WHERE uid=?",
                 (uid,)).fetchone()
-            if master is None:
+            if master is None and require_master:
                 return {"ok": False, "error": "meter_not_found"}
             summary = conn.execute(
                 f"SELECT COUNT(*) AS count, COALESCE(SUM(amount),0) AS amount,"
@@ -958,11 +963,15 @@ class MeterLibrary:
             "pushOk": int(r["push_ok"] or 0),
             "pushFailed": int(r["push_failed"] or 0),
         } for r in rows]
+        master_room = str(master["room"] or "") if master is not None else ""
+        master_tower = str(master["tower"] or "") if master is not None else ""
+        master_floor = int(master["floor"] or 0) if master is not None else 0
+        master_note = str(master["note"] or "") if master is not None else ""
         return {
             "ok": True, "uid": uid,
-            "room": str(master["room"] or format_uid_room(uid) or ""),
-            "tower": str(master["tower"] or ""), "floor": int(master["floor"] or 0),
-            "note": str(master["note"] or ""),
+            "room": master_room or format_uid_room(uid) or "",
+            "tower": master_tower, "floor": master_floor,
+            "note": master_note,
             "count": int(summary["count"] or 0),
             "amount": float(summary["amount"] or 0),
             "firstAt": str(summary["first_at"] or ""),

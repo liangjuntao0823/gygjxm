@@ -105,6 +105,20 @@ class MeterLibraryTests(unittest.TestCase):
         self.assertFalse(test["queued"])
         self.assertEqual(self.hub.calls, [])
 
+    def test_meter_recharges_can_skip_missing_master_for_app(self):
+        reported = self.lib.report({"uid": "039999", "amount": 100,
+                                    "orderNo": "KDE-NO-MASTER-1"}, push=False)
+        self.assertTrue(reported["ok"])
+        missing = self.lib.meter_recharges("039999")
+        self.assertFalse(missing["ok"])
+        self.assertEqual(missing["error"], "meter_not_found")
+
+        result = self.lib.meter_recharges("039999", require_master=False)
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["uid"], "039999")
+        self.assertEqual(result["count"], 1)
+        self.assertEqual(result["rows"][0]["orderNo"], "KDE-NO-MASTER-1")
+
 
 class RechargePaidAtFallbackTests(unittest.TestCase):
     def test_missing_paid_at_uses_captured_at(self):
