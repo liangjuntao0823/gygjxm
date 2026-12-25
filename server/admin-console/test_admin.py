@@ -1327,6 +1327,25 @@ class EmptyHouseRouteTests(unittest.TestCase):
         self.assertEqual(json_h.json_body()["report"]["id"], "r-1")
 
 
+class AdminStaticMobileScrollTests(unittest.TestCase):
+    def test_empty_house_report_sheet_scrolls_as_whole_on_mobile(self) -> None:
+        css = (HERE / "admin_static" / "src" / "admin.css").read_text(encoding="utf-8")
+        built = (HERE / "admin_static" / "index.html").read_text(encoding="utf-8")
+        mobile_section = css.split("/* ===== 手机端收口", 1)[1]
+
+        self.assertRegex(
+            mobile_section,
+            r"\.modal \.box\.wide\.eh-fit\{[^}]*overflow-y:auto",
+        )
+        self.assertRegex(
+            mobile_section,
+            r"\.modal \.box\.wide\.eh-fit>\.table-wrap\{[^}]*max-height:none",
+        )
+        # 构建产物必须包含同一修复，避免只改源码忘记 build。
+        self.assertIn("overflow-y:auto", built)
+        self.assertIn(".modal .box.wide.eh-fit>.table-wrap", built)
+
+
 class WeComRemovalListTests(unittest.TestCase):
     def setUp(self) -> None:
         import notify_hub as nh
