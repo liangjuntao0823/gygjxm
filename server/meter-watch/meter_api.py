@@ -337,7 +337,7 @@ class CloudHandler(BaseHTTPRequestHandler):
         self._send({"ok": False, "error": "not_found"}, 404)
 
     def _handle_recharges(self) -> None:
-        """App 充值记录只允许读取当前租户清单内的户号，数据来自后台电表总库。"""
+        """App 充值记录只允许读取当前租户授权户号，数据来自后台电表总库。"""
         auth = self._require_auth()
         if not auth:
             return
@@ -347,7 +347,7 @@ class CloudHandler(BaseHTTPRequestHandler):
         if len(uid) != 6:
             self._send({"ok": False, "error": "bad_uid"}, 400)
             return
-        allowed = self._meter_uids(tenant)
+        allowed = self._recharge_allowed_uids(tenant)
         if uid not in allowed:
             log.warning("拒绝跨租户读取充值记录 uid=%s", uid)
             self._send({"ok": False, "error": "meter_not_authorized"}, 403)
@@ -632,21 +632,40 @@ class CloudHandler(BaseHTTPRequestHandler):
                     "updated_at": tenant.get("updated_at", "")})
 
     @staticmethod
-    def _meter_uids(tenant: dict | None) -> set[str]:
-        meters = (tenant or {}).get("meters") or []
+    def _uids_from_field(value: Any) -> set[str]:
         uids: set[str] = set()
-        if isinstance(meters, dict):
+        if isinstance(value, dict):
             # 兼容历史/状态文档中 {uid: meter_state} 的字典形态。
-            for key, value in meters.items():
+            for key, item in value.items():
                 uid = str(key or "").strip()
                 if uid:
                     uids.add(uid)
-                if isinstance(value, dict) and str(value.get("uid") or "").strip():
-                    uids.add(str(value["uid"]).strip())
+                if isinstance(item, dict) and str(item.get("uid") or "").strip():
+                    uids.add(str(item["uid"]).strip())
             return uids
-        for m in meters:
-            if isinstance(m, dict) and str(m.get("uid") or "").strip():
-                uids.add(str(m["uid"]).strip())
+        if isinstance(value, list):
+            for item in value:
+                if isinstance(item, str):
+                    uid = item.strip()
+                elif isinstance(item, dict):
+                    uid = str(item.get("uid") or "").strip()
+                else:
+                    uid = ""
+                if uid:
+                    uids.add(uid)
+        return uids
+
+    @classmethod
+    def _meter_uids(cls, tenant: dict | None) -> set[str]:
+        # 这里只表示参与云端轮询/新增定向查询的电表清单。
+        return cls._uids_from_field((tenant or {}).get("meters"))
+
+    @classmethod
+    def _recharge_allowed_uids(cls, tenant: dict | None) -> set[str]:
+        # 充值导出可能包含“公众号已绑定但未加入轮询清单”的户号；
+        # recharge_uids 只用于总库读取授权，不能触发轮询或新增电表查询。
+        uids = cls._meter_uids(tenant)
+        uids |= cls._uids_from_field((tenant or {}).get("recharge_uids"))
         return uids
 
     def _refresh_new_meters(self, token: str, uids: set[str]) -> None:

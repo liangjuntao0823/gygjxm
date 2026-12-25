@@ -423,11 +423,21 @@ class TestStore(unittest.TestCase):
                 "enabled": True,
                 "settings": {"openId": "ox2", "lowThreshold": 0, "lowAlertEnabled": False},
                 "meters": [{"uid": "a", "room": "r"}, {"uid": "a"}, {"uid": "b"}],
+                "rechargeUids": ["012348", "bad", "012348", "010401", {"uid": "039999"}],
             })
             self.assertTrue(updated["enabled"])
             self.assertEqual(updated["settings"]["lowThreshold"], 1.0)  # 下限保护
             self.assertEqual(len(updated["meters"]), 2)               # 同 uid 去重
+            self.assertEqual(updated["recharge_uids"], ["012348", "010401", "039999"])
             self.assertFalse(updated["settings"]["lowAlertEnabled"])
+
+            # 旧版 App 报文不带 rechargeUids 时保留授权，不能被误清空。
+            kept = store.upsert_config(token, {"enabled": False})
+            self.assertEqual(kept["recharge_uids"], ["012348", "010401", "039999"])
+            # 显式空列表表示清空充值导出授权，但不影响轮询 meters。
+            cleared = store.upsert_config(token, {"rechargeUids": []})
+            self.assertEqual(cleared["recharge_uids"], [])
+            self.assertEqual(len(cleared["meters"]), 2)
 
             self.assertIsNone(store.tenant_for_token(None)[0])
             self.assertIsNone(store.tenant_for_token("Bearer nope")[0])
@@ -767,6 +777,33 @@ class TestApiFlow(unittest.TestCase):
         self.assertEqual(
             CloudHandler._meter_uids({"meters": {"012348": {"room": "1座2348"}}}),
             {"012348"})
+
+    def test_app_recharges_allow_export_only_uids_without_polling(self):
+        code, obj = self._req("POST", "/api/meter/enroll", {"code": "code-123", "device": "iphone"})
+        token = obj["token"]
+
+        # 批量导出可能包含公众号绑定/手动输入、但未加入云端轮询清单的户号。
+        code, obj = self._req("PUT", "/api/meter/config", token=token, body={
+            "enabled": True,
+            "meters": [],
+            "rechargeUids": ["010401"],
+        })
+        self.assertEqual(code, 200)
+        self.assertEqual(obj["meters"], 0)
+        self.assertEqual(obj["refreshedNew"], 0)
+
+        tenant = self.store.load_tenants()[token]
+        self.assertEqual(CloudHandler._meter_uids(tenant), set())
+        self.assertEqual(CloudHandler._recharge_allowed_uids(tenant), {"010401"})
+
+        code, obj = self._req("GET", "/api/meter/recharges?uid=010401", token=token)
+        self.assertEqual(code, 200)
+        self.assertTrue(obj["ok"])
+        self.assertEqual(obj["uid"], "010401")
+
+        code, obj = self._req("GET", "/api/meter/recharges?uid=012348", token=token)
+        self.assertEqual(code, 403)
+        self.assertEqual(obj["error"], "meter_not_authorized")
 
     def test_app_recharges_library_unavailable(self):
         code, obj = self._req("POST", "/api/meter/enroll", {"code": "code-123", "device": "iphone"})

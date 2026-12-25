@@ -596,6 +596,22 @@ class Store:
                 })
             tenant["meters"] = cleaned
 
+        # 仅用于后台总库充值记录读取授权（例如批量导出公众号绑定/手动输入户号），
+        # 不进入 meters，不参与轮询调度，也不触发新增电表定向查询。
+        raw_recharge_uids = payload.get("rechargeUids", payload.get("recharge_uids"))
+        if isinstance(raw_recharge_uids, list):
+            recharge_uids: list[str] = []
+            seen_recharge: set[str] = set()
+            for item in raw_recharge_uids[:MAX_METERS_PER_TENANT]:
+                raw_uid = item if isinstance(item, str) else (
+                    str(item.get("uid") or "") if isinstance(item, dict) else "")
+                uid = "".join(ch for ch in str(raw_uid or "") if ch.isdigit())[:6]
+                if len(uid) != 6 or uid in seen_recharge:
+                    continue
+                seen_recharge.add(uid)
+                recharge_uids.append(uid)
+            tenant["recharge_uids"] = recharge_uids
+
         raw_bark_keys = payload.get("barkKeys", payload.get("bark_keys"))
         if isinstance(raw_bark_keys, list):
             keys: list[str] = []
