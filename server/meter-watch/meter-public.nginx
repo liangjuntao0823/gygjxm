@@ -62,18 +62,6 @@ server {
         proxy_read_timeout 300s;
     }
 
-    location = /help {
-        return 301 /help/;
-    }
-
-    location ^~ /help/ {
-        root /opt/meter-watch;
-        index index.html;
-        charset utf-8;
-        try_files $uri $uri/ =404;
-        add_header Cache-Control "no-cache";
-    }
-
     location ^~ /api/meter-h5/internal/ {
         return 404;
     }
