@@ -531,6 +531,9 @@ function openModal(html,onOk,wide,drawer,fill){
   box.classList.toggle('drawer',!!drawer);
   box.classList.toggle('fill',!!fill);
   box.innerHTML=html;
+  // 同一个弹窗从账户详情切到充值记录/刷新记录时，必须回到顶部，
+  // 否则会沿用上一页的滚动位置，把标题压到吸顶操作条下面。
+  box.scrollTop=0;
   $('modal').classList.add('on');
   if(onOk){const ok=box.querySelector('#m-ok');if(ok)ok.onclick=onOk}
 }

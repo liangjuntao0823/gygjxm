@@ -1407,9 +1407,11 @@ class AdminStaticMobileScrollTests(unittest.TestCase):
 
     def test_account_meter_detail_has_library_recharge_entry(self) -> None:
         source = (HERE / "admin_static" / "src" / "meter.js").read_text(encoding="utf-8")
+        core = (HERE / "admin_static" / "src" / "core.js").read_text(encoding="utf-8")
         css = (HERE / "admin_static" / "src" / "admin.css").read_text(encoding="utf-8")
         built = (HERE / "admin_static" / "index.html").read_text(encoding="utf-8")
 
+        self.assertIn("box.scrollTop=0", core)
         self.assertIn("meterMeterRecords('${esc(m.uid)}',${i})", source)
         self.assertIn("async function meterMeterRecords(uid,accountIndex=null)", source)
         self.assertIn("meterDetail(${accountIndex})", source)
@@ -1418,6 +1420,7 @@ class AdminStaticMobileScrollTests(unittest.TestCase):
         self.assertIn(".modal .box.wide.fill", css)
         self.assertIn("meterMeterRecords('", built)
         self.assertIn("METER_RECHARGE_RETURN", built)
+        self.assertIn("scrollTop=0", built)
 
     def test_share_enable_action_is_built_into_admin_page(self) -> None:
         source = (HERE / "admin_static" / "src" / "ops.js").read_text(encoding="utf-8")

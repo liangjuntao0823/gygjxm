@@ -423,7 +423,7 @@ tbody td .subtitle{font-size:9.5px;color:var(--faint);margin-top:2px}
 @keyframes pop{from{opacity:0;transform:translateY(6px) scale(.99)}to{opacity:1;transform:none}}
 .modal h2{font-size:18px;font-weight:800;letter-spacing:-.02em;margin-bottom:10px}
 .modal h3{font-size:15px;font-weight:700;margin-bottom:10px;padding-right:50px}
-.modal .modal-close{position:sticky;top:-22px;margin:-22px -24px 8px;padding:10px 14px;display:flex;justify-content:flex-end;background:rgba(255,255,255,.94);backdrop-filter:blur(6px);z-index:3;border-bottom:1px solid var(--line)}
+.modal .modal-close{position:sticky;top:0;margin:0 -24px 8px;padding:10px 14px;display:flex;justify-content:flex-end;background:rgba(255,255,255,.96);backdrop-filter:blur(6px);z-index:3;border-bottom:1px solid var(--line)}
 .modal .modal-close button{height:30px}
 .modal .row:last-child{margin-top:14px}
 .modal .field:last-of-type{margin-bottom:4px}
@@ -677,7 +677,7 @@ tbody td .subtitle{font-size:9.5px;color:var(--faint);margin-top:2px}
     overscroll-behavior:contain;
     -webkit-overflow-scrolling:touch;
   }
-  .modal .box.wide.eh-fit .modal-close{top:0;margin:-18px -18px 8px}
+  .modal .box.wide.eh-fit .modal-close{top:0;margin:0 -18px 8px}
   .modal .box.wide.eh-fit>.table-wrap{
     flex:none;
     max-height:none;
@@ -697,7 +697,7 @@ tbody td .subtitle{font-size:9.5px;color:var(--faint);margin-top:2px}
     overscroll-behavior:contain;
     -webkit-overflow-scrolling:touch;
   }
-  .modal .box.wide.fill .modal-close{top:0;margin:-18px -18px 8px}
+  .modal .box.wide.fill .modal-close{top:0;margin:0 -18px 8px}
   .modal .box.wide.fill>.table-wrap{
     flex:none;
     max-height:none;
