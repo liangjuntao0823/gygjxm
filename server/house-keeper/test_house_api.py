@@ -349,8 +349,8 @@ class LegacyShareLinkTests(unittest.TestCase):
         self.assertTrue(done)
         codes = [c for c, _ in h.sent]
         self.assertIn(200, codes)
-        self.assertEqual(len(store.visits), 1)
-        self.assertEqual(store.visits[0]["room_key"], "1-0123测试")
+        # 访问由页面 beacon 统一上报，避免 GET 服务端写一条后前端再写一条。
+        self.assertEqual(len(store.visits), 0)
 
     def test_legacy_room_key_without_record_denied(self):
         store = FakeLegacyStore(None)

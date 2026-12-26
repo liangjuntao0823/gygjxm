@@ -691,14 +691,8 @@ def route_request(handler: Any, method: str, path: str, store: Any, hub: Any) ->
                 rec["name"] = str(rec.get("name") or q.get("n") or "")
                 rec["phone"] = str(rec.get("phone") or q.get("p") or "")
                 legacy_link = True
-                if rec.get("id"):
-                    # 旧地址没有 t 参数，访问统计直接在这里记一条。
-                    store.share_visit_add(
-                        share_id=int(rec.get("id") or 0), room_key=legacy_key,
-                        mode=str(rec.get("mode") or "masked"),
-                        ref=str(q.get("ref") or ""),
-                        visitor="", ip_hash=_ip_hash(handler),
-                        ua=str(handler.headers.get("User-Agent") or ""))
+                # 不在服务端 GET 时直接写访问：页面底部 beacon 会统一上报，
+                # 否则旧名片链接会同时产生“服务端访问 + 前端 beacon”两条重复记录。
             wm = None
             try:
                 import json as _json
