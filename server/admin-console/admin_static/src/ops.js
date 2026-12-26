@@ -239,28 +239,116 @@ $('cfg-rollback').onclick=async()=>{
 };
 
 /* ---------- 获客 / 分享 ---------- */
+const INSIGHT_KIND_LABELS={single:'单房分享',collection:'合集分享',list:'公开选房页'};
+const INSIGHT_MODE_LABELS={
+  masked:'脱敏展示',full:'完整展示',single:'单房页（旧埋点）',
+  collection:'合集页（旧埋点）',list:'选房页（旧埋点）',rooms:'选房页（旧埋点）',
+  unknown:'未识别'
+};
+function insightOwnerQuery(){
+  const owner=STATE.insightOwner||'';
+  return owner?('&owner='+encodeURIComponent(owner)):'';
+}
+async function loadInsightOwners(){
+  if(STATE.insightOwnersLoaded)return;
+  try{
+    const d=await api('/admin/api/house/users');
+    STATE.insightOwners=(d.owners||[]).filter(o=>o.houseAccess!==false);
+  }catch(e){
+    STATE.insightOwners=[];
+  }
+  STATE.insightOwnersLoaded=true;
+  if(STATE.insightOwner && !(STATE.insightOwners||[]).some(o=>o.ownerKey===STATE.insightOwner)){
+    STATE.insightOwner='';
+  }
+  renderInsightOwnerTabs();
+}
+function renderInsightOwnerTabs(){
+  const box=$('insight-user-tabs');
+  if(!box)return;
+  const owners=[{ownerKey:'',ownerName:'全部用户'},...(STATE.insightOwners||[])];
+  box.innerHTML=owners.map(o=>{
+    const active=(STATE.insightOwner||'')===(o.ownerKey||'');
+    const name=o.ownerName||o.name||'未命名用户';
+    return `<button type="button" class="admin-tab${active?' on':''}" data-owner="${esc(o.ownerKey||'')}">${esc(name)}</button>`;
+  }).join('');
+  box.querySelectorAll('button[data-owner]').forEach(btn=>{
+    btn.onclick=()=>{
+      STATE.insightOwner=btn.dataset.owner||'';
+      renderInsightOwnerTabs();
+      loadInsight();
+    };
+  });
+}
+function insightExpiry(r){
+  if(r.revoked)return '<span class="tag r">已停用</span>';
+  if(!r.expiresAt)return '长期有效';
+  const d=new Date(Number(r.expiresAt)*1000);
+  if(Number.isNaN(d.getTime()))return '—';
+  const expired=d.getTime()<Date.now();
+  const text=`${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')} ${String(d.getHours()).padStart(2,'0')}:${String(d.getMinutes()).padStart(2,'0')}`;
+  return expired?`<span class="tag gray">已过期</span><div class="muted tiny">${text}</div>`:text;
+}
+function insightRoomText(r){
+  const keys=r.roomKeys||[];
+  if(keys.length>1)return `${keys.length} 套：${keys.slice(0,3).map(esc).join('、')}${keys.length>3?' 等':''}`;
+  return esc(r.roomKey||keys[0]||'—');
+}
 async function loadInsight(){
+  await loadInsightOwners();
   const days=$('insight-days').value||30;
   $('insight-range-label').textContent='近 '+days+' 天';
-  let st,sh;
-  try{[st,sh]=await Promise.all([api('/admin/api/share-stats?days='+days),api('/admin/api/share-records')])}catch(e){toast('分享数据读取失败：'+e.message,true);return}
+  const q=insightOwnerQuery();
+  let st,sh,ips;
+  try{
+    [st,sh,ips]=await Promise.all([
+      api('/admin/api/share-stats?days='+days+q),
+      api('/admin/api/share-records?limit=200'+q),
+      api('/admin/api/share-ips?days='+days+q)
+    ]);
+  }catch(e){toast('分享数据读取失败：'+e.message,true);return}
   if(!st.ok)return;
+  const ownerName=STATE.insightOwner?((STATE.insightOwners||[]).find(o=>o.ownerKey===STATE.insightOwner)||{}).ownerName:'全部用户';
   $('insight-stats').innerHTML=`
-    <div class="kpi"><div class="kpi-top"><span class="kpi-label">访问次数</span><span class="kpi-icon"><svg class="ico"><use href="#i-eye"/></svg></span></div><div class="kpi-value"><b>${st.visits||0}</b><small>次</small></div></div>
-    <div class="kpi"><div class="kpi-top"><span class="kpi-label">访客数</span><span class="kpi-icon green"><svg class="ico"><use href="#i-users"/></svg></span></div><div class="kpi-value"><b>${st.visitors||0}</b><small>人</small></div></div>
-    <div class="kpi"><div class="kpi-top"><span class="kpi-label">新建分享</span><span class="kpi-icon purple"><svg class="ico"><use href="#i-share"/></svg></span></div><div class="kpi-value"><b>${st.shares||0}</b><small>条</small></div></div>`;
+    <div class="kpi"><div class="kpi-top"><span class="kpi-label">当前范围</span><span class="kpi-icon"><svg class="ico"><use href="#i-users"/></svg></span></div><div class="kpi-value"><b style="font-size:22px">${esc(ownerName||'全部用户')}</b></div></div>
+    <div class="kpi"><div class="kpi-top"><span class="kpi-label">页面打开</span><span class="kpi-icon"><svg class="ico"><use href="#i-eye"/></svg></span></div><div class="kpi-value"><b>${st.visits||0}</b><small>次</small></div></div>
+    <div class="kpi"><div class="kpi-top"><span class="kpi-label">房源点击</span><span class="kpi-icon green"><svg class="ico"><use href="#i-share"/></svg></span></div><div class="kpi-value"><b>${st.clicks||0}</b><small>次</small></div></div>
+    <div class="kpi"><div class="kpi-top"><span class="kpi-label">估算访客</span><span class="kpi-icon purple"><svg class="ico"><use href="#i-users"/></svg></span></div><div class="kpi-value"><b>${st.visitors||0}</b><small>人</small></div></div>
+    <div class="kpi"><div class="kpi-top"><span class="kpi-label">新建分享</span><span class="kpi-icon amber"><svg class="ico"><use href="#i-list"/></svg></span></div><div class="kpi-value"><b>${st.shares||0}</b><small>条</small></div></div>`;
   const daily=st.daily||[];
   const max=Math.max(1,...daily.map(x=>Number(x.visits||0)));
   $('insight-chart').innerHTML=daily.length?daily.map((x,i)=>`<div class="bar-col" title="${esc(x.date)}：${x.visits} 次"><i style="height:${Math.max(2,Math.round(Number(x.visits||0)/max*100))}%"></i><span>${i%5===0?esc(String(x.date||'').slice(5)):''}</span></div>`).join(''):'<div class="empty" style="width:100%">暂无访问数据</div>';
   $('insight-daily').querySelector('tbody').innerHTML=daily.map(x=>`<tr><td>${esc(x.date)}</td><td>${x.visits}</td></tr>`).join('')||'<tr><td colspan="2"><div class="empty">暂无数据</div></td></tr>';
-  const modeName={single:'单房',collection:'合集',list:'选房页'};
-  $('insight-modes').querySelector('tbody').innerHTML=(st.modes||[]).map(x=>`<tr><td>${esc(modeName[x.mode]||x.mode)}</td><td>${x.visits}</td></tr>`).join('')||'<tr><td colspan="2"><div class="empty">暂无数据</div></td></tr>';
+  $('insight-modes').querySelector('tbody').innerHTML=(st.modes||[]).map(x=>`<tr><td>${esc(INSIGHT_MODE_LABELS[x.mode]||x.mode)}</td><td>${x.visits}</td></tr>`).join('')||'<tr><td colspan="2"><div class="empty">暂无数据</div></td></tr>';
   $('insight-refs').querySelector('tbody').innerHTML=(st.refs||[]).map(x=>`<tr><td>${esc(x.ref)}</td><td>${x.visits}</td></tr>`).join('')||'<tr><td colspan="2"><div class="empty">暂无数据</div></td></tr>';
+  const ranking=st.roomRanking||[];
+  $('insight-rooms').querySelector('tbody').innerHTML=ranking.map((x,i)=>`<tr><td><b>${i+1}</b></td><td>${esc(x.label||x.roomKey||'—')}${x.layout?`<div class="muted tiny">${esc(x.layout)}${x.price?(' · ¥'+x.price):''}</div>`:''}</td><td>${x.views||0}</td><td>${x.clicks||0}</td><td><b>${x.total||0}</b></td></tr>`).join('')||'<tr><td colspan="5"><div class="empty">暂无房源访问/点击；合集页和选房页的聚合打开会单独显示</div></td></tr>';
+  const ipItems=(ips&&ips.items)||[];
+  $('insight-ips').querySelector('tbody').innerHTML=ipItems.map(x=>{
+    const device=[x.device,x.os,x.browser].filter(Boolean).map(esc).join(' · ')||'未知设备';
+    const roomText=(x.rooms||[]).map(r=>`${esc(r.label||r.roomKey||'未识别')} ${r.count||0}次`).join('；')||'仅打开页面';
+    const wx=x.isWechat?'<span class="tag g">微信</span>':'<span class="tag gray">非微信</span>';
+    return `<tr><td class="nowrap">${fmtTime(x.lastAt)}<div class="muted tiny">首次 ${fmtTime(x.firstAt)}</div></td><td><b>${esc(x.ipLabel||'—')}</b></td><td>${device}</td><td>${wx}</td><td>${x.visits||0} / ${x.clicks||0}</td><td class="ip-room-cell">${roomText}</td></tr>`;
+  }).join('')||'<tr><td colspan="6"><div class="empty">当前时间范围内暂无访问 IP</div></td></tr>';
   $('insight-shares').querySelector('tbody').innerHTML=(sh.records||[]).map(r=>{
-    const exp=r.expiresAt?new Date(r.expiresAt*1000).toLocaleString():'长期';
-    const kind={single:'单房',collection:'合集',list:'选房页'}[r.kind]||r.kind;
-    return `<tr><td>${esc((r.ts||'').replace('T',' ').slice(0,16))}</td><td>${esc(kind)}</td><td>${r.mode==='full'?'完整':'脱敏'}</td><td>${esc(r.roomKey||(r.roomKeys||[]).join('、')||'—')}</td><td>${esc(r.summary||'')}</td><td>${esc(r.operator||'')}</td><td>${exp}</td><td>${r.revoked?'<span class="tag r">已失效</span>':'<span class="tag g">有效</span>'}</td></tr>`;
-  }).join('')||'<tr><td colspan="8"><div class="empty">暂无分享记录</div></td></tr>';
+    const kind=INSIGHT_KIND_LABELS[r.kind]||r.kind||'分享';
+    const mode=r.mode==='full'?'完整展示':'脱敏展示';
+    const expired=!r.revoked&&r.expiresAt&&Number(r.expiresAt)*1000<Date.now();
+    const status=r.revoked?'<span class="tag r">已停用</span>':(expired?'<span class="tag gray">已过期</span>':'<span class="tag g">有效</span>');
+    const canStop=!r.revoked&&!expired;
+    const action=canStop?`<button class="row-btn danger" onclick="revokeInsightShare(${Number(r.id)})">停用</button>`:'<button class="row-btn" disabled>已停用</button>';
+    return `<tr><td class="nowrap">${fmtTime(r.ts)}</td><td>${esc(kind)}</td><td>${esc(mode)}</td><td>${insightRoomText(r)}</td><td><b>${r.visitCount||0}</b></td><td>${r.clickCount||0}</td><td>${esc(r.operator||'—')}</td><td>${insightExpiry(r)}</td><td>${status}</td><td><div class="row-actions">${action}</div></td></tr>`;
+  }).join('')||'<tr><td colspan="10"><div class="empty">暂无分享记录</div></td></tr>';
+}
+async function revokeInsightShare(id){
+  if(!id)return;
+  if(!await uiConfirm('确定停用这条分享链接？停用后，已发出的旧链接会立即无法打开。',{okText:'确认停用'}))return;
+  try{
+    const d=await api('/admin/api/share-records/'+encodeURIComponent(id)+'/revoke',{
+      method:'POST',body:JSON.stringify({owner:STATE.insightOwner||''})
+    });
+    if(d.ok){toast('分享链接已停用');loadInsight()}else toast(d.error||'停用失败',true);
+  }catch(e){toast('停用失败：'+e.message,true)}
 }
 $('insight-refresh').onclick=loadInsight;
 $('insight-days').onchange=loadInsight;

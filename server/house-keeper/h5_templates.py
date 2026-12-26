@@ -253,7 +253,11 @@ def collection(rooms: list[dict[str, Any]], mode: str, name: str, phone: str,
             meta = (f'<div class="meta"><div class="rno">{esc(room.get("displayRoomNo"))}</div>'
                     f'<div class="sub2">{esc(room.get("priceText"))} · {esc(room.get("layout") or "房源")}</div></div>')
         img = f'<img class="thumb" src="{esc(thumb)}" draggable="false" alt="">' if thumb else '<img class="thumb" draggable="false" alt="">'
-        items_html.append(f'<div class="item" onclick="showDetail({len(detail_parts)})">{img}{meta}</div>')
+        alias = esc(room.get("roomAlias") or "")
+        items_html.append(
+            f'<div class="item" data-room-alias="{alias}" '
+            f'onclick="showDetail({len(detail_parts)});trackRoomClick(\'{alias}\')">'
+            f'{img}{meta}</div>')
 
         detail = _collection_detail(room, mode, name, phone, qr, cursor, wm)
         cursor += len(room.get("image_urls") or [])
@@ -392,6 +396,7 @@ def rooms_list(rooms: list[dict[str, Any]], name: str, phone: str, qr: str,
             "layout": r.get("layout") or "房源",
             "cover": r.get("cover_url") or "",
             "share": r.get("share_url") or "",
+            "alias": r.get("roomAlias") or "",
         })
     rooms_js = json.dumps(data, ensure_ascii=False)
     qr_block = ""
@@ -453,6 +458,7 @@ function showModal(src){{document.getElementById("modalImg").src=src;document.ge
 document.getElementById("list").addEventListener("click",function(e){{
   var card=e.target.closest(".card");if(!card)return;
   var h=ROOMS[parseInt(card.getAttribute("data-i"))];if(!h)return;
+  if(window.trackRoomClick){{window.trackRoomClick(h.alias||"");}}
   if(h.share){{location.href=h.share;return;}}
   if(h.cover){{showModal(h.cover);}}
 }});

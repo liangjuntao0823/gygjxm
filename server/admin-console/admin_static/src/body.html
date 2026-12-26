@@ -290,19 +290,22 @@
         <!-- 获客 / 分享 -->
         <section class="panel" id="panel-insight">
           <div class="panel-head">
-            <div><h1>获客 / 分享</h1><p>分享链接的访问、来源与有效期</p></div>
+            <div><h1>获客 / 分享</h1><p>按用户查看分享访问、房源点击、IP 与链接状态</p></div>
             <div class="page-actions"><select id="insight-days" style="width:110px;height:34px"><option value="7">近 7 天</option><option value="30" selected>近 30 天</option><option value="90">近 90 天</option></select><button class="btn ghost" id="insight-refresh"><svg class="ico"><use href="#i-refresh"/></svg>刷新</button></div>
           </div>
+          <div class="admin-tabs insight-user-tabs" id="insight-user-tabs"></div>
           <div class="kpis" id="insight-stats"></div>
           <div class="insight-grid">
-            <div class="card"><div class="card-head"><div class="card-title"><b>访问趋势</b><span>按天统计的分享页访问次数</span></div><span class="chip blue" id="insight-range-label">近 30 天</span></div><div class="bar-chart" id="insight-chart"></div><div class="chart-legend"><span><i></i>访问次数</span></div></div>
-            <div class="card"><div class="card-head"><div class="card-title"><b>按分享方式</b><span>单房 / 合集 / 选房页</span></div></div><div class="table-wrap"><table id="insight-modes"><thead><tr><th>方式</th><th>访问次数</th></tr></thead><tbody></tbody></table></div></div>
+            <div class="card"><div class="card-head"><div class="card-title"><b>访问趋势</b><span>按天统计的分享页打开次数</span></div><span class="chip blue" id="insight-range-label">近 30 天</span></div><div class="bar-chart" id="insight-chart"></div><div class="chart-legend"><span><i></i>打开次数</span></div></div>
+            <div class="card"><div class="card-head"><div class="card-title"><b>访问方式</b><span>脱敏 / 完整展示 / 页面类型</span></div></div><div class="table-wrap"><table id="insight-modes"><thead><tr><th>方式</th><th>次数</th></tr></thead><tbody></tbody></table></div></div>
           </div>
           <div class="insight-grid insight-split">
-            <div class="card"><div class="card-head"><div class="card-title"><b>来源</b><span>分享链接带来的访问</span></div></div><div class="table-wrap"><table id="insight-refs"><thead><tr><th>来源</th><th>访问次数</th></tr></thead><tbody></tbody></table></div></div>
-            <div class="card insight-daily"><div class="card-head"><div class="card-title"><b>每日明细</b><span>访问次数按日汇总</span></div></div><div class="table-wrap"><table id="insight-daily"><thead><tr><th>日期</th><th>访问次数</th></tr></thead><tbody></tbody></table></div></div>
+            <div class="card"><div class="card-head"><div class="card-title"><b>来源说明</b><span>微信内打开常没有来源地址，会显示为“微信内直接打开”</span></div></div><div class="table-wrap"><table id="insight-refs"><thead><tr><th>来源</th><th>次数</th></tr></thead><tbody></tbody></table></div></div>
+            <div class="card insight-daily"><div class="card-head"><div class="card-title"><b>每日明细</b><span>打开次数按日汇总</span></div></div><div class="table-wrap"><table id="insight-daily"><thead><tr><th>日期</th><th>打开次数</th></tr></thead><tbody></tbody></table></div></div>
           </div>
-          <div class="card"><div class="card-head"><div class="card-title"><b>分享记录</b><span>最近生成的分享链接</span></div></div><div class="table-wrap"><table id="insight-shares"><thead><tr><th>时间</th><th>类型</th><th>方式</th><th>房源</th><th>摘要</th><th>操作人</th><th>有效期至</th><th>状态</th></tr></thead><tbody></tbody></table></div></div>
+          <div class="card"><div class="card-head"><div class="card-title"><b>房源点击排名</b><span>打开房源页和点击房源卡片合并统计；新版点击埋点上线后点击数会单独累计</span></div></div><div class="table-wrap"><table id="insight-rooms"><thead><tr><th>排名</th><th>房源</th><th>打开</th><th>点击</th><th>合计</th></tr></thead><tbody></tbody></table></div></div>
+          <div class="card"><div class="card-head"><div class="card-title"><b>访问 IP 明细</b><span>服务器无感获取，不需要访客授权；历史 IP 无法还原明文，仅显示哈希前缀</span></div></div><div class="table-wrap"><table id="insight-ips"><thead><tr><th>最近访问</th><th>IP / 标识</th><th>设备与浏览器</th><th>微信</th><th>打开 / 点击</th><th>访问房源及次数</th></tr></thead><tbody></tbody></table></div></div>
+          <div class="card"><div class="card-head"><div class="card-title"><b>分享链接记录</b><span>每条链接单独统计累计访问，可随时停用；停用后旧链接立即失效</span></div></div><div class="table-wrap"><table id="insight-shares"><thead><tr><th>时间</th><th>类型</th><th>方式</th><th>房源</th><th>累计访问</th><th>点击</th><th>操作人</th><th>有效期至</th><th>状态</th><th>操作</th></tr></thead><tbody></tbody></table></div></div>
         </section>
 
         <!-- 提醒中心 -->

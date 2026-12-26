@@ -186,6 +186,48 @@ class NativeStoreTests(unittest.TestCase):
         self.assertEqual(len(self.store.share_records_list(owner="acctD")), 1)
         self.assertEqual(len(self.store.share_records_list(owner="acctE")), 0)
 
+    def test_share_clicks_ips_records_and_revoke(self):
+        self.store.upsert_house(make_house("1-101", price=1100), operator="t")
+        rec = self.store.share_records_add(
+            "1-101", "wechat", "A分享", "A", owner="acctA")
+        sid = int(rec["id"])
+        ua = ("Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) "
+              "AppleWebKit/605.1.15 MicroMessenger/8.0.40")
+        self.store.share_visit_add(
+            sid, "1-101", "masked", "", "v1", "hash1", ua,
+            ip="203.0.113.8", event="view")
+        self.store.share_visit_add(
+            sid, "1-101", "masked", "", "v1", "hash1", ua,
+            ip="203.0.113.8", event="click")
+
+        stats = self.store.share_stats(7, "acctA")
+        self.assertEqual(stats["visits"], 1)
+        self.assertEqual(stats["clicks"], 1)
+        self.assertEqual(stats["visitors"], 1)
+        ranking = {x["roomKey"]: x for x in stats["roomRanking"]}
+        self.assertEqual(ranking["1-101"]["views"], 1)
+        self.assertEqual(ranking["1-101"]["clicks"], 1)
+        self.assertEqual(ranking["1-101"]["total"], 2)
+        self.assertIn("1座", ranking["1-101"]["label"])
+
+        ips = self.store.share_visit_ips(7, "acctA")
+        self.assertEqual(len(ips), 1)
+        self.assertEqual(ips[0]["ip"], "203.0.113.8")
+        self.assertTrue(ips[0]["isWechat"])
+        self.assertEqual(ips[0]["visits"], 1)
+        self.assertEqual(ips[0]["clicks"], 1)
+        self.assertEqual(ips[0]["rooms"][0]["count"], 2)
+
+        records = self.store.share_records_list(owner="acctA")
+        self.assertEqual(records[0]["visitCount"], 1)
+        self.assertEqual(records[0]["clickCount"], 1)
+        self.assertEqual(records[0]["visitorCount"], 1)
+        self.assertTrue(records[0]["lastVisitAt"])
+
+        self.assertEqual(self.store.share_record_revoke(sid, owner="acctA"), 1)
+        self.assertEqual(self.store.share_record_revoke(sid, owner="acctA"), 0)
+        self.assertTrue(self.store.share_records_list(owner="acctA")[0]["revoked"])
+
     def test_public_rooms_only_available(self):
         self.store.upsert_house(make_house("1-101", status="available"), operator="t")
         self.store.upsert_house(make_house("1-102", status="rented"), operator="t")

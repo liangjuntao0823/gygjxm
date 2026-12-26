@@ -414,7 +414,8 @@ def route_request(handler: Any, method: str, path: str, admin: Any) -> bool:
             days = int((q.get("days") or ["30"])[0])
         except ValueError:
             days = 30
-        _send_json(handler, 200, admin.house.share_stats(days))
+        owner = str((q.get("owner") or [""])[0] or "").strip()
+        _send_json(handler, 200, admin.house.share_stats(days, owner))
         return True
     if path == PREFIX + "/api/share-records" and method == "GET":
         q = urllib.parse.parse_qs(urllib.parse.urlparse(handler.path).query)
@@ -422,7 +423,28 @@ def route_request(handler: Any, method: str, path: str, admin: Any) -> bool:
             limit = int((q.get("limit") or ["200"])[0])
         except ValueError:
             limit = 200
-        _send_json(handler, 200, admin.house.share_records(limit))
+        owner = str((q.get("owner") or [""])[0] or "").strip()
+        _send_json(handler, 200, admin.house.share_records(limit, owner))
+        return True
+    if path == PREFIX + "/api/share-ips" and method == "GET":
+        q = urllib.parse.parse_qs(urllib.parse.urlparse(handler.path).query)
+        try:
+            days = int((q.get("days") or ["30"])[0])
+        except ValueError:
+            days = 30
+        owner = str((q.get("owner") or [""])[0] or "").strip()
+        _send_json(handler, 200, admin.house.share_visit_ips(days, owner))
+        return True
+    if path.startswith(PREFIX + "/api/share-records/") and path.endswith("/revoke") and method == "POST":
+        segs = [urllib.parse.unquote(s) for s in
+                path[len(PREFIX + "/api/share-records/"):].strip("/").split("/") if s]
+        if len(segs) != 2 or segs[1] != "revoke" or not segs[0].isdigit():
+            _send_json(handler, 400, {"ok": False, "error": "bad_request"})
+            return True
+        body = _read_body(handler)
+        owner = str(body.get("owner") or "").strip() if isinstance(body, dict) else ""
+        res = admin.house.revoke_share(int(segs[0]), owner)
+        _send_json(handler, 200 if res.get("ok") else 400, res)
         return True
 
     # ---- 服务器管理 ----

@@ -579,10 +579,28 @@ def route_request(handler: Any, method: str, path: str, store: Any, hub: Any) ->
             identity = str(tenant.get("notify_user_token") or "").strip()
         identity = identity or str(token or "")
         handler._house_owner = hashlib.sha256(identity.encode("utf-8")).hexdigest()[:16]
+        owner_name = ""
+        if isinstance(tenant, dict):
+            owner_name = str(tenant.get("username") or tenant.get("device") or "").strip()
+        if not owner_name:
+            try:
+                ctx = getattr(handler, "ctx", None)
+                hub = getattr(ctx, "hub", None) if ctx is not None else None
+                hub_store = getattr(hub, "store", None) if hub is not None else None
+                if hub_store is not None and identity and hasattr(hub_store, "get_user"):
+                    hub_user = hub_store.get_user(identity)
+                    if isinstance(hub_user, dict):
+                        owner_name = str(hub_user.get("username") or hub_user.get("name") or "").strip()
+            except Exception:
+                owner_name = ""
+        handler._house_owner_name = owner_name
         return True
 
     def owner() -> str:
         return str(getattr(handler, "_house_owner", "") or "")
+
+    def owner_name() -> str:
+        return str(getattr(handler, "_house_owner_name", "") or "")
 
     def public_record() -> tuple[str, dict[str, Any] | None]:
         """校验签名 + 数据库记录状态；返回 (token, record)。"""
@@ -827,17 +845,36 @@ def route_request(handler: Any, method: str, path: str, store: Any, hub: Any) ->
             token, rec = public_record()
             if rec:
                 q = _q(handler)
-                room = str(q.get("room") or "")[:120]
-                if not room:
+                event = "click" if str(q.get("event") or "view").lower() == "click" else "view"
+                raw_room = str(q.get("room") or "")[:120]
+                kind = rec.get("kind") or "single"
+                if raw_room.startswith("~"):
+                    if kind == "single":
+                        candidates = [str(rec.get("roomKey") or "")]
+                    elif kind == "collection":
+                        candidates = [str(x) for x in (rec.get("roomKeys") or []) if x]
+                    else:
+                        candidates = [str(x.get("roomKey") or "")
+                                      for x in store.public_rooms(mode="masked")]
+                    room = store.share_signer.match_room_alias(raw_room, candidates)
+                elif raw_room:
+                    room = raw_room if room_allowed(rec, raw_room) else ""
+                else:
                     # 脱敏页不在 URL 里带房号；单房分享由服务端回填，合集/列表记聚合值。
-                    kind = rec.get("kind") or "single"
                     room = (str(rec.get("roomKey") or "") if kind == "single"
                             else ("collection" if kind == "collection" else "rooms"))
-                mode = str(q.get("mode") or rec.get("mode") or "")[:20]
-                store.share_visit_add(
-                    share_id=int(rec.get("id") or 0), room_key=room, mode=mode,
-                    ref=str(q.get("ref") or ""), visitor=str(q.get("visitor") or ""),
-                    ip_hash=_ip_hash(handler), ua=str(handler.headers.get("User-Agent") or ""))
+                if event == "click" and not room:
+                    # 无效/越权点击不写库，避免污染排名；仍返回 GIF 避免前端报错。
+                    pass
+                else:
+                    mode = str(q.get("mode") or rec.get("mode") or "")[:20]
+                    client_ip = _client_ip(handler)
+                    store.share_visit_add(
+                        share_id=int(rec.get("id") or 0), room_key=room, mode=mode,
+                        ref=str(q.get("ref") or ""), visitor=str(q.get("visitor") or ""),
+                        ip_hash=_ip_hash(handler),
+                        ua=str(handler.headers.get("User-Agent") or ""),
+                        ip=client_ip, event=event)
             gif = (b"GIF89a\x01\x00\x01\x00\x80\x00\x00\x00\x00\x00\xff\xff\xff!\xf9\x04"
                    b"\x01\x00\x00\x00\x00,\x00\x00\x00\x00\x01\x00\x01\x00\x00\x02\x02D\x01\x00;")
             handler.send_response(200)
@@ -1064,7 +1101,16 @@ def route_request(handler: Any, method: str, path: str, store: Any, hub: Any) ->
             keys = [k for k in keys if k]
             if kind in ("single", "collection") and not keys:
                 return send(400, {"ok": False, "error": "room_keys_required"})
-            days = int(body.get("expiryDays") or (2 if kind == "list" else 3650))
+            default_days = 2 if kind == "list" else 7
+            try:
+                days = int(body.get("expiryDays") or default_days)
+            except (TypeError, ValueError):
+                days = default_days
+            # 旧版 App 曾显式传 3650 天；单房/合集统一封顶 7 天，保证旧包也按新规则生成。
+            if kind == "list":
+                days = max(1, min(days, 30))
+            else:
+                days = max(1, min(days, 7))
             profile = store.profile_get(owner())
             name = str(body.get("name") or profile.get("name") or "")
             phone = str(body.get("phone") or profile.get("phone") or "")
@@ -1137,7 +1183,9 @@ def route_request(handler: Any, method: str, path: str, store: Any, hub: Any) ->
                 days = int(q.get("days") or 30)
             except ValueError:
                 days = 30
-            return send(200, {"ok": True, **store.share_stats(days, owner())})
+            stats = store.share_stats(days, owner())
+            stats["ownerName"] = owner_name()
+            return send(200, {"ok": True, **stats})
 
         # ---- 远程配置 / 在线更新块（服务器权威，本地可改后回写）----
         if path == f"{PREFIX}/config" and method == "GET":

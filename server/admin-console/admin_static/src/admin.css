@@ -638,6 +638,12 @@ tbody td .subtitle{font-size:9.5px;color:var(--faint);margin-top:2px}
 .insight-daily .table-wrap td{height:38px}
 .insight-modes td:first-child{font-weight:600}
 .bar-chart .bar-col span{font-size:7.5px;transform:none}
+.insight-user-tabs{margin:2px 0 14px}
+.insight-user-tabs .admin-tab{white-space:nowrap}
+.nowrap{white-space:nowrap}
+.tiny{font-size:10px;line-height:1.4;color:var(--muted);margin-top:2px}
+.ip-room-cell{min-width:220px;max-width:420px;line-height:1.55;color:#475569}
+#insight-ips td,#insight-shares td{vertical-align:middle}
 
 /* ===== 手机端收口（必须放在最后，覆盖桌面固定高度） ===== */
 @media(max-width:760px){

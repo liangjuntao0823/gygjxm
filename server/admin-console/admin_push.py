@@ -14,6 +14,7 @@
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
 import re
 import time
@@ -611,6 +612,7 @@ class PushConsole:
             return {"ok": False, "error": "meter_store_unavailable"}
         tenants = self.meter.store.load_tenants()
         items: list[dict[str, Any]] = []
+        owners: dict[str, dict[str, Any]] = {}
         allowed = denied = bound = 0
         for token, tenant in (tenants or {}).items():
             if not isinstance(tenant, dict):
@@ -624,23 +626,46 @@ class PushConsole:
             hub_user = self.hub.store.get_user(notify_token) if notify_token else None
             if isinstance(hub_user, dict):
                 bound += 1
-            items.append({
+            identity = notify_token or str(token)
+            owner_key = hashlib.sha256(identity.encode("utf-8")).hexdigest()[:16]
+            owner_name = display_user_name(hub_user, tenant)
+            item = {
                 "tenantToken": _mask(str(token)),
                 "device": str(tenant.get("device") or ""),
-                "username": display_user_name(hub_user, tenant),
+                "username": owner_name,
                 "accountName": str((hub_user or {}).get("username") or ""),
+                "ownerKey": owner_key,
                 "notifyTokenMasked": _mask(notify_token),
                 "notifyBound": isinstance(hub_user, dict),
                 "houseAccess": bool(access),
                 "devicesCount": len((hub_user or {}).get("devices") or []),
                 "updatedAt": str(tenant.get("updated_at") or ""),
+            }
+            items.append(item)
+            owner = owners.setdefault(owner_key, {
+                "ownerKey": owner_key,
+                "ownerName": owner_name,
+                "houseAccess": bool(access),
+                "devices": [],
+                "tenantCount": 0,
             })
+            owner["tenantCount"] += 1
+            if access:
+                owner["houseAccess"] = True
+            if item["device"] and item["device"] not in owner["devices"]:
+                owner["devices"].append(item["device"])
+            if (not owner.get("ownerName") or owner["ownerName"] == "未命名用户") and owner_name:
+                owner["ownerName"] = owner_name
         items.sort(key=lambda x: (not x["houseAccess"], x["device"]))
+        owner_list = sorted(
+            owners.values(),
+            key=lambda x: (not x["houseAccess"], x["ownerName"] or x["ownerKey"]))
         return {
             "ok": True,
             "summary": {"total": len(items), "allowed": allowed,
                         "denied": denied, "notifyBound": bound},
             "users": items,
+            "owners": owner_list,
         }
 
     def set_house_access(self, token: str, enabled: bool) -> dict[str, Any]:

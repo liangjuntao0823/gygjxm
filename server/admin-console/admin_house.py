@@ -204,13 +204,42 @@ class HouseConsole:
         self.store.config_set("app", value)
         return {"ok": True, "config": self.store.config_get("app")}
 
-    def share_stats(self, days: int = 30) -> dict[str, Any]:
-        # 管理后台为全局视角：汇总全部 App 租户；App 自己的 /api/house 仍按 owner 隔离。
-        return {"ok": True, **self.store.share_stats(days, all_owners=True)}
+    def share_stats(self, days: int = 30, owner: str = "") -> dict[str, Any]:
+        owner = str(owner or "").strip()
+        if owner:
+            # 后台切到某个用户 Tab 时只读过滤，不触发旧无归属记录认领。
+            stats = self.store.share_stats(days, owner, claim_legacy=False)
+        else:
+            # 管理后台默认为全局视角：汇总全部 App 租户；App 自己的 /api/house 仍按 owner 隔离。
+            stats = self.store.share_stats(days, all_owners=True)
+        return {"ok": True, **stats}
 
-    def share_records(self, limit: int = 200) -> dict[str, Any]:
-        return {"ok": True,
-                "records": self.store.share_records_list(limit, all_owners=True)}
+    def share_records(self, limit: int = 200, owner: str = "") -> dict[str, Any]:
+        owner = str(owner or "").strip()
+        if owner:
+            records = self.store.share_records_list(
+                limit, owner, claim_legacy=False)
+        else:
+            records = self.store.share_records_list(limit, all_owners=True)
+        return {"ok": True, "records": records}
+
+    def share_visit_ips(self, days: int = 30, owner: str = "") -> dict[str, Any]:
+        owner = str(owner or "").strip()
+        if owner:
+            items = self.store.share_visit_ips(days, owner, claim_legacy=False)
+        else:
+            items = self.store.share_visit_ips(days, all_owners=True)
+        return {"ok": True, "items": items}
+
+    def revoke_share(self, share_id: int, owner: str = "") -> dict[str, Any]:
+        owner = str(owner or "").strip()
+        if owner:
+            changed = self.store.share_record_revoke(
+                share_id, owner=owner, all_owners=False)
+        else:
+            changed = self.store.share_record_revoke(
+                share_id, all_owners=True)
+        return {"ok": changed > 0, "changed": int(changed)}
 
 
     def export_json(self) -> tuple[bytes, str]:

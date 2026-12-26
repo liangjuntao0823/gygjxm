@@ -94,7 +94,28 @@ def _track_script(origin: str, token: str, room: str, mode: str) -> str:
     room_js = json.dumps(visible_room, ensure_ascii=False)
     mode_js = json.dumps(mode, ensure_ascii=False)
     base = json.dumps(f"{origin}/api/public/track?t={urllib.parse.quote(token)}", ensure_ascii=False)
-    return f'''<script>(function(){{try{{var u={base};var k='gy_tk_'+encodeURIComponent({room_js})+'_'+encodeURIComponent({mode_js});var now=Date.now(),last=0;try{{last=parseInt(localStorage.getItem(k)||'0',10)||0;}}catch(e){{}}if(now-last<30000)return;try{{localStorage.setItem(k,String(now));}}catch(e){{}}var r=(document.referrer||'').slice(0,120);var img=new Image();img.src=u+'&room='+encodeURIComponent({room_js})+'&mode='+encodeURIComponent({mode_js})+'&ref='+encodeURIComponent(r);}}catch(e){{}}}})();</script>'''
+    return f'''<script>(function(){{
+var u={base};
+function beacon(event, room){{
+  try{{
+    var r=(document.referrer||'').slice(0,120);
+    var img=new Image();
+    img.src=u+'&event='+encodeURIComponent(event||'view')+
+      '&room='+encodeURIComponent(room||{room_js})+
+      '&mode='+encodeURIComponent({mode_js})+
+      '&ref='+encodeURIComponent(r);
+  }}catch(e){{}}
+}}
+window.trackRoomClick=function(room){{beacon('click',room||'');}};
+try{{
+  var k='gy_tk_'+encodeURIComponent({room_js})+'_'+encodeURIComponent({mode_js});
+  var now=Date.now(),last=0;
+  try{{last=parseInt(localStorage.getItem(k)||'0',10)||0;}}catch(e){{}}
+  if(now-last<30000)return;
+  try{{localStorage.setItem(k,String(now));}}catch(e){{}}
+  beacon('view',{room_js});
+}}catch(e){{}}
+}})();</script>'''
 
 
 def _room_view(store: Any, origin: str, token: str, room_key: str, mode: str,
@@ -203,6 +224,8 @@ def render_collection(store: Any, handler: Any, token: str,
     for rk in room_keys:
         room = _room_view(store, origin, token, rk, mode, share_id)
         if room:
+            room["roomAlias"] = (store.share_signer.room_alias(rk)
+                                 if mode == "masked" else rk)
             rooms.append(room)
     if not rooms:
         return tpl.simple_error("该分享暂不可见", "房源已出租或已下架，请联系房东获取最新房源。")
@@ -234,9 +257,10 @@ def render_list(store: Any, handler: Any, token: str, mode: str = "masked",
         rooms.append({
             "roomKey": rk, "layout": doc.get("layout") or "房源",
             "cover_url": cover_url,
+            "roomAlias": store.share_signer.room_alias(rk),
             "share_url": f"{page_url(origin, token)}&roomKey={urllib.parse.quote(rk)}",
         })
     cover = rooms[0]["cover_url"] if rooms else ""
-    track = _track_script(origin, token, "rooms", "rooms")
+    track = _track_script(origin, token, "rooms", "masked")
     return tpl.rooms_list(rooms, name, phone, _qr(store, origin, token, owner),
                           page_url(origin, token), cover, _watermark_html(wm), track)

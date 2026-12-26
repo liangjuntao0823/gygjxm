@@ -19,11 +19,13 @@ from __future__ import annotations
 
 import json
 import base64
+import re
 import secrets
 import shutil
 import sqlite3
 import threading
 import time
+import urllib.parse
 from contextlib import contextmanager
 from datetime import datetime, timezone, timedelta
 from pathlib import Path
@@ -190,10 +192,16 @@ CREATE TABLE IF NOT EXISTS share_visits (
   share_id INTEGER NOT NULL DEFAULT 0,
   room_key TEXT NOT NULL DEFAULT '',
   mode TEXT NOT NULL DEFAULT '',
+  event TEXT NOT NULL DEFAULT 'view',
   ref TEXT NOT NULL DEFAULT '',
   visitor TEXT NOT NULL DEFAULT '',
   ip_hash TEXT NOT NULL DEFAULT '',
-  ua TEXT NOT NULL DEFAULT ''
+  ip TEXT NOT NULL DEFAULT '',
+  ua TEXT NOT NULL DEFAULT '',
+  device TEXT NOT NULL DEFAULT '',
+  os TEXT NOT NULL DEFAULT '',
+  browser TEXT NOT NULL DEFAULT '',
+  is_wechat INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS share_assets (
   asset TEXT PRIMARY KEY,
@@ -293,6 +301,151 @@ def _display(field: str, value: Any) -> str:
     if field == "tower":
         return f"{value}座"
     return str(value)
+
+
+def parse_user_agent(ua: str) -> dict[str, Any]:
+    """无感解析浏览器 UA；只返回展示用设备/系统/浏览器，不请求任何授权。
+
+    网页 UA 通常只能识别 iPhone 设备类型，无法得到具体 iPhone 型号；Android
+    部分机型会在 UA 中携带型号。解析结果仅用于后台获客明细展示。
+    """
+    text = str(ua or "")
+    low = text.lower()
+    is_wechat = 1 if "micromessenger" in low else 0
+    is_work_wechat = 1 if "wxwork" in low else 0
+
+    os_name = ""
+    os_version = ""
+    device = ""
+    if "iphone" in low or "ipad" in low or "ipod" in low:
+        kind = "iPad" if "ipad" in low else ("iPod touch" if "ipod" in low else "iPhone")
+        m = re.search(r"(?:iphone|ipad|ipod)\s*OS\s+(\d+[._]\d+(?:[._]\d+)?)", text, re.I)
+        if m:
+            os_version = m.group(1).replace("_", ".")
+        os_name = "iPadOS" if kind == "iPad" else "iOS"
+        device = kind
+    elif "android" in low:
+        m = re.search(r"Android\s+([0-9]+(?:\.[0-9]+)*)", text, re.I)
+        if m:
+            os_version = m.group(1)
+        os_name = "Android"
+        model = ""
+        m = re.search(r";\s*([^;()]+?)\s+Build/", text)
+        if m:
+            model = m.group(1).strip()
+            if model and not re.match(r"^[a-z]{2}-[A-Z]{2}$", model):
+                device = model
+        if not device:
+            device = "Android 手机"
+    elif "windows nt" in low:
+        os_name = "Windows"
+        if "windows nt 10.0" in low:
+            os_version = "10/11"
+        elif "windows nt 6.3" in low:
+            os_version = "8.1"
+        elif "windows nt 6.2" in low:
+            os_version = "8"
+        elif "windows nt 6.1" in low:
+            os_version = "7"
+        device = "Windows 电脑"
+    elif "mac os x" in low:
+        os_name = "macOS"
+        m = re.search(r"Mac OS X\s+([0-9_]+(?:\.[0-9_]+)*)", text, re.I)
+        if m:
+            os_version = m.group(1).replace("_", ".")
+        device = "Mac 电脑"
+    elif "linux" in low:
+        os_name = "Linux"
+        device = "Linux 设备"
+    else:
+        device = "未知设备"
+
+    browser = ""
+    if is_work_wechat:
+        browser = "企业微信内置浏览器"
+    elif is_wechat:
+        browser = "微信内置浏览器"
+    elif "edg/" in low:
+        m = re.search(r"Edg/(\d+(?:\.\d+)*)", text)
+        browser = "Edge " + (m.group(1) if m else "")
+    elif "qqbrowser" in low:
+        browser = "QQ 浏览器"
+    elif "ucbrowser" in low or "ucweb" in low:
+        browser = "UC 浏览器"
+    elif "chrome/" in low and "chromium" not in low:
+        m = re.search(r"Chrome/(\d+(?:\.\d+)*)", text)
+        browser = "Chrome " + (m.group(1) if m else "")
+    elif "firefox/" in low:
+        m = re.search(r"Firefox/(\d+(?:\.\d+)*)", text)
+        browser = "Firefox " + (m.group(1) if m else "")
+    elif "safari/" in low and "version/" in low:
+        m = re.search(r"Version/(\d+(?:\.\d+)*)", text)
+        browser = "Safari " + (m.group(1) if m else "")
+    else:
+        browser = "其他浏览器"
+
+    os_text = (os_name + (" " + os_version if os_version else "")).strip()
+    return {
+        "device": device[:120],
+        "os": os_text[:80],
+        "browser": browser[:120],
+        "isWechat": is_wechat,
+        "isWorkWechat": is_work_wechat,
+    }
+
+
+def source_label(referrer: str, ua: str = "", is_wechat: int | bool = 0) -> str:
+    """把 referrer 翻译成管理员能看懂的来源；微信内空 referrer 单独归类。"""
+    ref = str(referrer or "").strip()
+    if not ref or ref.lower() in {"about:blank", "null"}:
+        return "微信内直接打开" if is_wechat else "直接打开 / 无来源"
+    try:
+        host = (urllib.parse.urlparse(ref).netloc or "").lower()
+    except ValueError:
+        host = ""
+    if not host:
+        return "直接打开 / 无来源"
+    if "servicewechat.com" in host or "weixin.qq.com" in host or "wx.qq.com" in host:
+        return "微信内置浏览器跳转"
+    if "qq.com" in host:
+        return "QQ / 腾讯系跳转"
+    if "doubao.com" in host:
+        return "豆包页面跳转"
+    return host
+
+
+def room_display_label(row: Any) -> str:
+    """房源在后台的统一展示名；优先使用座号 + 房号，避免只显示内部 key。"""
+    if row is None:
+        return "未识别房源"
+    if isinstance(row, sqlite3.Row):
+        keys = row.keys()
+        tower = row["tower"] if "tower" in keys else ""
+        room_no = row["room_no"] if "room_no" in keys else ""
+        room_key = row["room_key"] if "room_key" in keys else ""
+    elif isinstance(row, dict):
+        tower = row.get("tower") or ""
+        room_no = row.get("room_no") or ""
+        room_key = row.get("room_key") or ""
+    else:
+        tower = room_no = room_key = ""
+    if room_no:
+        return f"{tower}座 {room_no}" if tower else str(room_no)
+    return str(room_key or "未识别房源")
+
+
+SPECIAL_ROOM_LABELS = {
+    "collection": "合集页（整组打开）",
+    "rooms": "选房页（列表打开）",
+    "": "未识别房源",
+}
+
+
+def room_label_for_key(room_key: str, house_map: dict[str, sqlite3.Row] | None = None) -> str:
+    key = str(room_key or "")
+    if key in SPECIAL_ROOM_LABELS:
+        return SPECIAL_ROOM_LABELS[key]
+    return room_display_label((house_map or {}).get(key))
 
 
 class HouseStore:
@@ -397,8 +550,34 @@ class HouseStore:
                 "INSERT OR IGNORE INTO profiles(owner,name,phone,qr_path,updated_at) "
                 "VALUES ('',?,?,?,?)",
                 (old["name"], old["phone"], old["qr_path"], old["updated_at"]))
+        visit_columns = {
+            "event": "TEXT NOT NULL DEFAULT 'view'",
+            "ip": "TEXT NOT NULL DEFAULT ''",
+            "device": "TEXT NOT NULL DEFAULT ''",
+            "os": "TEXT NOT NULL DEFAULT ''",
+            "browser": "TEXT NOT NULL DEFAULT ''",
+            "is_wechat": "INTEGER NOT NULL DEFAULT 0",
+        }
+        visit_existing = {r["name"] for r in self._conn.execute(
+            "PRAGMA table_info(share_visits)").fetchall()}
+        for name, ddl in visit_columns.items():
+            if name not in visit_existing:
+                self._conn.execute(f"ALTER TABLE share_visits ADD COLUMN {name} {ddl}")
+        # 历史 UA 可补解析设备/浏览器；明文 IP 无法从 ip_hash 还原，保持空值。
+        for row in self._conn.execute(
+                "SELECT id,ua FROM share_visits WHERE COALESCE(device,'')='' "
+                "AND COALESCE(ua,'')!=''").fetchall():
+            parsed = parse_user_agent(row["ua"])
+            self._conn.execute(
+                "UPDATE share_visits SET device=?,os=?,browser=?,is_wechat=? WHERE id=?",
+                (parsed["device"], parsed["os"], parsed["browser"],
+                 parsed["isWechat"], row["id"]))
         self._conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_share_visit_ts ON share_visits(ts)")
+        self._conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_share_visit_event ON share_visits(event)")
+        self._conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_share_visit_share ON share_visits(share_id)")
         # b30：脱敏分享的媒体资产别名表；老库启动时补建，不改历史记录。
         self._conn.execute(
             "CREATE TABLE IF NOT EXISTS share_assets ("
@@ -2663,7 +2842,8 @@ class HouseStore:
         return self._share_row(row) if row else None
 
     def share_records_list(self, limit: int = 200, owner: str = "", *,
-                           all_owners: bool = False) -> list[dict[str, Any]]:
+                           all_owners: bool = False,
+                           claim_legacy: bool = True) -> list[dict[str, Any]]:
         limit = max(1, min(int(limit or 200), 500))
         owner = str(owner or "").strip()
         with self._lock:
@@ -2673,7 +2853,8 @@ class HouseStore:
                     "SELECT * FROM share_records ORDER BY id DESC LIMIT ?",
                     (limit,)).fetchall()
             elif owner:
-                self._claim_legacy_shares(owner)
+                if claim_legacy:
+                    self._claim_legacy_shares(owner)
                 rows = self._conn.execute(
                     "SELECT * FROM share_records WHERE owner=? ORDER BY id DESC LIMIT ?",
                     (owner, limit)).fetchall()
@@ -2681,7 +2862,60 @@ class HouseStore:
                 rows = self._conn.execute(
                     "SELECT * FROM share_records WHERE owner='' ORDER BY id DESC LIMIT ?",
                     (limit,)).fetchall()
-        return [self._share_row(r) for r in rows]
+            ids = [int(r["id"]) for r in rows]
+            agg_map: dict[int, sqlite3.Row] = {}
+            if ids:
+                placeholders = ",".join("?" for _ in ids)
+                agg_rows = self._conn.execute(
+                    f"""
+                    SELECT share_id,
+                           COUNT(*) AS total_events,
+                           SUM(CASE WHEN event='click' THEN 1 ELSE 0 END) AS click_count,
+                           SUM(CASE WHEN COALESCE(event,'view')='view' THEN 1 ELSE 0 END) AS visit_count,
+                           COUNT(DISTINCT CASE
+                             WHEN COALESCE(visitor,'')<>'' THEN visitor
+                             ELSE ip_hash || '|' || ua
+                           END) AS visitor_count,
+                           MAX(ts) AS last_visit_at
+                    FROM share_visits
+                    WHERE share_id IN ({placeholders})
+                    GROUP BY share_id
+                    """, ids).fetchall()
+                agg_map = {int(r["share_id"]): r for r in agg_rows}
+        result = []
+        for row in rows:
+            item = self._share_row(row)
+            agg = agg_map.get(int(row["id"]))
+            item.update({
+                "visitCount": int(agg["visit_count"] or 0) if agg else 0,
+                "clickCount": int(agg["click_count"] or 0) if agg else 0,
+                "visitorCount": int(agg["visitor_count"] or 0) if agg else 0,
+                "lastVisitAt": str(agg["last_visit_at"] or "") if agg else "",
+            })
+            result.append(item)
+        return result
+
+    def share_record_revoke(self, share_id: int, owner: str = "", *,
+                            all_owners: bool = False) -> int:
+        """停用单条分享；公开 H5 路由每次校验 revoked，停用后立即失效。"""
+        sid = int(share_id or 0)
+        if not sid:
+            return 0
+        owner = str(owner or "").strip()
+        with self._lock:
+            if all_owners:
+                cur = self._conn.execute(
+                    "UPDATE share_records SET revoked=1 WHERE id=? AND revoked=0", (sid,))
+            elif owner:
+                cur = self._conn.execute(
+                    "UPDATE share_records SET revoked=1 WHERE id=? AND owner=? AND revoked=0",
+                    (sid, owner))
+            else:
+                cur = self._conn.execute(
+                    "UPDATE share_records SET revoked=1 WHERE id=? AND owner='' AND revoked=0",
+                    (sid,))
+            self._conn.commit()
+            return int(cur.rowcount or 0)
 
     def share_records_revoke_all(self, kind: str = "list", owner: str = "") -> int:
         owner = str(owner or "").strip()
@@ -2721,65 +2955,86 @@ class HouseStore:
             return str(row["rel"]) if row else ""
 
     def share_visit_add(self, share_id: int, room_key: str, mode: str,
-                        ref: str, visitor: str, ip_hash: str, ua: str) -> None:
+                        ref: str, visitor: str, ip_hash: str, ua: str,
+                        ip: str = "", event: str = "view") -> None:
+        parsed = parse_user_agent(ua)
+        event = "click" if str(event or "view").lower() == "click" else "view"
         with self._lock:
             self._conn.execute(
-                "INSERT INTO share_visits (ts,share_id,room_key,mode,ref,visitor,ip_hash,ua) "
-                "VALUES (?,?,?,?,?,?,?,?)",
+                "INSERT INTO share_visits "
+                "(ts,share_id,room_key,mode,ref,visitor,ip_hash,ua,event,ip,device,os,browser,is_wechat) "
+                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (iso(now_local()), int(share_id or 0), room_key[:120], mode[:20],
-                 ref[:160], visitor[:60], ip_hash[:64], ua[:160]))
+                 ref[:160], visitor[:60], ip_hash[:64], ua[:160], event,
+                 str(ip or "")[:64], parsed["device"], parsed["os"],
+                 parsed["browser"], parsed["isWechat"]))
             self._conn.commit()
 
+    def _share_visit_rows(self, since: str, owner: str = "", *,
+                          all_owners: bool = False, claim_legacy: bool = True):
+        cols = ("v.ts,v.share_id,v.room_key,v.mode,v.ref,v.visitor,v.ip_hash,v.ua,"
+                "v.event,v.ip,v.device,v.os,v.browser,v.is_wechat,v.id")
+        with self._lock:
+            if all_owners:
+                return self._conn.execute(
+                    f"SELECT {cols} FROM share_visits v WHERE v.ts>=? ORDER BY v.id DESC",
+                    (since,)).fetchall()
+            if owner:
+                if claim_legacy:
+                    self._claim_legacy_shares(owner)
+                return self._conn.execute(
+                    f"SELECT {cols} FROM share_visits v "
+                    "JOIN share_records s ON s.id=v.share_id "
+                    "WHERE v.ts>=? AND s.owner=? ORDER BY v.id DESC",
+                    (since, owner)).fetchall()
+            return self._conn.execute(
+                f"SELECT {cols} FROM share_visits v "
+                "WHERE v.ts>=? AND v.share_id IN "
+                "(SELECT id FROM share_records WHERE owner='') ORDER BY v.id DESC",
+                (since,)).fetchall()
+
+    def _house_map(self) -> dict[str, sqlite3.Row]:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT room_key,room_no,tower,layout,price,status FROM houses").fetchall()
+        return {str(r["room_key"]): r for r in rows}
+
     def share_stats(self, days: int = 30, owner: str = "", *,
-                    all_owners: bool = False) -> dict[str, Any]:
-        """获客分析：按天、分享方式、来源、房源汇总；不含原始 IP。
+                    all_owners: bool = False, claim_legacy: bool = True) -> dict[str, Any]:
+        """获客分析：按天、分享方式、来源、房源汇总；IP 明细走独立接口。
 
         App 端传 owner 做租户隔离；管理后台传 all_owners=True 做全局只读汇总。
         """
         days = max(1, min(int(days or 30), 365))
         owner = str(owner or "").strip()
         since = (now_local() - timedelta(days=days)).strftime("%Y-%m-%dT00:00:00+08:00")
+        rows = self._share_visit_rows(
+            since, owner, all_owners=all_owners, claim_legacy=claim_legacy)
+        house_map = self._house_map()
         with self._lock:
             if all_owners:
-                rows = self._conn.execute(
-                    "SELECT ts,share_id,room_key,mode,ref,visitor,ip_hash,ua FROM share_visits "
-                    "WHERE ts>=? ORDER BY id DESC",
-                    (since,)).fetchall()
                 share_count = self._conn.execute(
                     "SELECT COUNT(*) c FROM share_records WHERE ts>=?",
                     (since,)).fetchone()["c"]
             elif owner:
-                self._claim_legacy_shares(owner)
-                rows = self._conn.execute(
-                    "SELECT v.ts,v.share_id,v.room_key,v.mode,v.ref,v.visitor,v.ip_hash,v.ua "
-                    "FROM share_visits v JOIN share_records s ON s.id=v.share_id "
-                    "WHERE v.ts>=? AND s.owner=? ORDER BY v.id DESC",
-                    (since, owner)).fetchall()
                 share_count = self._conn.execute(
                     "SELECT COUNT(*) c FROM share_records WHERE ts>=? AND owner=?",
                     (since, owner)).fetchone()["c"]
             else:
-                rows = self._conn.execute(
-                    "SELECT ts,share_id,room_key,mode,ref,visitor,ip_hash,ua FROM share_visits "
-                    "WHERE ts>=? AND share_id IN "
-                    "(SELECT id FROM share_records WHERE owner='') ORDER BY id DESC",
-                    (since,)).fetchall()
                 share_count = self._conn.execute(
                     "SELECT COUNT(*) c FROM share_records WHERE ts>=? AND owner=''",
                     (since,)).fetchone()["c"]
         daily: dict[str, int] = {}
         modes: dict[str, int] = {}
-        rooms: dict[str, int] = {}
+        room_views: dict[str, int] = {}
+        room_clicks: dict[str, int] = {}
+        room_total: dict[str, int] = {}
         refs: dict[str, int] = {}
         visitors: set[str] = set()
+        clicks = 0
         for r in rows:
-            day = str(r["ts"])[:10]
-            daily[day] = daily.get(day, 0) + 1
-            modes[r["mode"] or "unknown"] = modes.get(r["mode"] or "unknown", 0) + 1
-            if r["room_key"]:
-                rooms[r["room_key"]] = rooms.get(r["room_key"], 0) + 1
-            ref = (r["ref"] or "").split("?")[0][:80] or "直接打开/无来源"
-            refs[ref] = refs.get(ref, 0) + 1
+            event = str(r["event"] or "view")
+            room_key = str(r["room_key"] or "")
             visitor_key = str(r["visitor"] or "").strip()
             if not visitor_key:
                 ip_hash = str(r["ip_hash"] or "").strip()
@@ -2788,16 +3043,153 @@ class HouseStore:
                 visitor_key = f"{ip_hash}|{ua}" if ip_hash else ua
             if visitor_key:
                 visitors.add(visitor_key)
+            if room_key:
+                room_total[room_key] = room_total.get(room_key, 0) + 1
+            if event == "click":
+                clicks += 1
+                if room_key:
+                    room_clicks[room_key] = room_clicks.get(room_key, 0) + 1
+                continue
+            day = str(r["ts"])[:10]
+            daily[day] = daily.get(day, 0) + 1
+            mode = str(r["mode"] or "unknown")
+            modes[mode] = modes.get(mode, 0) + 1
+            if room_key:
+                room_views[room_key] = room_views.get(room_key, 0) + 1
+            ref = source_label(r["ref"], r["ua"], r["is_wechat"] if "is_wechat" in r.keys() else 0)
+            refs[ref] = refs.get(ref, 0) + 1
+        room_ranking = []
+        for key, total in sorted(room_total.items(), key=lambda x: (-x[1], x[0]))[:50]:
+            house = house_map.get(key)
+            room_ranking.append({
+                "roomKey": key,
+                "label": room_label_for_key(key, house_map),
+                "views": int(room_views.get(key, 0)),
+                "clicks": int(room_clicks.get(key, 0)),
+                "total": int(total),
+                "layout": house["layout"] if house else "",
+                "price": house["price"] if house else None,
+            })
+        rooms = [{
+            "roomKey": k,
+            "label": room_label_for_key(k, house_map),
+            "visits": v,
+            "clicks": room_clicks.get(k, 0),
+        } for k, v in sorted(room_views.items(), key=lambda x: (-x[1], x[0]))[:30]]
         return {
             "days": days,
-            "visits": len(rows),
+            "scope": "all" if all_owners else ("owner" if owner else "legacy"),
+            "owner": owner,
+            "visits": sum(daily.values()),
+            "clicks": clicks,
             "visitors": len(visitors),
             "shares": int(share_count),
             "daily": [{"date": k, "visits": v} for k, v in sorted(daily.items())],
             "modes": [{"mode": k, "visits": v} for k, v in sorted(modes.items(), key=lambda x: -x[1])],
-            "rooms": [{"roomKey": k, "visits": v} for k, v in sorted(rooms.items(), key=lambda x: -x[1])][:30],
+            "rooms": rooms,
+            "roomRanking": room_ranking,
             "refs": [{"ref": k, "visits": v} for k, v in sorted(refs.items(), key=lambda x: -x[1])][:30],
         }
+
+    def share_visit_ips(self, days: int = 30, owner: str = "", *,
+                        all_owners: bool = False, claim_legacy: bool = True,
+                        limit: int = 500) -> list[dict[str, Any]]:
+        """按 IP 聚合访问/点击；历史明文 IP 不可恢复，只能展示 IP 哈希前缀。"""
+        days = max(1, min(int(days or 30), 365))
+        owner = str(owner or "").strip()
+        since = (now_local() - timedelta(days=days)).strftime("%Y-%m-%dT00:00:00+08:00")
+        rows = self._share_visit_rows(
+            since, owner, all_owners=all_owners, claim_legacy=claim_legacy)
+        house_map = self._house_map()
+        groups: dict[str, dict[str, Any]] = {}
+        for r in rows:
+            plain_ip = str(r["ip"] or "").strip() if "ip" in r.keys() else ""
+            ip_hash = str(r["ip_hash"] or "").strip()
+            # 同一 IP 的加盐哈希在新旧埋点中保持一致；优先用哈希归并，避免升级前后拆成两行。
+            key = (f"hash:{ip_hash}" if ip_hash else
+                   (f"ip:{plain_ip}" if plain_ip else "unknown"))
+            g = groups.setdefault(key, {
+                "ip": plain_ip,
+                "ipHash": ip_hash,
+                "ipLabel": "",
+                "firstAt": str(r["ts"]),
+                "lastAt": str(r["ts"]),
+                "visits": 0,
+                "clicks": 0,
+                "visitorCount": set(),
+                "rooms": {},
+                "devices": {},
+                "latestId": int(r["id"] or 0),
+                "device": "", "os": "", "browser": "", "isWechat": 0,
+            })
+            ts = str(r["ts"])
+            if plain_ip:
+                g["ip"] = plain_ip
+            if ts < g["firstAt"]:
+                g["firstAt"] = ts
+            if ts >= g["lastAt"]:
+                g["lastAt"] = ts
+                g["latestId"] = int(r["id"] or 0)
+                g["device"] = r["device"] if "device" in r.keys() else ""
+                g["os"] = r["os"] if "os" in r.keys() else ""
+                g["browser"] = r["browser"] if "browser" in r.keys() else ""
+                g["isWechat"] = int(r["is_wechat"] or 0) if "is_wechat" in r.keys() else 0
+            event = str(r["event"] or "view")
+            if event == "click":
+                g["clicks"] += 1
+            else:
+                g["visits"] += 1
+            visitor_key = str(r["visitor"] or "").strip()
+            if not visitor_key:
+                visitor_key = f"{ip_hash}|{r['ua']}" if ip_hash else str(r["ua"] or "")
+            if visitor_key:
+                g["visitorCount"].add(visitor_key)
+            room_key = str(r["room_key"] or "")
+            if room_key:
+                room = g["rooms"].setdefault(room_key, {"views": 0, "clicks": 0, "total": 0})
+                room["total"] += 1
+                if event == "click":
+                    room["clicks"] += 1
+                else:
+                    room["views"] += 1
+            device_text = " / ".join(x for x in [
+                r["device"] if "device" in r.keys() else "",
+                r["browser"] if "browser" in r.keys() else "",
+            ] if x)
+            if device_text:
+                g["devices"][device_text] = g["devices"].get(device_text, 0) + 1
+        result = []
+        for g in groups.values():
+            g["ipLabel"] = (g["ip"] or
+                            (f"历史 IP（{g['ipHash'][:8]}…）" if g["ipHash"] else "未记录 IP"))
+            rooms = []
+            for key, counts in sorted(g["rooms"].items(), key=lambda kv: -kv[1]["total"]):
+                rooms.append({
+                    "roomKey": key,
+                    "label": room_label_for_key(key, house_map),
+                    "views": counts["views"],
+                    "clicks": counts["clicks"],
+                    "count": counts["total"],
+                })
+            devices = [{"label": k, "count": v}
+                       for k, v in sorted(g["devices"].items(), key=lambda kv: -kv[1])[:3]]
+            result.append({
+                "ip": g["ip"],
+                "ipLabel": g["ipLabel"],
+                "firstAt": g["firstAt"],
+                "lastAt": g["lastAt"],
+                "visits": g["visits"],
+                "clicks": g["clicks"],
+                "visitorCount": len(g["visitorCount"]),
+                "rooms": rooms,
+                "devices": devices,
+                "device": g["device"],
+                "os": g["os"],
+                "browser": g["browser"],
+                "isWechat": bool(g["isWechat"]),
+            })
+        result.sort(key=lambda x: x["lastAt"], reverse=True)
+        return result[:max(1, min(int(limit or 500), 2000))]
 
     def _share_row(self, row: sqlite3.Row) -> dict[str, Any]:
         try:
