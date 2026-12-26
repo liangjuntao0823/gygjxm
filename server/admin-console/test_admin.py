@@ -475,6 +475,7 @@ class HouseConsoleTests(unittest.TestCase):
         stats = self.console.share_stats(30)
         self.assertTrue(stats["ok"])
         self.assertEqual(stats["visits"], 2)
+        self.assertEqual(stats["visitors"], 2)
         self.assertEqual(stats["shares"], 2)
 
         records = self.console.share_records(200)["records"]

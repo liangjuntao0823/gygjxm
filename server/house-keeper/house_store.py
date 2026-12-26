@@ -2742,7 +2742,7 @@ class HouseStore:
         with self._lock:
             if all_owners:
                 rows = self._conn.execute(
-                    "SELECT ts,share_id,room_key,mode,ref,visitor FROM share_visits "
+                    "SELECT ts,share_id,room_key,mode,ref,visitor,ip_hash,ua FROM share_visits "
                     "WHERE ts>=? ORDER BY id DESC",
                     (since,)).fetchall()
                 share_count = self._conn.execute(
@@ -2751,7 +2751,7 @@ class HouseStore:
             elif owner:
                 self._claim_legacy_shares(owner)
                 rows = self._conn.execute(
-                    "SELECT v.ts,v.share_id,v.room_key,v.mode,v.ref,v.visitor "
+                    "SELECT v.ts,v.share_id,v.room_key,v.mode,v.ref,v.visitor,v.ip_hash,v.ua "
                     "FROM share_visits v JOIN share_records s ON s.id=v.share_id "
                     "WHERE v.ts>=? AND s.owner=? ORDER BY v.id DESC",
                     (since, owner)).fetchall()
@@ -2760,7 +2760,7 @@ class HouseStore:
                     (since, owner)).fetchone()["c"]
             else:
                 rows = self._conn.execute(
-                    "SELECT ts,share_id,room_key,mode,ref,visitor FROM share_visits "
+                    "SELECT ts,share_id,room_key,mode,ref,visitor,ip_hash,ua FROM share_visits "
                     "WHERE ts>=? AND share_id IN "
                     "(SELECT id FROM share_records WHERE owner='') ORDER BY id DESC",
                     (since,)).fetchall()
@@ -2780,8 +2780,14 @@ class HouseStore:
                 rooms[r["room_key"]] = rooms.get(r["room_key"], 0) + 1
             ref = (r["ref"] or "").split("?")[0][:80] or "直接打开/无来源"
             refs[ref] = refs.get(ref, 0) + 1
-            if r["visitor"]:
-                visitors.add(str(r["visitor"]))
+            visitor_key = str(r["visitor"] or "").strip()
+            if not visitor_key:
+                ip_hash = str(r["ip_hash"] or "").strip()
+                ua = str(r["ua"] or "").strip()
+                # 历史 H5 埋点未回传访客 ID；用已加盐哈希的网络标识 + UA 做设备级估算。
+                visitor_key = f"{ip_hash}|{ua}" if ip_hash else ua
+            if visitor_key:
+                visitors.add(visitor_key)
         return {
             "days": days,
             "visits": len(rows),
