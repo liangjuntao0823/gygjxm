@@ -228,6 +228,18 @@ class NativeStoreTests(unittest.TestCase):
         self.assertEqual(self.store.share_record_revoke(sid, owner="acctA"), 0)
         self.assertTrue(self.store.share_records_list(owner="acctA")[0]["revoked"])
 
+    def test_aggregate_pages_excluded_from_room_ranking(self):
+        rec = self.store.share_records_add(
+            "collection", "wechat", "合集分享", "A", kind="collection", owner="acctA")
+        self.store.share_visit_add(
+            int(rec["id"]), "collection", "collection", "", "v1", "hash1",
+            "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) MicroMessenger/8.0")
+        stats = self.store.share_stats(7, "acctA")
+        self.assertEqual(stats["visits"], 1)
+        self.assertEqual(stats["roomRanking"], [])
+        self.assertEqual(stats["pageViews"][0]["roomKey"], "collection")
+        self.assertEqual(stats["pageViews"][0]["views"], 1)
+
     def test_public_rooms_only_available(self):
         self.store.upsert_house(make_house("1-101", status="available"), operator="t")
         self.store.upsert_house(make_house("1-102", status="rented"), operator="t")

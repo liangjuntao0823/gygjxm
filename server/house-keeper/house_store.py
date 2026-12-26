@@ -3029,6 +3029,7 @@ class HouseStore:
         room_views: dict[str, int] = {}
         room_clicks: dict[str, int] = {}
         room_total: dict[str, int] = {}
+        page_views: dict[str, int] = {}
         refs: dict[str, int] = {}
         visitors: set[str] = set()
         clicks = 0
@@ -3043,19 +3044,23 @@ class HouseStore:
                 visitor_key = f"{ip_hash}|{ua}" if ip_hash else ua
             if visitor_key:
                 visitors.add(visitor_key)
-            if room_key:
+            is_aggregate_page = room_key in SPECIAL_ROOM_LABELS and room_key != ""
+            if room_key and not is_aggregate_page:
                 room_total[room_key] = room_total.get(room_key, 0) + 1
             if event == "click":
                 clicks += 1
-                if room_key:
+                if room_key and not is_aggregate_page:
                     room_clicks[room_key] = room_clicks.get(room_key, 0) + 1
                 continue
             day = str(r["ts"])[:10]
             daily[day] = daily.get(day, 0) + 1
             mode = str(r["mode"] or "unknown")
             modes[mode] = modes.get(mode, 0) + 1
-            if room_key:
+            if room_key and not is_aggregate_page:
                 room_views[room_key] = room_views.get(room_key, 0) + 1
+            elif is_aggregate_page:
+                # 合集/选房页只有整页打开事件，旧埋点无法还原到具体房源，单独展示。
+                page_views[room_key] = page_views.get(room_key, 0) + 1
             ref = source_label(r["ref"], r["ua"], r["is_wechat"] if "is_wechat" in r.keys() else 0)
             refs[ref] = refs.get(ref, 0) + 1
         room_ranking = []
@@ -3088,6 +3093,10 @@ class HouseStore:
             "modes": [{"mode": k, "visits": v} for k, v in sorted(modes.items(), key=lambda x: -x[1])],
             "rooms": rooms,
             "roomRanking": room_ranking,
+            "pageViews": [
+                {"roomKey": k, "label": room_label_for_key(k, house_map), "views": v}
+                for k, v in sorted(page_views.items(), key=lambda x: -x[1])
+            ],
             "refs": [{"ref": k, "visits": v} for k, v in sorted(refs.items(), key=lambda x: -x[1])][:30],
         }
 

@@ -642,6 +642,8 @@ tbody td .subtitle{font-size:9.5px;color:var(--faint);margin-top:2px}
 .insight-user-tabs .admin-tab{white-space:nowrap}
 .nowrap{white-space:nowrap}
 .tiny{font-size:10px;line-height:1.4;color:var(--muted);margin-top:2px}
+.insight-note{padding:10px 16px 0;font-size:11px;line-height:1.6;color:var(--muted)}
+.insight-note:empty{display:none}
 .ip-room-cell{min-width:220px;max-width:420px;line-height:1.55;color:#475569}
 #insight-ips td,#insight-shares td{vertical-align:middle}
 

@@ -322,7 +322,11 @@ async function loadInsight(){
   $('insight-modes').querySelector('tbody').innerHTML=(st.modes||[]).map(x=>`<tr><td>${esc(INSIGHT_MODE_LABELS[x.mode]||x.mode)}</td><td>${x.visits}</td></tr>`).join('')||'<tr><td colspan="2"><div class="empty">暂无数据</div></td></tr>';
   $('insight-refs').querySelector('tbody').innerHTML=(st.refs||[]).map(x=>`<tr><td>${esc(x.ref)}</td><td>${x.visits}</td></tr>`).join('')||'<tr><td colspan="2"><div class="empty">暂无数据</div></td></tr>';
   const ranking=st.roomRanking||[];
-  $('insight-rooms').querySelector('tbody').innerHTML=ranking.map((x,i)=>`<tr><td><b>${i+1}</b></td><td>${esc(x.label||x.roomKey||'—')}${x.layout?`<div class="muted tiny">${esc(x.layout)}${x.price?(' · ¥'+x.price):''}</div>`:''}</td><td>${x.views||0}</td><td>${x.clicks||0}</td><td><b>${x.total||0}</b></td></tr>`).join('')||'<tr><td colspan="5"><div class="empty">暂无房源访问/点击；合集页和选房页的聚合打开会单独显示</div></td></tr>';
+  const pageViews=st.pageViews||[];
+  $('insight-room-note').innerHTML=pageViews.length
+    ? `另有聚合页整组打开：${pageViews.map(x=>`${esc(x.label||x.roomKey||'页面')} <b>${x.views||0}</b> 次`).join('；')}。旧版整页打开无法还原到具体房源；新版访客点击具体房源卡片后，会进入下方排名。`
+    : '新版访客点击具体房源卡片后，会进入下方排名。';
+  $('insight-rooms').querySelector('tbody').innerHTML=ranking.map((x,i)=>`<tr><td><b>${i+1}</b></td><td>${esc(x.label||x.roomKey||'—')}${x.layout?`<div class="muted tiny">${esc(x.layout)}${x.price?(' · ¥'+x.price):''}</div>`:''}</td><td>${x.views||0}</td><td>${x.clicks||0}</td><td><b>${x.total||0}</b></td></tr>`).join('')||'<tr><td colspan="5"><div class="empty">暂无具体房源访问/点击；合集页和选房页的聚合打开显示在上方说明中</div></td></tr>';
   const ipItems=(ips&&ips.items)||[];
   $('insight-ips').querySelector('tbody').innerHTML=ipItems.map(x=>{
     const device=[x.device,x.os,x.browser].filter(Boolean).map(esc).join(' · ')||'未知设备';

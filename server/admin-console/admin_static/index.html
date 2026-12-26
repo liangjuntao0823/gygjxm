@@ -651,6 +651,8 @@ tbody td .subtitle{font-size:9.5px;color:var(--faint);margin-top:2px}
 .insight-user-tabs .admin-tab{white-space:nowrap}
 .nowrap{white-space:nowrap}
 .tiny{font-size:10px;line-height:1.4;color:var(--muted);margin-top:2px}
+.insight-note{padding:10px 16px 0;font-size:11px;line-height:1.6;color:var(--muted)}
+.insight-note:empty{display:none}
 .ip-room-cell{min-width:220px;max-width:420px;line-height:1.55;color:#475569}
 #insight-ips td,#insight-shares td{vertical-align:middle}
 
@@ -1634,7 +1636,7 @@ tbody td .subtitle{font-size:9.5px;color:var(--faint);margin-top:2px}
             <div class="card"><div class="card-head"><div class="card-title"><b>来源说明</b><span>微信内打开常没有来源地址，会显示为“微信内直接打开”</span></div></div><div class="table-wrap"><table id="insight-refs"><thead><tr><th>来源</th><th>次数</th></tr></thead><tbody></tbody></table></div></div>
             <div class="card insight-daily"><div class="card-head"><div class="card-title"><b>每日明细</b><span>打开次数按日汇总</span></div></div><div class="table-wrap"><table id="insight-daily"><thead><tr><th>日期</th><th>打开次数</th></tr></thead><tbody></tbody></table></div></div>
           </div>
-          <div class="card"><div class="card-head"><div class="card-title"><b>房源点击排名</b><span>打开房源页和点击房源卡片合并统计；新版点击埋点上线后点击数会单独累计</span></div></div><div class="table-wrap"><table id="insight-rooms"><thead><tr><th>排名</th><th>房源</th><th>打开</th><th>点击</th><th>合计</th></tr></thead><tbody></tbody></table></div></div>
+          <div class="card"><div class="card-head"><div class="card-title"><b>房源点击排名</b><span>只统计具体房源；合集/选房页的整组打开单独说明</span></div></div><div id="insight-room-note" class="insight-note"></div><div class="table-wrap"><table id="insight-rooms"><thead><tr><th>排名</th><th>房源</th><th>打开</th><th>点击</th><th>合计</th></tr></thead><tbody></tbody></table></div></div>
           <div class="card"><div class="card-head"><div class="card-title"><b>访问 IP 明细</b><span>服务器无感获取，不需要访客授权；历史 IP 无法还原明文，仅显示哈希前缀</span></div></div><div class="table-wrap"><table id="insight-ips"><thead><tr><th>最近访问</th><th>IP / 标识</th><th>设备与浏览器</th><th>微信</th><th>打开 / 点击</th><th>访问房源及次数</th></tr></thead><tbody></tbody></table></div></div>
           <div class="card"><div class="card-head"><div class="card-title"><b>分享链接记录</b><span>每条链接单独统计累计访问，可随时停用；停用后旧链接立即失效</span></div></div><div class="table-wrap"><table id="insight-shares"><thead><tr><th>时间</th><th>类型</th><th>方式</th><th>房源</th><th>累计访问</th><th>点击</th><th>操作人</th><th>有效期至</th><th>状态</th><th>操作</th></tr></thead><tbody></tbody></table></div></div>
         </section>
@@ -6461,7 +6463,11 @@ async function loadInsight(){
   $('insight-modes').querySelector('tbody').innerHTML=(st.modes||[]).map(x=>`<tr><td>${esc(INSIGHT_MODE_LABELS[x.mode]||x.mode)}</td><td>${x.visits}</td></tr>`).join('')||'<tr><td colspan="2"><div class="empty">暂无数据</div></td></tr>';
   $('insight-refs').querySelector('tbody').innerHTML=(st.refs||[]).map(x=>`<tr><td>${esc(x.ref)}</td><td>${x.visits}</td></tr>`).join('')||'<tr><td colspan="2"><div class="empty">暂无数据</div></td></tr>';
   const ranking=st.roomRanking||[];
-  $('insight-rooms').querySelector('tbody').innerHTML=ranking.map((x,i)=>`<tr><td><b>${i+1}</b></td><td>${esc(x.label||x.roomKey||'—')}${x.layout?`<div class="muted tiny">${esc(x.layout)}${x.price?(' · ¥'+x.price):''}</div>`:''}</td><td>${x.views||0}</td><td>${x.clicks||0}</td><td><b>${x.total||0}</b></td></tr>`).join('')||'<tr><td colspan="5"><div class="empty">暂无房源访问/点击；合集页和选房页的聚合打开会单独显示</div></td></tr>';
+  const pageViews=st.pageViews||[];
+  $('insight-room-note').innerHTML=pageViews.length
+    ? `另有聚合页整组打开：${pageViews.map(x=>`${esc(x.label||x.roomKey||'页面')} <b>${x.views||0}</b> 次`).join('；')}。旧版整页打开无法还原到具体房源；新版访客点击具体房源卡片后，会进入下方排名。`
+    : '新版访客点击具体房源卡片后，会进入下方排名。';
+  $('insight-rooms').querySelector('tbody').innerHTML=ranking.map((x,i)=>`<tr><td><b>${i+1}</b></td><td>${esc(x.label||x.roomKey||'—')}${x.layout?`<div class="muted tiny">${esc(x.layout)}${x.price?(' · ¥'+x.price):''}</div>`:''}</td><td>${x.views||0}</td><td>${x.clicks||0}</td><td><b>${x.total||0}</b></td></tr>`).join('')||'<tr><td colspan="5"><div class="empty">暂无具体房源访问/点击；合集页和选房页的聚合打开显示在上方说明中</div></td></tr>';
   const ipItems=(ips&&ips.items)||[];
   $('insight-ips').querySelector('tbody').innerHTML=ipItems.map(x=>{
     const device=[x.device,x.os,x.browser].filter(Boolean).map(esc).join(' · ')||'未知设备';
