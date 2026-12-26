@@ -1388,7 +1388,7 @@ struct HouseDetailView: View {
                 do {
                     let url = try await HouseRemoteClient.shared.createShare(
                         kind: "single", roomKeys: [roomKey], mode: mode.rawValue,
-                        expiryDays: 3650, watermark: ShareAssetUploader.watermarkDict(),
+                        expiryDays: 7, watermark: ShareAssetUploader.watermarkDict(),
                         summary: info.shareText(mode: mode))
                     await MainActor.run {
                         isPreparingVideo = false

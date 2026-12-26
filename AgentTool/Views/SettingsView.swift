@@ -3347,6 +3347,11 @@ struct ShareInsightView: View {
     @State private var loading = false
     @State private var tip = ""
 
+    private var ownerName: String {
+        let name = stats["ownerName"] as? String ?? ""
+        return name.isEmpty ? "当前登录账号" : name
+    }
+
     var body: some View {
         Form {
             Section {
@@ -3358,14 +3363,26 @@ struct ShareInsightView: View {
                 .pickerStyle(.segmented)
                 .onChange(of: days) { _, _ in Task { await load() } }
             }
+            Section("统计归属") {
+                HStack {
+                    Text("当前账号")
+                    Spacer()
+                    Text(ownerName).bold()
+                }
+                Text("这里只统计当前 App 登录账号生成的分享；切换账号后会按对应账号重新统计。")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+            }
             Section("概览") {
-                metricRow("访问量", stats["visits"])
-                metricRow("访客数", stats["visitors"])
+                metricRow("页面打开", stats["visits"])
+                metricRow("房源点击", stats["clicks"])
+                metricRow("估算访客", stats["visitors"])
                 metricRow("生成分享", stats["shares"])
             }
             listSection("按天", key: "daily", nameKey: "date", countKey: "visits", title: "日期")
-            listSection("分享方式", key: "modes", nameKey: "mode", countKey: "visits", title: "方式")
-            listSection("房源热度", key: "rooms", nameKey: "roomKey", countKey: "visits", title: "房号")
+            listSection("访问方式", key: "modes", nameKey: "mode", countKey: "visits", title: "方式",
+                        label: { modeLabel($0["mode"] as? String ?? "") })
+            roomRankingSection
             listSection("访问来源", key: "refs", nameKey: "ref", countKey: "visits", title: "来源")
             if loading { Section { ProgressView() } }
             if !tip.isEmpty { Section { Text(tip).font(.footnote).foregroundStyle(.secondary) } }
@@ -3374,12 +3391,58 @@ struct ShareInsightView: View {
         .onAppear { Task { await load() } }
     }
 
+    private var roomRankingSection: some View {
+        let rows = (stats["roomRanking"] as? [[String: Any]]) ?? []
+        return Section("房源点击排名") {
+            if rows.isEmpty {
+                Text("暂无数据；合集页、选房页的整页打开会在后台单独显示。")
+                    .font(.footnote).foregroundStyle(.secondary)
+            } else {
+                ForEach(Array(rows.prefix(20).enumerated()), id: \.offset) { _, row in
+                    HStack(alignment: .top) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(roomLabel(row)).font(.footnote)
+                            Text("打开 \(intValue(row["views"])) · 点击 \(intValue(row["clicks"]))")
+                                .font(.caption2).foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        Text("\(intValue(row["total"]))").bold()
+                    }
+                }
+            }
+        }
+    }
+
     private func metricRow(_ title: String, _ value: Any?) -> some View {
         HStack { Text(title); Spacer(); Text("\(intValue(value))").bold() }
     }
 
+    private func modeLabel(_ mode: String) -> String {
+        switch mode {
+        case "masked": return "脱敏展示"
+        case "full": return "完整展示"
+        case "single": return "单房页（旧埋点）"
+        case "collection": return "合集页（旧埋点）"
+        case "list": return "选房页（旧埋点）"
+        case "rooms": return "选房页（旧埋点）"
+        default: return mode.isEmpty ? "未识别" : mode
+        }
+    }
+
+    private func roomLabel(_ row: [String: Any]) -> String {
+        if let label = row["label"] as? String, !label.isEmpty { return label }
+        let key = row["roomKey"] as? String ?? "-"
+        switch key {
+        case "collection": return "合集页（整组打开）"
+        case "rooms": return "选房页（列表打开）"
+        case "": return "未识别房源"
+        default: return key
+        }
+    }
+
     private func listSection(_ title: String, key: String, nameKey: String,
-                             countKey: String, title column: String) -> some View {
+                             countKey: String, title column: String,
+                             label: (([String: Any]) -> String)? = nil) -> some View {
         let rows = (stats[key] as? [[String: Any]]) ?? []
         return Section(title) {
             if rows.isEmpty {
@@ -3387,7 +3450,7 @@ struct ShareInsightView: View {
             } else {
                 ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
                     HStack {
-                        Text("\(row[nameKey] as? String ?? "-")").font(.footnote)
+                        Text(label?(row) ?? (row[nameKey] as? String ?? "-")).font(.footnote)
                         Spacer()
                         Text("\(intValue(row[countKey])) 次").font(.footnote).foregroundStyle(.secondary)
                     }
@@ -3409,7 +3472,7 @@ struct ShareInsightView: View {
         defer { loading = false }
         do {
             stats = try await HouseRemoteClient.shared.fetchShareStats(days: days)
-            tip = "统计从新版分享上线后开始累计；不含访客原始 IP。"
+            tip = "统计按当前登录账号隔离；IP 与设备明细仅在网页管理后台展示。"
         } catch {
             tip = "加载失败：\(error.localizedDescription)"
         }
@@ -3442,7 +3505,7 @@ struct ShareRecordsView: View {
                     if let url = r["url"] as? String, !url.isEmpty {
                         Text(url).font(.caption2).lineLimit(1).textSelection(.enabled)
                     }
-                    Text("\(r["ts"] as? String ?? "") · 到期 \(r["expiresAt"] as? String ?? "-")")
+                    Text("访问 \(intValue(r["visitCount"])) · 点击 \(intValue(r["clickCount"])) · \(r["ts"] as? String ?? "") · \(expiryText(r))")
                         .font(.caption2).foregroundStyle(.secondary)
                 }
             }
@@ -3466,6 +3529,25 @@ struct ShareRecordsView: View {
             return keys.joined(separator: "、")
         }
         return r["roomKey"] as? String ?? "-"
+    }
+
+    private func intValue(_ any: Any?) -> Int {
+        if let i = any as? Int { return i }
+        if let n = any as? NSNumber { return n.intValue }
+        if let s = any as? String { return Int(s) ?? 0 }
+        return 0
+    }
+
+    private func expiryText(_ r: [String: Any]) -> String {
+        if r["revoked"] as? Bool == true { return "已停用" }
+        guard let value = r["expiresAt"] else { return "长期有效" }
+        let seconds: TimeInterval
+        if let n = value as? NSNumber { seconds = n.doubleValue }
+        else if let s = value as? String, let n = Double(s) { seconds = n }
+        else { return "有效期未知" }
+        let formatter = DateFormatter()
+        formatter.dateFormat = "yyyy-MM-dd HH:mm"
+        return "到期 \(formatter.string(from: Date(timeIntervalSince1970: seconds)))"
     }
 
     private func load() async {

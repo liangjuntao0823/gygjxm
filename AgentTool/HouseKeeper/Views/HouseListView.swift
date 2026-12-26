@@ -1976,7 +1976,7 @@ struct HouseListView: View {
                 do {
                     let url = try await HouseRemoteClient.shared.createShare(
                         kind: "single", roomKeys: [roomKey], mode: mode.rawValue,
-                        expiryDays: 3650, watermark: ShareAssetUploader.watermarkDict(),
+                        expiryDays: 7, watermark: ShareAssetUploader.watermarkDict(),
                         summary: info.shareText(mode: mode))
                     await MainActor.run {
                         isGenerating = false
@@ -2058,7 +2058,7 @@ struct HouseListView: View {
                 do {
                     let url = try await HouseRemoteClient.shared.createShare(
                         kind: "collection", roomKeys: roomKeys, mode: mode.rawValue,
-                        expiryDays: 3650, watermark: ShareAssetUploader.watermarkDict(),
+                        expiryDays: 7, watermark: ShareAssetUploader.watermarkDict(),
                         summary: "合集分享 · \(roomKeys.count)套\n" + summaries.joined(separator: "\n"))
                     await MainActor.run {
                         isGenerating = false
