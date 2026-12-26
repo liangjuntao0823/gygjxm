@@ -24,6 +24,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import hmac
+import ipaddress
 import json
 import logging
 import os
@@ -85,12 +86,31 @@ _RATE_LOCK = threading.Lock()
 _RATE_BUCKETS: dict[str, list[float]] = {}
 
 
+def _valid_ip(value: str) -> str:
+    value = str(value or "").strip()
+    try:
+        return str(ipaddress.ip_address(value))
+    except ValueError:
+        return ""
+
+
 def _client_ip(handler: Any) -> str:
-    if TRUST_PROXY:
-        forwarded = (handler.headers.get("X-Forwarded-For") or "").split(",")[0].strip()
+    peer = str((getattr(handler, "client_address", None) or ("",))[0])
+    # 仅当直连对端是本机 Nginx 或显式开启代理信任时，才读取代理头。
+    # 公网直连 8082 时忽略 XFF，避免访客伪造 IP；Nginx 会用 $remote_addr 覆盖 X-Real-IP。
+    trusted_peer = TRUST_PROXY or peer in {"127.0.0.1", "::1"} or peer.startswith("127.")
+    if trusted_peer:
+        real_ip = _valid_ip(handler.headers.get("X-Real-IP") or "")
+        if real_ip:
+            return real_ip
+        forwarded = [part.strip() for part in
+                     (handler.headers.get("X-Forwarded-For") or "").split(",") if part.strip()]
+        # $proxy_add_x_forwarded_for 会把真实对端追加到末尾；没有 X-Real-IP 时取最后一跳。
         if forwarded:
-            return forwarded
-    return str((getattr(handler, "client_address", None) or ("",))[0])
+            last_ip = _valid_ip(forwarded[-1])
+            if last_ip:
+                return last_ip
+    return _valid_ip(peer) or peer
 
 
 def _rate_limit(handler: Any, bucket: str, limit: int, window: float = 60.0) -> bool:

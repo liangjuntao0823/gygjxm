@@ -282,6 +282,27 @@ class HouseWriteRoomKeyTests(unittest.TestCase):
         self.assertFalse(obj["results"][1]["ok"])
 
 
+class ClientIpTests(unittest.TestCase):
+    class Handler:
+        def __init__(self, peer, headers=None):
+            self.client_address = (peer, 12345)
+            self.headers = headers or {}
+
+    def test_loopback_proxy_uses_real_ip(self):
+        handler = self.Handler("127.0.0.1", {
+            "X-Real-IP": "203.0.113.9",
+            "X-Forwarded-For": "198.51.100.1, 203.0.113.9",
+        })
+        self.assertEqual(house_api._client_ip(handler), "203.0.113.9")
+
+    def test_public_direct_peer_ignores_spoofed_forwarded_ip(self):
+        handler = self.Handler("203.0.113.10", {
+            "X-Real-IP": "198.51.100.1",
+            "X-Forwarded-For": "198.51.100.1",
+        })
+        self.assertEqual(house_api._client_ip(handler), "203.0.113.10")
+
+
 class HouseAuthTests(unittest.TestCase):
     def test_forbidden_when_no_house_access(self):
         h = FakeAuthHandler({"house_access": False})
