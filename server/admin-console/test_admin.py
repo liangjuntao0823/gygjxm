@@ -462,6 +462,24 @@ class HouseConsoleTests(unittest.TestCase):
         self.assertTrue(cname.endswith(".csv"))
         self.assertIn("2059", cdata.decode("utf-8-sig"))
 
+    def test_share_insight_is_global_across_owners(self) -> None:
+        owner_a = self.store.share_records_add(
+            "1-2059", "wechat", "A 分享", "康", owner="ownerA")
+        owner_b = self.store.share_records_add(
+            "2-1006", "wechat", "B 分享", "涛", owner="ownerB")
+        self.store.share_visit_add(
+            int(owner_a["id"]), "1-2059", "masked", "wechat", "", "hash-a", "ua-a")
+        self.store.share_visit_add(
+            int(owner_b["id"]), "2-1006", "masked", "wechat", "", "hash-b", "ua-b")
+
+        stats = self.console.share_stats(30)
+        self.assertTrue(stats["ok"])
+        self.assertEqual(stats["visits"], 2)
+        self.assertEqual(stats["shares"], 2)
+
+        records = self.console.share_records(200)["records"]
+        self.assertEqual({r["owner"] for r in records}, {"ownerA", "ownerB"})
+
 
 # ---------------------------------------------------------------------------
 # 通知范围

@@ -2662,11 +2662,17 @@ class HouseStore:
                 "SELECT * FROM share_records WHERE token=?", (token,)).fetchone()
         return self._share_row(row) if row else None
 
-    def share_records_list(self, limit: int = 200, owner: str = "") -> list[dict[str, Any]]:
+    def share_records_list(self, limit: int = 200, owner: str = "", *,
+                           all_owners: bool = False) -> list[dict[str, Any]]:
         limit = max(1, min(int(limit or 200), 500))
         owner = str(owner or "").strip()
         with self._lock:
-            if owner:
+            if all_owners:
+                # 管理后台是全局视角：只读汇总所有租户，不触发旧记录认领/改归属。
+                rows = self._conn.execute(
+                    "SELECT * FROM share_records ORDER BY id DESC LIMIT ?",
+                    (limit,)).fetchall()
+            elif owner:
                 self._claim_legacy_shares(owner)
                 rows = self._conn.execute(
                     "SELECT * FROM share_records WHERE owner=? ORDER BY id DESC LIMIT ?",
@@ -2724,13 +2730,25 @@ class HouseStore:
                  ref[:160], visitor[:60], ip_hash[:64], ua[:160]))
             self._conn.commit()
 
-    def share_stats(self, days: int = 30, owner: str = "") -> dict[str, Any]:
-        """获客分析：按天、分享方式、来源、房源汇总；不含原始 IP。b44 按 owner 隔离。"""
+    def share_stats(self, days: int = 30, owner: str = "", *,
+                    all_owners: bool = False) -> dict[str, Any]:
+        """获客分析：按天、分享方式、来源、房源汇总；不含原始 IP。
+
+        App 端传 owner 做租户隔离；管理后台传 all_owners=True 做全局只读汇总。
+        """
         days = max(1, min(int(days or 30), 365))
         owner = str(owner or "").strip()
         since = (now_local() - timedelta(days=days)).strftime("%Y-%m-%dT00:00:00+08:00")
         with self._lock:
-            if owner:
+            if all_owners:
+                rows = self._conn.execute(
+                    "SELECT ts,share_id,room_key,mode,ref,visitor FROM share_visits "
+                    "WHERE ts>=? ORDER BY id DESC",
+                    (since,)).fetchall()
+                share_count = self._conn.execute(
+                    "SELECT COUNT(*) c FROM share_records WHERE ts>=?",
+                    (since,)).fetchone()["c"]
+            elif owner:
                 self._claim_legacy_shares(owner)
                 rows = self._conn.execute(
                     "SELECT v.ts,v.share_id,v.room_key,v.mode,v.ref,v.visitor "

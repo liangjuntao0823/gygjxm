@@ -173,6 +173,11 @@ class NativeStoreTests(unittest.TestCase):
         self.assertEqual(self.store.share_stats(7, "acctA")["shares"], 1)
         self.assertEqual(self.store.share_stats(7, "acctB")["visits"], 1)
         self.assertEqual(self.store.share_stats(7, "acctB")["shares"], 1)
+        # 管理后台全局口径可汇总全部租户，但不改变 App 端 owner 隔离。
+        global_stats = self.store.share_stats(7, all_owners=True)
+        self.assertEqual(global_stats["visits"], 3)
+        self.assertEqual(global_stats["shares"], 2)
+        self.assertEqual(len(self.store.share_records_list(all_owners=True)), 2)
         # 旧的无归属记录只被首个登录账号认领一次，不能继续被别的账号读到
         legacy = self.store.share_records_add("1-301", "wechat", "老记录", "老")
         self.assertEqual(len(self.store.share_records_list(owner="acctD")), 1)

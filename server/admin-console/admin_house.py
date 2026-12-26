@@ -205,10 +205,12 @@ class HouseConsole:
         return {"ok": True, "config": self.store.config_get("app")}
 
     def share_stats(self, days: int = 30) -> dict[str, Any]:
-        return {"ok": True, **self.store.share_stats(days)}
+        # 管理后台为全局视角：汇总全部 App 租户；App 自己的 /api/house 仍按 owner 隔离。
+        return {"ok": True, **self.store.share_stats(days, all_owners=True)}
 
     def share_records(self, limit: int = 200) -> dict[str, Any]:
-        return {"ok": True, "records": self.store.share_records_list(limit)}
+        return {"ok": True,
+                "records": self.store.share_records_list(limit, all_owners=True)}
 
 
     def export_json(self) -> tuple[bytes, str]:
