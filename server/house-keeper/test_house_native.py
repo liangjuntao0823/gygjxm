@@ -228,6 +228,49 @@ class NativeStoreTests(unittest.TestCase):
         self.assertEqual(self.store.share_record_revoke(sid, owner="acctA"), 0)
         self.assertTrue(self.store.share_records_list(owner="acctA")[0]["revoked"])
 
+        self.assertEqual(self.store.share_record_enable(sid, owner="acctA"), 1)
+        self.assertEqual(self.store.share_record_enable(sid, owner="acctA"), 0)
+        self.assertFalse(self.store.share_records_list(owner="acctA")[0]["revoked"])
+        self.assertEqual(self.store.share_record_enable(999999, owner="acctA"), 0)
+
+        old_rec = self.store.share_records_add(
+            "1-102", "wechat", "旧分享", "A", owner="acctA")
+        self.store.share_visit_add(
+            int(old_rec["id"]), "1-102", "masked", "", "v-old",
+            "oldhash1234567890", ua, ip="", event="view")
+        old_ips = self.store.share_visit_ips(7, "acctA")
+        old_item = next(x for x in old_ips if "oldhash1" in x["ipLabel"])
+        self.assertEqual(old_item["ip"], "")
+        self.assertIn("旧版匿名标识", old_item["ipLabel"])
+        self.assertIn("不可还原", old_item["ipLabel"])
+
+        proxy_hash = hs_mod.LEGACY_LOOPBACK_IP_HASH
+        self.store.share_visit_add(
+            int(old_rec["id"]), "1-102", "masked", "", "v-proxy-ios",
+            proxy_hash, ua, ip="", event="view")
+        android_ua = ("Mozilla/5.0 (Linux; Android 14; SM-S9210) "
+                      "AppleWebKit/537.36 Chrome/131.0.0.0 Mobile Safari/537.36")
+        self.store.share_visit_add(
+            int(old_rec["id"]), "1-102", "masked", "", "v-proxy-android",
+            proxy_hash, android_ua, ip="", event="view")
+        proxy_ips = self.store.share_visit_ips(7, "acctA")
+        proxy_groups = [x for x in proxy_ips if x["ipLabel"].startswith("旧版代理访问")]
+        self.assertEqual(len(proxy_groups), 2)
+        self.assertTrue(all(x["ip"] == "" for x in proxy_groups))
+
+        mapped_rec = self.store.share_records_add(
+            "1-103", "wechat", "映射分享", "A", owner="acctA")
+        self.store.share_visit_add(
+            int(mapped_rec["id"]), "1-103", "masked", "", "v-map-old",
+            "sharedhash1234567890abcdef", ua, ip="", event="view")
+        self.store.share_visit_add(
+            int(mapped_rec["id"]), "1-103", "masked", "", "v-map-new",
+            "sharedhash1234567890abcdef", ua, ip="203.0.113.9", event="click")
+        mapped_ips = self.store.share_visit_ips(7, "acctA")
+        mapped = next(x for x in mapped_ips if x["ip"] == "203.0.113.9")
+        self.assertEqual(mapped["visits"], 1)
+        self.assertEqual(mapped["clicks"], 1)
+
     def test_aggregate_pages_excluded_from_room_ranking(self):
         rec = self.store.share_records_add(
             "collection", "wechat", "合集分享", "A", kind="collection", owner="acctA")
@@ -307,7 +350,9 @@ class NativeStoreTests(unittest.TestCase):
         col = h5_page.render_collection(self.store, H(), "tok", ["1-101", "1-102"], "masked")
         self.assertIn("单间", col)
         self.assertIn("一房一厅", col)
-        self.assertNotIn("900", col)
+        # 房号别名是随机十六进制串，不能用裸数字 900 判断价格是否泄露。
+        self.assertNotIn("¥900", col)
+        self.assertNotIn("900 元", col)
         rooms = h5_page.render_list(self.store, H(), "tok")
         self.assertIn("米兰公馆 · 在租房源", rooms)
         self.assertIn("单间", rooms)

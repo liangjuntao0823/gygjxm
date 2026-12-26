@@ -271,6 +271,9 @@ def _audit_write_request(admin: Any, actor: str, method: str, path: str) -> None
         action, target = "rotate", "机器人绑定码"
     elif rest.startswith("meter/tenants/"):
         target = "电表值守"
+    elif rest.startswith("share-records/"):
+        action = "enable" if rest.endswith("/enable") else "revoke"
+        target = "获客分享链接"
     elif rest.startswith("house/users/"):
         target = "房源接入"
     elif rest == "house/houses":
@@ -435,15 +438,19 @@ def route_request(handler: Any, method: str, path: str, admin: Any) -> bool:
         owner = str((q.get("owner") or [""])[0] or "").strip()
         _send_json(handler, 200, admin.house.share_visit_ips(days, owner))
         return True
-    if path.startswith(PREFIX + "/api/share-records/") and path.endswith("/revoke") and method == "POST":
+    if path.startswith(PREFIX + "/api/share-records/") and method == "POST":
         segs = [urllib.parse.unquote(s) for s in
                 path[len(PREFIX + "/api/share-records/"):].strip("/").split("/") if s]
-        if len(segs) != 2 or segs[1] != "revoke" or not segs[0].isdigit():
+        if len(segs) != 2 or segs[1] not in {"revoke", "enable"} or not segs[0].isdigit():
             _send_json(handler, 400, {"ok": False, "error": "bad_request"})
             return True
         body = _read_body(handler)
         owner = str(body.get("owner") or "").strip() if isinstance(body, dict) else ""
-        res = admin.house.revoke_share(int(segs[0]), owner)
+        share_id = int(segs[0])
+        if segs[1] == "revoke":
+            res = admin.house.revoke_share(share_id, owner)
+        else:
+            res = admin.house.enable_share(share_id, owner)
         _send_json(handler, 200 if res.get("ok") else 400, res)
         return True
 

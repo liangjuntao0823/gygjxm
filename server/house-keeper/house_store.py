@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import json
 import base64
+import hashlib
 import re
 import secrets
 import shutil
@@ -47,6 +48,11 @@ FIELD_LABELS: dict[str, str] = {
 }
 
 STATUS_LABELS = {"available": "待租", "rented": "已租"}
+# v2.4 前经本机 Nginx 访问时，旧逻辑把对端 127.0.0.1 当成访客 IP 哈希。
+# 这个哈希不是访客身份，不能把不同 UA/访客合并成同一个 IP 分组。
+SHARE_IP_HASH_PREFIX = "gy-share:"
+LEGACY_LOOPBACK_IP_HASH = hashlib.sha256(
+    (SHARE_IP_HASH_PREFIX + "127.0.0.1").encode("utf-8")).hexdigest()[:32]
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS meta (
   key TEXT PRIMARY KEY,
@@ -2917,6 +2923,28 @@ class HouseStore:
             self._conn.commit()
             return int(cur.rowcount or 0)
 
+    def share_record_enable(self, share_id: int, owner: str = "", *,
+                            all_owners: bool = False) -> int:
+        """重新启用后台手动停用的分享；过期链接仍由公开路由按有效期拦截。"""
+        sid = int(share_id or 0)
+        if not sid:
+            return 0
+        owner = str(owner or "").strip()
+        with self._lock:
+            if all_owners:
+                cur = self._conn.execute(
+                    "UPDATE share_records SET revoked=0 WHERE id=? AND revoked=1", (sid,))
+            elif owner:
+                cur = self._conn.execute(
+                    "UPDATE share_records SET revoked=0 WHERE id=? AND owner=? AND revoked=1",
+                    (sid, owner))
+            else:
+                cur = self._conn.execute(
+                    "UPDATE share_records SET revoked=0 WHERE id=? AND owner='' AND revoked=1",
+                    (sid,))
+            self._conn.commit()
+            return int(cur.rowcount or 0)
+
     def share_records_revoke_all(self, kind: str = "list", owner: str = "") -> int:
         owner = str(owner or "").strip()
         with self._lock:
@@ -3110,16 +3138,46 @@ class HouseStore:
         rows = self._share_visit_rows(
             since, owner, all_owners=all_owners, claim_legacy=claim_legacy)
         house_map = self._house_map()
+        # 新埋点同时保存明文 IP 和同一 IP 的加盐哈希；先建立哈希到明文 IP 的映射，
+        # 让升级前只有哈希、升级后已有明文的同一访客合并到同一行。
+        hash_to_ip: dict[str, str] = {}
+        for row in rows:
+            row_ip = str(row["ip"] or "").strip() if "ip" in row.keys() else ""
+            row_hash = str(row["ip_hash"] or "").strip()
+            if row_ip and row_hash and row_hash != LEGACY_LOOPBACK_IP_HASH:
+                hash_to_ip.setdefault(row_hash, row_ip)
+
         groups: dict[str, dict[str, Any]] = {}
         for r in rows:
             plain_ip = str(r["ip"] or "").strip() if "ip" in r.keys() else ""
             ip_hash = str(r["ip_hash"] or "").strip()
-            # 同一 IP 的加盐哈希在新旧埋点中保持一致；优先用哈希归并，避免升级前后拆成两行。
-            key = (f"hash:{ip_hash}" if ip_hash else
-                   (f"ip:{plain_ip}" if plain_ip else "unknown"))
+            mapped_ip = ""
+            group_hash = ip_hash
+            if plain_ip:
+                key = f"ip:{plain_ip}"
+                group_ip = plain_ip
+            elif ip_hash and ip_hash != LEGACY_LOOPBACK_IP_HASH and ip_hash in hash_to_ip:
+                mapped_ip = hash_to_ip[ip_hash]
+                key = f"ip:{mapped_ip}"
+                group_ip = mapped_ip
+            elif ip_hash == LEGACY_LOOPBACK_IP_HASH:
+                # 旧版经本机 Nginx 时留下的是 127.0.0.1 哈希，不是访客 IP；
+                # 按 UA/设备拆开，避免把所有代理访问误合并成一个 IP。
+                ua = str(r["ua"] or "").strip()
+                key = f"legacy-proxy:{ua or 'unknown'}"
+                group_ip = ""
+                group_hash = ""
+            elif ip_hash:
+                # 直连公网 8082 的旧记录可能是真实 IP 哈希，但明文已不可还原。
+                key = f"hash:{ip_hash}"
+                group_ip = ""
+            else:
+                key = "unknown"
+                group_ip = ""
+                group_hash = ""
             g = groups.setdefault(key, {
-                "ip": plain_ip,
-                "ipHash": ip_hash,
+                "ip": group_ip,
+                "ipHash": group_hash,
                 "ipLabel": "",
                 "firstAt": str(r["ts"]),
                 "lastAt": str(r["ts"]),
@@ -3134,6 +3192,8 @@ class HouseStore:
             ts = str(r["ts"])
             if plain_ip:
                 g["ip"] = plain_ip
+            elif mapped_ip and not g["ip"]:
+                g["ip"] = mapped_ip
             if ts < g["firstAt"]:
                 g["firstAt"] = ts
             if ts >= g["lastAt"]:
@@ -3168,14 +3228,20 @@ class HouseStore:
             if device_text:
                 g["devices"][device_text] = g["devices"].get(device_text, 0) + 1
         result = []
-        for g in groups.values():
-            g["ipLabel"] = (g["ip"] or
-                            (f"历史 IP（{g['ipHash'][:8]}…）" if g["ipHash"] else "未记录 IP"))
+        for key, g in groups.items():
+            if g["ip"]:
+                g["ipLabel"] = g["ip"]
+            elif key.startswith("legacy-proxy:"):
+                g["ipLabel"] = "旧版代理访问（真实 IP 未记录）"
+            elif g["ipHash"]:
+                g["ipLabel"] = f"旧版匿名标识（{g['ipHash'][:8]}…，不可还原）"
+            else:
+                g["ipLabel"] = "未记录 IP"
             rooms = []
-            for key, counts in sorted(g["rooms"].items(), key=lambda kv: -kv[1]["total"]):
+            for room_key, counts in sorted(g["rooms"].items(), key=lambda kv: -kv[1]["total"]):
                 rooms.append({
-                    "roomKey": key,
-                    "label": room_label_for_key(key, house_map),
+                    "roomKey": room_key,
+                    "label": room_label_for_key(room_key, house_map),
                     "views": counts["views"],
                     "clicks": counts["clicks"],
                     "count": counts["total"],

@@ -481,6 +481,23 @@ class HouseConsoleTests(unittest.TestCase):
         records = self.console.share_records(200)["records"]
         self.assertEqual({r["owner"] for r in records}, {"ownerA", "ownerB"})
 
+    def test_share_revoke_and_enable_keep_owner_isolation(self) -> None:
+        owner_a = self.store.share_records_add(
+            "1-2059", "wechat", "A 分享", "康", owner="ownerA")
+        owner_b = self.store.share_records_add(
+            "2-1006", "wechat", "B 分享", "涛", owner="ownerB")
+        sid_a = int(owner_a["id"])
+        sid_b = int(owner_b["id"])
+
+        self.assertTrue(self.console.revoke_share(sid_a, "ownerA")["ok"])
+        self.assertFalse(self.console.enable_share(sid_a, "ownerB")["ok"])
+        self.assertTrue(self.console.enable_share(sid_a, "ownerA")["ok"])
+        self.assertFalse(self.console.revoke_share(sid_b, "ownerA")["ok"])
+        self.assertFalse(self.console.enable_share(sid_b, "ownerA")["ok"])
+        records = {r["id"]: r for r in self.console.share_records(200)["records"]}
+        self.assertFalse(records[sid_a]["revoked"])
+        self.assertFalse(records[sid_b]["revoked"])
+
 
 # ---------------------------------------------------------------------------
 # 通知范围
@@ -725,6 +742,30 @@ class RouteTests(unittest.TestCase):
         aw.route_request(dup, "POST", "/admin/api/house/houses", admin)
         self.assertEqual(dup.status, 400)
         self.assertEqual(dup.json_body()["error"], "exists")
+
+    def test_share_revoke_and_enable_routes(self) -> None:
+        admin = self._admin()
+        sid = int(admin.house.store.share_records_add(
+            "1-2059", "wechat", "测试分享", "涛", owner="ownerA")["id"])
+        login = FakeHandler("/admin/api/login", {"username": "admin", "password": "admin"})
+        aw.route_request(login, "POST", "/admin/api/login", admin)
+        cookie = f"admin_session={login.cookies['admin_session']}"
+
+        revoke = FakeHandler(f"/admin/api/share-records/{sid}/revoke",
+                             {"owner": "ownerA"}, cookie=cookie)
+        self.assertTrue(aw.route_request(
+            revoke, "POST", f"/admin/api/share-records/{sid}/revoke", admin))
+        self.assertEqual(revoke.status, 200)
+        self.assertTrue(revoke.json_body()["ok"])
+        self.assertTrue(admin.house.store.share_records_list(owner="ownerA")[0]["revoked"])
+
+        enable = FakeHandler(f"/admin/api/share-records/{sid}/enable",
+                             {"owner": "ownerA"}, cookie=cookie)
+        self.assertTrue(aw.route_request(
+            enable, "POST", f"/admin/api/share-records/{sid}/enable", admin))
+        self.assertEqual(enable.status, 200)
+        self.assertTrue(enable.json_body()["ok"])
+        self.assertFalse(admin.house.store.share_records_list(owner="ownerA")[0]["revoked"])
 
     def test_house_delete_is_permanent_and_restore_is_gone(self) -> None:
         tmp = tempfile.TemporaryDirectory()
@@ -1366,12 +1407,26 @@ class AdminStaticMobileScrollTests(unittest.TestCase):
 
     def test_account_meter_detail_has_library_recharge_entry(self) -> None:
         source = (HERE / "admin_static" / "src" / "meter.js").read_text(encoding="utf-8")
+        css = (HERE / "admin_static" / "src" / "admin.css").read_text(encoding="utf-8")
         built = (HERE / "admin_static" / "index.html").read_text(encoding="utf-8")
 
         self.assertIn("meterMeterRecords('${esc(m.uid)}',${i})", source)
         self.assertIn("async function meterMeterRecords(uid,accountIndex=null)", source)
+        self.assertIn("meterDetail(${accountIndex})", source)
+        self.assertIn("null,true,false,true", source)
+        self.assertNotIn('<div class="table-wrap" style="max-height:420px">', source)
+        self.assertIn(".modal .box.wide.fill", css)
         self.assertIn("meterMeterRecords('", built)
         self.assertIn("METER_RECHARGE_RETURN", built)
+
+    def test_share_enable_action_is_built_into_admin_page(self) -> None:
+        source = (HERE / "admin_static" / "src" / "ops.js").read_text(encoding="utf-8")
+        built = (HERE / "admin_static" / "index.html").read_text(encoding="utf-8")
+
+        self.assertIn("async function enableInsightShare(id)", source)
+        self.assertIn("/enable", source)
+        self.assertIn("重新启用", source)
+        self.assertIn("enableInsightShare", built)
 
 
 class WeComRemovalListTests(unittest.TestCase):

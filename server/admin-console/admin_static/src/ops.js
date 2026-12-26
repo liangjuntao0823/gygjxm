@@ -337,10 +337,18 @@ async function loadInsight(){
   $('insight-shares').querySelector('tbody').innerHTML=(sh.records||[]).map(r=>{
     const kind=INSIGHT_KIND_LABELS[r.kind]||r.kind||'分享';
     const mode=r.mode==='full'?'完整展示':'脱敏展示';
-    const expired=!r.revoked&&r.expiresAt&&Number(r.expiresAt)*1000<Date.now();
+    const expired=!!r.expiresAt&&Number(r.expiresAt)*1000<Date.now();
     const status=r.revoked?'<span class="tag r">已停用</span>':(expired?'<span class="tag gray">已过期</span>':'<span class="tag g">有效</span>');
-    const canStop=!r.revoked&&!expired;
-    const action=canStop?`<button class="row-btn danger" onclick="revokeInsightShare(${Number(r.id)})">停用</button>`:'<button class="row-btn" disabled>已停用</button>';
+    let action;
+    if(r.revoked&&!expired){
+      action=`<button class="row-btn" onclick="enableInsightShare(${Number(r.id)})">重新启用</button>`;
+    }else if(!r.revoked&&!expired){
+      action=`<button class="row-btn danger" onclick="revokeInsightShare(${Number(r.id)})">停用</button>`;
+    }else if(r.revoked){
+      action='<button class="row-btn" disabled>已停用/过期</button>';
+    }else{
+      action='<button class="row-btn" disabled>已过期</button>';
+    }
     return `<tr><td class="nowrap">${fmtTime(r.ts)}</td><td>${esc(kind)}</td><td>${esc(mode)}</td><td>${insightRoomText(r)}</td><td><b>${r.visitCount||0}</b></td><td>${r.clickCount||0}</td><td>${esc(r.operator||'—')}</td><td>${insightExpiry(r)}</td><td>${status}</td><td><div class="row-actions">${action}</div></td></tr>`;
   }).join('')||'<tr><td colspan="10"><div class="empty">暂无分享记录</div></td></tr>';
 }
@@ -353,6 +361,16 @@ async function revokeInsightShare(id){
     });
     if(d.ok){toast('分享链接已停用');loadInsight()}else toast(d.error||'停用失败',true);
   }catch(e){toast('停用失败：'+e.message,true)}
+}
+async function enableInsightShare(id){
+  if(!id)return;
+  if(!await uiConfirm('确定重新启用这条分享链接？\n原链接仍在有效期内时可继续打开；如果已经过期，需要重新生成分享链接。',{okText:'重新启用'}))return;
+  try{
+    const d=await api('/admin/api/share-records/'+encodeURIComponent(id)+'/enable',{
+      method:'POST',body:JSON.stringify({owner:STATE.insightOwner||''})
+    });
+    if(d.ok){toast('分享链接已重新启用');loadInsight()}else toast(d.error||'启用失败',true);
+  }catch(e){toast('启用失败：'+e.message,true)}
 }
 $('insight-refresh').onclick=loadInsight;
 $('insight-days').onchange=loadInsight;

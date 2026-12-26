@@ -694,6 +694,26 @@ tbody td .subtitle{font-size:9.5px;color:var(--faint);margin-top:2px}
     overflow-y:visible;
     -webkit-overflow-scrolling:touch;
   }
+  /* 宽屏填充弹窗（如单表充值记录）在手机上由整个弹层滚动，避免表格只剩半屏 */
+  .modal .box.wide.fill{
+    display:block;
+    height:94vh;
+    height:94dvh;
+    max-height:94vh;
+    max-height:94dvh;
+    overflow-x:hidden;
+    overflow-y:auto;
+    overscroll-behavior:contain;
+    -webkit-overflow-scrolling:touch;
+  }
+  .modal .box.wide.fill .modal-close{top:0;margin:-18px -18px 8px}
+  .modal .box.wide.fill>.table-wrap{
+    flex:none;
+    max-height:none;
+    overflow-x:auto;
+    overflow-y:visible;
+    -webkit-overflow-scrolling:touch;
+  }
 }
 
 .meter-trend{background:#fff;border:1px solid var(--line);border-radius:12px;padding:10px;margin-bottom:12px}
@@ -1479,7 +1499,7 @@ tbody td .subtitle{font-size:9.5px;color:var(--faint);margin-top:2px}
           <span class="dot" id="side-dot"></span>
           <div class="st"><b id="side-status">正在读取服务状态…</b><span id="side-services">meter-watch · nginx · relay</span></div>
         </div>
-        <div class="side-version">管理后台 v2.4</div>
+        <div class="side-version">管理后台 v2.5</div>
         <button class="side-user" id="side-user" title="账号菜单">
           <span class="avatar" id="side-avatar">涛</span>
           <span class="side-user-txt"><b id="side-name">涛</b><span id="side-role">管理员</span></span>
@@ -1637,7 +1657,7 @@ tbody td .subtitle{font-size:9.5px;color:var(--faint);margin-top:2px}
             <div class="card insight-daily"><div class="card-head"><div class="card-title"><b>每日明细</b><span>打开次数按日汇总</span></div></div><div class="table-wrap"><table id="insight-daily"><thead><tr><th>日期</th><th>打开次数</th></tr></thead><tbody></tbody></table></div></div>
           </div>
           <div class="card"><div class="card-head"><div class="card-title"><b>房源点击排名</b><span>只统计具体房源；合集/选房页的整组打开单独说明</span></div></div><div id="insight-room-note" class="insight-note"></div><div class="table-wrap"><table id="insight-rooms"><thead><tr><th>排名</th><th>房源</th><th>打开</th><th>点击</th><th>合计</th></tr></thead><tbody></tbody></table></div></div>
-          <div class="card"><div class="card-head"><div class="card-title"><b>访问 IP 明细</b><span>服务器无感获取，不需要访客授权；历史 IP 无法还原明文，仅显示哈希前缀</span></div></div><div class="table-wrap"><table id="insight-ips"><thead><tr><th>最近访问</th><th>IP / 标识</th><th>设备与浏览器</th><th>微信</th><th>打开 / 点击</th><th>访问房源及次数</th></tr></thead><tbody></tbody></table></div></div>
+          <div class="card"><div class="card-head"><div class="card-title"><b>访问 IP 明细</b><span>服务器无感获取，不需要访客授权；升级前仅保存单向匿名标识，无法还原真实 IP，升级后的新访问自动显示真实 IP</span></div></div><div class="table-wrap"><table id="insight-ips"><thead><tr><th>最近访问</th><th>IP / 历史标识</th><th>设备与浏览器</th><th>微信</th><th>打开 / 点击</th><th>访问房源及次数</th></tr></thead><tbody></tbody></table></div></div>
           <div class="card"><div class="card-head"><div class="card-title"><b>分享链接记录</b><span>每条链接单独统计累计访问，可随时停用；停用后旧链接立即失效</span></div></div><div class="table-wrap"><table id="insight-shares"><thead><tr><th>时间</th><th>类型</th><th>方式</th><th>房源</th><th>累计访问</th><th>点击</th><th>操作人</th><th>有效期至</th><th>状态</th><th>操作</th></tr></thead><tbody></tbody></table></div></div>
         </section>
 
@@ -3861,11 +3881,18 @@ async function meterMeterRecords(uid,accountIndex=null){
     if(!r.ok)throw new Error(r.error||'读取失败');
     const money=v=>Number(v||0).toFixed(2).replace(/\.00$/,'');
     const rows=(r.rows||[]).map(x=>`<tr><td>${esc(x.paidAt||x.capturedAt||'—')}</td><td><b>${money(x.amount)} 元</b></td><td><code>${esc(x.orderNo)}</code></td><td>${esc(x.sourceName||meterSourceName(x.source))}</td><td>${x.pushFailed?`<span class="tag r">失败 ${x.pushFailed}</span>`:(x.pushOk?`<span class="tag g">成功 ${x.pushOk}</span>`:'<span class="tag gray">未推送</span>')}</td><td><button class="row-btn danger" onclick="meterLibDeleteRecharge(${x.id},'${esc(r.room||r.uid)}','${esc(r.uid)}')">删除</button></td></tr>`).join('');
-    openModal(`<div class="modal-close"><button class="btn ghost sm" onclick="closeModal()">关闭</button></div>
+    const topAction=fromAccount
+      ? `<button class="btn ghost sm" onclick="meterDetail(${accountIndex})">返回账户详情</button>`
+      : `<button class="btn ghost sm" onclick="closeModal()">关闭</button>`;
+    const footer=fromAccount
+      ? `<div class="row" style="margin-top:12px;justify-content:space-between"><button class="btn ghost" onclick="meterDetail(${accountIndex})">返回账户详情</button><button class="btn ghost" onclick="closeModal()">关闭</button></div>`
+      : `<div class="row" style="margin-top:12px;justify-content:flex-end"><button class="btn ghost" onclick="closeModal()">关闭</button></div>`;
+    openModal(`<div class="modal-close">${topAction}</div>
       <h3>${esc(r.room||r.uid)} · 充值记录</h3>
       <p class="subtitle">户号 <code>${esc(r.uid)}</code> · 累计 <b>${r.count||0} 笔 / ${money(r.amount)} 元</b>${r.firstAt?` · 首次 ${esc(r.firstAt)} · 最近 ${esc(r.lastAt)}`:''}</p>
       <div class="row" style="margin:10px 0"><button class="btn sm" onclick="meterLibRecharge('${esc(r.uid)}','${esc(r.room||'')}',true)">补录一笔充值</button></div>
-      <div class="table-wrap" style="max-height:420px"><table><thead><tr><th>到账时间</th><th>金额</th><th>订单号</th><th>来源</th><th>推送</th><th>操作</th></tr></thead><tbody>${rows||'<tr><td colspan="6"><div class="empty">这块表还没有充值记录</div></td></tr>'}</tbody></table></div>`,null,true);
+      <div class="table-wrap"><table><thead><tr><th>到账时间</th><th>金额</th><th>订单号</th><th>来源</th><th>推送</th><th>操作</th></tr></thead><tbody>${rows||'<tr><td colspan="6"><div class="empty">这块表还没有充值记录</div></td></tr>'}</tbody></table></div>
+      ${footer}`,null,true,false,true);
   }catch(e){toast('单表充值记录读取失败：'+e.message,true)}
 }
 async function meterLibDeleteRecharge(id,name,uid=''){
@@ -3896,9 +3923,16 @@ async function meterLibHistory(uid,room){
       <div class="table-wrap"><table><thead><tr><th>刷新时间</th><th>剩余电量</th><th>累计用量</th></tr></thead><tbody>${rows||'<tr><td colspan="3"><div class="empty">这块表还没有刷新记录</div></td></tr>'}</tbody></table></div>`,null,true,false,true);
   }catch(e){toast('刷新记录读取失败：'+e.message,true)}
 }
+function meterRechargeCancel(){
+  const back=METER_RECHARGE_RETURN;
+  if(back&&back.type==='account'&&Number.isInteger(back.index)&&back.uid){
+    return meterMeterRecords(back.uid,back.index);
+  }
+  closeModal();
+}
 function meterLibRecharge(uid,room,fromAccount=false){
   if(!fromAccount)METER_RECHARGE_RETURN=null;
-  openModal(`<div class="modal-close"><button class="btn ghost sm" onclick="closeModal()">关闭</button></div>
+  openModal(`<div class="modal-close"><button class="btn ghost sm" onclick="meterRechargeCancel()">返回充值记录</button></div>
     <h3>${esc(room||'')} · 补录充值</h3>
     <p class="subtitle">用于机器人漏抓时手工补齐真实充值单；这里不发起微信支付，实际充值仍在米兰公馆公众号完成。补录后按该户号登记的电表关系推送。</p>
     <div class="field"><label>电表户号</label><input id="man-uid" value="${esc(uid)}" readonly></div>
@@ -3906,7 +3940,7 @@ function meterLibRecharge(uid,room,fromAccount=false){
     <div class="field"><label>订单号（可留空自动生成）</label><input id="man-order" placeholder="公众号订单号"></div>
     <div class="field"><label>到账时间</label><input id="man-paid" value="${esc(meterTime(Date.now()/1000))}"></div>
     <div class="field"><label><input id="man-push" type="checkbox" checked style="width:auto;margin-right:6px">按电表登记关系立即推送</label></div>
-    <div class="row" style="margin-top:12px"><button class="btn" onclick="meterLibDoManual()">确认补录</button><button class="btn ghost" onclick="closeModal()">取消</button></div>`,null,true);
+    <div class="row" style="margin-top:12px"><button class="btn" onclick="meterLibDoManual()">确认补录</button><button class="btn ghost" onclick="meterRechargeCancel()">取消</button></div>`,null,true);
 }
 async function meterLibDoManual(){
   const uid=($('man-uid').value||'').trim();
@@ -6478,10 +6512,18 @@ async function loadInsight(){
   $('insight-shares').querySelector('tbody').innerHTML=(sh.records||[]).map(r=>{
     const kind=INSIGHT_KIND_LABELS[r.kind]||r.kind||'分享';
     const mode=r.mode==='full'?'完整展示':'脱敏展示';
-    const expired=!r.revoked&&r.expiresAt&&Number(r.expiresAt)*1000<Date.now();
+    const expired=!!r.expiresAt&&Number(r.expiresAt)*1000<Date.now();
     const status=r.revoked?'<span class="tag r">已停用</span>':(expired?'<span class="tag gray">已过期</span>':'<span class="tag g">有效</span>');
-    const canStop=!r.revoked&&!expired;
-    const action=canStop?`<button class="row-btn danger" onclick="revokeInsightShare(${Number(r.id)})">停用</button>`:'<button class="row-btn" disabled>已停用</button>';
+    let action;
+    if(r.revoked&&!expired){
+      action=`<button class="row-btn" onclick="enableInsightShare(${Number(r.id)})">重新启用</button>`;
+    }else if(!r.revoked&&!expired){
+      action=`<button class="row-btn danger" onclick="revokeInsightShare(${Number(r.id)})">停用</button>`;
+    }else if(r.revoked){
+      action='<button class="row-btn" disabled>已停用/过期</button>';
+    }else{
+      action='<button class="row-btn" disabled>已过期</button>';
+    }
     return `<tr><td class="nowrap">${fmtTime(r.ts)}</td><td>${esc(kind)}</td><td>${esc(mode)}</td><td>${insightRoomText(r)}</td><td><b>${r.visitCount||0}</b></td><td>${r.clickCount||0}</td><td>${esc(r.operator||'—')}</td><td>${insightExpiry(r)}</td><td>${status}</td><td><div class="row-actions">${action}</div></td></tr>`;
   }).join('')||'<tr><td colspan="10"><div class="empty">暂无分享记录</div></td></tr>';
 }
@@ -6494,6 +6536,16 @@ async function revokeInsightShare(id){
     });
     if(d.ok){toast('分享链接已停用');loadInsight()}else toast(d.error||'停用失败',true);
   }catch(e){toast('停用失败：'+e.message,true)}
+}
+async function enableInsightShare(id){
+  if(!id)return;
+  if(!await uiConfirm('确定重新启用这条分享链接？\n原链接仍在有效期内时可继续打开；如果已经过期，需要重新生成分享链接。',{okText:'重新启用'}))return;
+  try{
+    const d=await api('/admin/api/share-records/'+encodeURIComponent(id)+'/enable',{
+      method:'POST',body:JSON.stringify({owner:STATE.insightOwner||''})
+    });
+    if(d.ok){toast('分享链接已重新启用');loadInsight()}else toast(d.error||'启用失败',true);
+  }catch(e){toast('启用失败：'+e.message,true)}
 }
 $('insight-refresh').onclick=loadInsight;
 $('insight-days').onchange=loadInsight;

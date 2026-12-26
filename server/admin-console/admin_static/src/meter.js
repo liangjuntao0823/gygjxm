@@ -540,11 +540,18 @@ async function meterMeterRecords(uid,accountIndex=null){
     if(!r.ok)throw new Error(r.error||'读取失败');
     const money=v=>Number(v||0).toFixed(2).replace(/\.00$/,'');
     const rows=(r.rows||[]).map(x=>`<tr><td>${esc(x.paidAt||x.capturedAt||'—')}</td><td><b>${money(x.amount)} 元</b></td><td><code>${esc(x.orderNo)}</code></td><td>${esc(x.sourceName||meterSourceName(x.source))}</td><td>${x.pushFailed?`<span class="tag r">失败 ${x.pushFailed}</span>`:(x.pushOk?`<span class="tag g">成功 ${x.pushOk}</span>`:'<span class="tag gray">未推送</span>')}</td><td><button class="row-btn danger" onclick="meterLibDeleteRecharge(${x.id},'${esc(r.room||r.uid)}','${esc(r.uid)}')">删除</button></td></tr>`).join('');
-    openModal(`<div class="modal-close"><button class="btn ghost sm" onclick="closeModal()">关闭</button></div>
+    const topAction=fromAccount
+      ? `<button class="btn ghost sm" onclick="meterDetail(${accountIndex})">返回账户详情</button>`
+      : `<button class="btn ghost sm" onclick="closeModal()">关闭</button>`;
+    const footer=fromAccount
+      ? `<div class="row" style="margin-top:12px;justify-content:space-between"><button class="btn ghost" onclick="meterDetail(${accountIndex})">返回账户详情</button><button class="btn ghost" onclick="closeModal()">关闭</button></div>`
+      : `<div class="row" style="margin-top:12px;justify-content:flex-end"><button class="btn ghost" onclick="closeModal()">关闭</button></div>`;
+    openModal(`<div class="modal-close">${topAction}</div>
       <h3>${esc(r.room||r.uid)} · 充值记录</h3>
       <p class="subtitle">户号 <code>${esc(r.uid)}</code> · 累计 <b>${r.count||0} 笔 / ${money(r.amount)} 元</b>${r.firstAt?` · 首次 ${esc(r.firstAt)} · 最近 ${esc(r.lastAt)}`:''}</p>
       <div class="row" style="margin:10px 0"><button class="btn sm" onclick="meterLibRecharge('${esc(r.uid)}','${esc(r.room||'')}',true)">补录一笔充值</button></div>
-      <div class="table-wrap" style="max-height:420px"><table><thead><tr><th>到账时间</th><th>金额</th><th>订单号</th><th>来源</th><th>推送</th><th>操作</th></tr></thead><tbody>${rows||'<tr><td colspan="6"><div class="empty">这块表还没有充值记录</div></td></tr>'}</tbody></table></div>`,null,true);
+      <div class="table-wrap"><table><thead><tr><th>到账时间</th><th>金额</th><th>订单号</th><th>来源</th><th>推送</th><th>操作</th></tr></thead><tbody>${rows||'<tr><td colspan="6"><div class="empty">这块表还没有充值记录</div></td></tr>'}</tbody></table></div>
+      ${footer}`,null,true,false,true);
   }catch(e){toast('单表充值记录读取失败：'+e.message,true)}
 }
 async function meterLibDeleteRecharge(id,name,uid=''){
@@ -575,9 +582,16 @@ async function meterLibHistory(uid,room){
       <div class="table-wrap"><table><thead><tr><th>刷新时间</th><th>剩余电量</th><th>累计用量</th></tr></thead><tbody>${rows||'<tr><td colspan="3"><div class="empty">这块表还没有刷新记录</div></td></tr>'}</tbody></table></div>`,null,true,false,true);
   }catch(e){toast('刷新记录读取失败：'+e.message,true)}
 }
+function meterRechargeCancel(){
+  const back=METER_RECHARGE_RETURN;
+  if(back&&back.type==='account'&&Number.isInteger(back.index)&&back.uid){
+    return meterMeterRecords(back.uid,back.index);
+  }
+  closeModal();
+}
 function meterLibRecharge(uid,room,fromAccount=false){
   if(!fromAccount)METER_RECHARGE_RETURN=null;
-  openModal(`<div class="modal-close"><button class="btn ghost sm" onclick="closeModal()">关闭</button></div>
+  openModal(`<div class="modal-close"><button class="btn ghost sm" onclick="meterRechargeCancel()">返回充值记录</button></div>
     <h3>${esc(room||'')} · 补录充值</h3>
     <p class="subtitle">用于机器人漏抓时手工补齐真实充值单；这里不发起微信支付，实际充值仍在米兰公馆公众号完成。补录后按该户号登记的电表关系推送。</p>
     <div class="field"><label>电表户号</label><input id="man-uid" value="${esc(uid)}" readonly></div>
@@ -585,7 +599,7 @@ function meterLibRecharge(uid,room,fromAccount=false){
     <div class="field"><label>订单号（可留空自动生成）</label><input id="man-order" placeholder="公众号订单号"></div>
     <div class="field"><label>到账时间</label><input id="man-paid" value="${esc(meterTime(Date.now()/1000))}"></div>
     <div class="field"><label><input id="man-push" type="checkbox" checked style="width:auto;margin-right:6px">按电表登记关系立即推送</label></div>
-    <div class="row" style="margin-top:12px"><button class="btn" onclick="meterLibDoManual()">确认补录</button><button class="btn ghost" onclick="closeModal()">取消</button></div>`,null,true);
+    <div class="row" style="margin-top:12px"><button class="btn" onclick="meterLibDoManual()">确认补录</button><button class="btn ghost" onclick="meterRechargeCancel()">取消</button></div>`,null,true);
 }
 async function meterLibDoManual(){
   const uid=($('man-uid').value||'').trim();

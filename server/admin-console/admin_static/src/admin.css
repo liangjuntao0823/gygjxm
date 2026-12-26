@@ -685,6 +685,26 @@ tbody td .subtitle{font-size:9.5px;color:var(--faint);margin-top:2px}
     overflow-y:visible;
     -webkit-overflow-scrolling:touch;
   }
+  /* 宽屏填充弹窗（如单表充值记录）在手机上由整个弹层滚动，避免表格只剩半屏 */
+  .modal .box.wide.fill{
+    display:block;
+    height:94vh;
+    height:94dvh;
+    max-height:94vh;
+    max-height:94dvh;
+    overflow-x:hidden;
+    overflow-y:auto;
+    overscroll-behavior:contain;
+    -webkit-overflow-scrolling:touch;
+  }
+  .modal .box.wide.fill .modal-close{top:0;margin:-18px -18px 8px}
+  .modal .box.wide.fill>.table-wrap{
+    flex:none;
+    max-height:none;
+    overflow-x:auto;
+    overflow-y:visible;
+    -webkit-overflow-scrolling:touch;
+  }
 }
 
 .meter-trend{background:#fff;border:1px solid var(--line);border-radius:12px;padding:10px;margin-bottom:12px}

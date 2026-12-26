@@ -241,6 +241,15 @@ class HouseConsole:
                 share_id, all_owners=True)
         return {"ok": changed > 0, "changed": int(changed)}
 
+    def enable_share(self, share_id: int, owner: str = "") -> dict[str, Any]:
+        owner = str(owner or "").strip()
+        if owner:
+            changed = self.store.share_record_enable(
+                share_id, owner=owner, all_owners=False)
+        else:
+            changed = self.store.share_record_enable(
+                share_id, all_owners=True)
+        return {"ok": changed > 0, "changed": int(changed)}
 
     def export_json(self) -> tuple[bytes, str]:
         doc = self.store.list_houses(include_deleted=False)
