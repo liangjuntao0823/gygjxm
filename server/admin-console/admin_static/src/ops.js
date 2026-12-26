@@ -326,7 +326,7 @@ async function loadInsight(){
   const ipItems=(ips&&ips.items)||[];
   $('insight-ips').querySelector('tbody').innerHTML=ipItems.map(x=>{
     const device=[x.device,x.os,x.browser].filter(Boolean).map(esc).join(' · ')||'未知设备';
-    const roomText=(x.rooms||[]).map(r=>`${esc(r.label||r.roomKey||'未识别')} ${r.count||0}次`).join('；')||'仅打开页面';
+    const roomText=(x.rooms||[]).map(r=>`${esc(r.label||r.roomKey||'未识别')} 打开${r.views||0}/点击${r.clicks||0}`).join('；')||'仅打开页面';
     const wx=x.isWechat?'<span class="tag g">微信</span>':'<span class="tag gray">非微信</span>';
     return `<tr><td class="nowrap">${fmtTime(x.lastAt)}<div class="muted tiny">首次 ${fmtTime(x.firstAt)}</div></td><td><b>${esc(x.ipLabel||'—')}</b></td><td>${device}</td><td>${wx}</td><td>${x.visits||0} / ${x.clicks||0}</td><td class="ip-room-cell">${roomText}</td></tr>`;
   }).join('')||'<tr><td colspan="6"><div class="empty">当前时间范围内暂无访问 IP</div></td></tr>';
