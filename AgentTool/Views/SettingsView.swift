@@ -3393,9 +3393,19 @@ struct ShareInsightView: View {
 
     private var roomRankingSection: some View {
         let rows = (stats["roomRanking"] as? [[String: Any]]) ?? []
+        let pageViews = (stats["pageViews"] as? [[String: Any]]) ?? []
+        let pageText = pageViews.map { row -> String in
+            let label = (row["label"] as? String) ?? (row["roomKey"] as? String ?? "聚合页")
+            return "\(label) \(intValue(row["views"])) 次"
+        }.joined(separator: "；")
         return Section("房源点击排名") {
+            if !pageText.isEmpty {
+                Text("聚合页整组打开：\(pageText)。旧版整页打开无法还原到具体房源；新版点击房源卡片后会计入下方排名。")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+            }
             if rows.isEmpty {
-                Text("暂无数据；合集页、选房页的整页打开会在后台单独显示。")
+                Text("暂无具体房源访问/点击。")
                     .font(.footnote).foregroundStyle(.secondary)
             } else {
                 ForEach(Array(rows.prefix(20).enumerated()), id: \.offset) { _, row in
