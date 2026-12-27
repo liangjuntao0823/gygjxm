@@ -1,0 +1,18 @@
+[Unit]
+Description=Gongyu Security Log Watch (SSH/Nginx alerts)
+After=network-online.target meter-watch.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=ubuntu
+Group=ubuntu
+WorkingDirectory=/opt/meter-watch
+ExecStart=/usr/bin/python3 /opt/meter-watch/security_watch.py --home /opt/meter-watch
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+ReadWritePaths=/opt/meter-watch
+StandardOutput=journal
+StandardError=journal

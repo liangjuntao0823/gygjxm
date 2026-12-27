@@ -96,6 +96,7 @@ class FakeHub:
         self.store = FakeHubStore(users)
         self.dispatch_calls: list[dict[str, Any]] = []
         self.broadcast_calls: list[dict[str, Any]] = []
+        self.system_notice_calls: list[dict[str, Any]] = []
         self.test_calls: list[dict[str, Any]] = []
 
     def admin_tokens(self):
@@ -126,8 +127,14 @@ class FakeHub:
         return {"ok": True, "sent": 1, "total": 1}
 
     def broadcast(self, module, event_type, title, body, **kw):
-        self.broadcast_calls.append({"module": module, "title": title, "body": body})
+        self.broadcast_calls.append({"module": module, "event": event_type,
+                                     "title": title, "body": body, "data": kw.get("data")})
         return {"ok": True, "sent": 2, "total": 2, "users": 1}
+
+    def system_notice(self, title, body, event="system", data=None):
+        self.system_notice_calls.append({"title": title, "body": body,
+                                         "event": event, "data": data or {}})
+        return {"ok": True, "sent": 1, "users": 1, "route": "subscription"}
 
     def clear_bark_devices(self, token):
         user = self.users.get(str(token or ""))
@@ -638,6 +645,10 @@ class AdminAuditTests(unittest.TestCase):
         rows = admin.sys.audit_log()
         self.assertEqual(rows[0]["action"], "update")
         self.assertEqual(rows[0]["target"], "房源 1-2334")
+        self.assertEqual(rows[0]["method"], "PUT")
+        self.assertEqual(rows[0]["responseStatus"], 200)
+        self.assertTrue(rows[0]["responseOk"])
+        self.assertEqual(rows[0]["requestBody"]["fields"]["price"], 1200)
         self.assertTrue(any(x["action"] == "login" for x in rows))
         self.assertFalse(any("1200" in x["detail"] for x in rows))
 
@@ -648,6 +659,70 @@ class AdminAuditTests(unittest.TestCase):
         rows = admin.sys.audit_log()
         self.assertEqual(rows[0]["action"], "backup")
         self.assertEqual(rows[1]["target"], "用户推送设置")
+
+    def test_audit_context_persists_and_completes(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "admin_audit.json"
+            board = asym.SystemBoard(path)
+            rid = board.record("涛", "update", "房源 1-2334", "PUT /admin/api/house/houses/1-2334",
+                               context={"ip": "203.0.113.10", "method": "PUT",
+                                        "path": "/admin/api/house/houses/1-2334",
+                                        "userAgent": "iPhone",
+                                        "requestBody": {"fields": {"price": 1200}}})
+            board.update_record(rid, responseStatus=200, responseOk=True, durationMs=18)
+            loaded = asym.SystemBoard(path).audit_log(limit=1)[0]
+            self.assertEqual(loaded["ip"], "203.0.113.10")
+            self.assertEqual(loaded["method"], "PUT")
+            self.assertEqual(loaded["requestBody"]["fields"]["price"], 1200)
+            self.assertEqual(loaded["responseStatus"], 200)
+            self.assertTrue(loaded["responseOk"])
+            self.assertEqual(loaded["durationMs"], 18)
+
+    def test_failed_login_records_ip_ua_and_redacts_password(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            auth = aauth.AdminAuth(tmp)
+            hub = FakeHub({})
+            admin = type("A", (), {"auth": auth, "sys": asym.SystemBoard(),
+                                   "meter": None, "house": None, "hub": hub})()
+            h = FakeHandler("/admin/api/login",
+                            {"username": "admin", "password": "wrong-password"},
+                            headers={"X-Forwarded-For": "203.0.113.10, 10.0.0.1",
+                                     "User-Agent": "Mozilla/5.0 MicroMessenger"})
+            h.client_address = ("127.0.0.1", 51000)
+            aw.route_request(h, "POST", "/admin/api/login", admin)
+            self.assertEqual(h.status, 401)
+            row = admin.sys.audit_log(limit=1)[0]
+            self.assertEqual(row["action"], "login")
+            self.assertFalse(row["responseOk"])
+            self.assertEqual(row["responseStatus"], 401)
+            self.assertEqual(row["ip"], "203.0.113.10")
+            self.assertEqual(row["remoteAddr"], "127.0.0.1")
+            self.assertIn("MicroMessenger", row["userAgent"])
+            self.assertEqual(row["requestBody"]["username"], "admin")
+            self.assertEqual(row["requestBody"]["password"], "[REDACTED]")
+            self.assertEqual(len(hub.system_notice_calls), 1)
+            notice = hub.system_notice_calls[0]
+            self.assertEqual(notice["event"], "admin_login_failed")
+            self.assertEqual(notice["data"]["ip"], "203.0.113.10")
+
+    def test_sensitive_backup_download_completes_and_notifies(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            hub = FakeHub({})
+            admin = type("A", (), {"sys": asym.SystemBoard(), "hub": hub})()
+            h = FakeHandler("/admin/api/backup/download/house.db", headers={
+                "User-Agent": "curl/8.0", "X-Real-IP": "198.51.100.7"})
+            h.client_address = ("127.0.0.1", 51001)
+            h._admin_ctx = admin
+            rid = aw._audit_sensitive_read(
+                admin, "涛", "GET", "/admin/api/backup/download/house.db", h)
+            self.assertTrue(rid)
+            aw._complete_audit(h, 200, {"ok": True})
+            row = admin.sys.audit_log(limit=1)[0]
+            self.assertEqual(row["action"], "download")
+            self.assertEqual(row["target"], "数据库备份")
+            self.assertEqual(row["ip"], "198.51.100.7")
+            self.assertEqual(row["responseStatus"], 200)
+            self.assertEqual(hub.system_notice_calls[0]["event"], "backup_downloaded")
 
 
 class RouteTests(unittest.TestCase):

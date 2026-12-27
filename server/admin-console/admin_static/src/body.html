@@ -725,9 +725,9 @@
             <div class="table-wrap" style="margin-top:12px"><table id="readonly-table"><thead><tr><th>用途 / 设备</th><th>权限</th><th>令牌</th><th>创建时间</th><th>最近使用</th><th>状态</th><th>操作</th></tr></thead><tbody></tbody></table></div>
           </div>
           <div class="card">
-            <div class="card-head"><div class="card-title"><b>后台操作日志</b><span>登录、配置、房源、电表、推送、备份等后台操作 · 最近 200 条 · 重启保留</span></div></div>
-            <div class="audit-tools"><input id="audit-q" type="search" placeholder="筛选操作人 / 动作 / 目标 / 详情" style="max-width:320px"><button class="btn ghost sm" id="audit-export"><svg class="ico"><use href="#i-download"/></svg>导出 CSV</button></div>
-            <div class="table-wrap"><table id="sys-audit"><thead><tr><th>时间</th><th>操作人</th><th>动作</th><th>目标</th><th>详情</th></tr></thead><tbody></tbody></table></div>
+            <div class="card-head"><div class="card-title"><b>后台操作日志</b><span>登录、配置、房源、电表、推送、备份等操作 · 含来源 IP、设备、请求参数和响应状态 · 最近 200 条 · 重启保留</span></div></div>
+            <div class="audit-tools"><input id="audit-q" type="search" placeholder="筛选操作人 / 动作 / 目标 / IP / 路径 / 参数" style="max-width:360px"><button class="btn ghost sm" id="audit-export"><svg class="ico"><use href="#i-download"/></svg>导出 CSV</button></div>
+            <div class="table-wrap"><table id="sys-audit" class="audit-table"><thead><tr><th>时间</th><th>操作人</th><th>动作</th><th>目标</th><th>详情 / 请求参数</th><th>来源 IP</th><th>设备 / 浏览器</th><th>结果</th></tr></thead><tbody></tbody></table></div>
           </div>
         </section>
 

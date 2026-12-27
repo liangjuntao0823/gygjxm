@@ -717,10 +717,69 @@ async function loadSys(){
     loadReadonly();
   }catch(e){toast('服务器信息读取失败：'+e.message,true)}
 }
+const AUDIT_ACTION_LABELS={start:'启动',restart:'重启',stop:'停止',update:'修改',delete:'删除',backup:'备份',create:'新增',restore:'还原',login:'登录',logout:'退出',password:'改密',send:'推送',rotate:'轮换',upload:'上传',download:'下载',export:'导出',view:'查看',unauthorized:'未授权'};
+function auditBodyText(v){
+  if(v===null||v===undefined||v==='')return '';
+  if(typeof v==='string'){
+    try{return JSON.stringify(JSON.parse(v),null,2)}catch(e){return v}
+  }
+  try{return JSON.stringify(v,null,2)}catch(e){return String(v)}
+}
+function auditShortUA(ua){
+  const s=String(ua||'');
+  if(!s)return '—';
+  let browser='未知浏览器';
+  if(/MicroMessenger/i.test(s))browser='微信';
+  else if(/wxwork/i.test(s))browser='企业微信';
+  else if(/Edg\//i.test(s))browser='Edge';
+  else if(/Chrome\//i.test(s))browser='Chrome';
+  else if(/Safari\//i.test(s))browser='Safari';
+  else if(/Firefox\//i.test(s))browser='Firefox';
+  let os='';
+  if(/iPhone|iPad|iPod/i.test(s))os='iOS';
+  else if(/Android/i.test(s))os='Android';
+  else if(/Windows NT/i.test(s))os='Windows';
+  else if(/Mac OS X/i.test(s))os='macOS';
+  else if(/Linux/i.test(s))os='Linux';
+  return [browser,os].filter(Boolean).join(' · ')||'未知设备';
+}
+function auditRequestLine(x){
+  const method=x.method||'';
+  const path=x.path||x.url||'';
+  if(!method&&!path)return '';
+  const query=x.query?`?${x.query}`:'';
+  return `${method?esc(method)+' ':''}<code>${esc(path)}${esc(query)}</code>`;
+}
 function renderAudit(){
   const q=(STATE.auditQuery||'').toLowerCase();
-  const rows=(STATE.audit||[]).filter(x=>!q||`${x.ts||''} ${x.actor||''} ${x.action||''} ${x.target||''} ${x.detail||''}`.toLowerCase().includes(q));
-  $('sys-audit').querySelector('tbody').innerHTML=rows.map(x=>`<tr><td>${esc(x.ts)}</td><td>${esc(x.actor)}</td><td>${{start:'启动',restart:'重启',stop:'停止',update:'修改',delete:'删除',backup:'备份',create:'新增',restore:'还原',login:'登录',logout:'退出',password:'改密',send:'推送',rotate:'轮换',upload:'上传'}[x.action]||esc(x.action)}</td><td>${esc(x.target)}</td><td class="muted">${esc(x.detail||'')}</td></tr>`).join('')||'<tr><td colspan="5"><div class="empty">没有匹配的日志</div></td></tr>';
+  const rows=(STATE.audit||[]).filter(x=>!q||JSON.stringify(x).toLowerCase().includes(q));
+  $('sys-audit').querySelector('tbody').innerHTML=rows.map(x=>{
+    const body=auditBodyText(x.requestBody);
+    const ip=x.ip||x.remoteAddr||'—';
+    const ipSubs=[];
+    if(x.remoteAddr&&x.remoteAddr!==x.ip)ipSubs.push(`直连 ${esc(x.remoteAddr)}`);
+    if(x.forwardedFor&&x.forwardedFor!==x.ip)ipSubs.push(`转发 ${esc(x.forwardedFor)}`);
+    if(x.realIp&&x.realIp!==x.ip&&!String(x.forwardedFor||'').includes(x.realIp))ipSubs.push(`X-Real-IP ${esc(x.realIp)}`);
+    const ok=x.responseOk===true;
+    const resultCls=ok?'g':(x.responseOk===false?'r':'gray');
+    const resultText=x.responseOk===true?'成功':(x.responseOk===false?'失败':'未记录');
+    return `<tr>
+      <td class="nowrap">${esc(x.ts||'')}</td>
+      <td>${esc(x.actor||'—')}</td>
+      <td><span class="tag gray">${esc(AUDIT_ACTION_LABELS[x.action]||x.action||'—')}</span></td>
+      <td>${esc(x.target||'—')}</td>
+      <td class="audit-detail">
+        <div>${esc(x.detail||'')}</div>
+        ${auditRequestLine(x)?`<div class="subtitle audit-line">${auditRequestLine(x)}</div>`:''}
+        ${body?`<details class="audit-body"><summary>请求参数（已脱敏凭据）</summary><pre>${esc(body)}</pre></details>`:''}
+        ${x.responseError?`<div class="subtitle" style="color:#d33">错误：${esc(x.responseError)}</div>`:''}
+        ${x.referer?`<div class="subtitle" title="${esc(x.referer)}">来源页：${esc(x.referer)}</div>`:''}
+      </td>
+      <td class="nowrap"><code>${esc(ip)}</code>${ipSubs.length?`<div class="subtitle">${ipSubs.join('<br>')}</div>`:''}</td>
+      <td><div>${esc(auditShortUA(x.userAgent))}</div>${x.userAgent?`<details class="audit-ua"><summary>完整 User-Agent</summary><div class="subtitle">${esc(x.userAgent)}</div></details>`:''}</td>
+      <td class="nowrap"><span class="tag ${resultCls}">${esc(x.responseStatus||'—')} · ${resultText}</span>${x.durationMs?`<div class="subtitle">${esc(x.durationMs)} ms</div>`:''}</td>
+    </tr>`;
+  }).join('')||'<tr><td colspan="8"><div class="empty">没有匹配的日志</div></td></tr>';
 }
 async function sysCtrl(unit,action){
   const label={start:'启动',restart:'重启',stop:'停止'}[action]||action;
@@ -731,8 +790,16 @@ async function sysCtrl(unit,action){
 $('sys-refresh').onclick=loadSys;
 $('audit-q').addEventListener('input',e=>{STATE.auditQuery=e.target.value.trim();renderAudit()});
 $('audit-export').onclick=()=>{
-  const rows=[['时间','操作人','动作','目标','详情'],...(STATE.audit||[]).map(x=>[x.ts||'',x.actor||'',x.action||'',x.target||'',x.detail||''])];
-  const csv=rows.map(r=>r.map(v=>`"${String(v).replace(/"/g,'""')}"`).join(',')).join('\n');
+  const headers=['时间','操作人','动作','目标','详情','来源IP','直连IP','X-Forwarded-For','X-Real-IP','方法','路径','查询串','完整URL','User-Agent','Referer','Accept-Language','Content-Type','请求参数','响应状态','是否成功','响应错误','耗时ms'];
+  const rows=[headers,...(STATE.audit||[]).map(x=>[
+    x.ts||'',x.actor||'',x.action||'',x.target||'',x.detail||'',
+    x.ip||'',x.remoteAddr||'',x.forwardedFor||'',x.realIp||'',
+    x.method||'',x.path||'',x.query||'',x.url||'',x.userAgent||'',x.referer||'',
+    x.acceptLanguage||'',x.contentType||'',auditBodyText(x.requestBody),
+    x.responseStatus||'',x.responseOk===true?'成功':(x.responseOk===false?'失败':''),
+    x.responseError||'',x.durationMs||''
+  ])];
+  const csv=rows.map(r=>r.map(v=>`"${String(v??'').replace(/"/g,'""')}"`).join(',')).join('\n');
   const blob=new Blob(['\ufeff'+csv],{type:'text/csv;charset=utf-8'});
   const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download=`后台操作日志-${new Date().toISOString().slice(0,10)}.csv`;a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000);
 };

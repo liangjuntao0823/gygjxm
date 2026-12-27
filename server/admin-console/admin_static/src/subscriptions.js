@@ -2,7 +2,7 @@
    订阅管理：板块主/备通道、接收人、系统子事件、逐人可达性、投递
    ============================================================ */
 const SUBS_MODULES=[
-  {key:'system',name:'系统通知',desc:'机器人掉线/恢复、磁盘、备份、管理员通知'},
+  {key:'system',name:'系统通知',desc:'机器人、磁盘、备份、管理员通知和后台安全事件'},
   {key:'meter',name:'电表值守',desc:'低电量、拉闸、恢复、轮询异常'},
   {key:'house',name:'房源动态',desc:'新增、编辑、删除、改房号；机器人主、企微备'},
   {key:'todo',name:'待办提醒',desc:'待办到点提醒'},
@@ -16,6 +16,20 @@ const SUBS_SYSTEM_EVENTS=[
   ['backup_failed','数据库备份失败','每日备份或手动备份失败'],
   ['backup','备份完成','每日/手动备份成功，默认沿用旧备份接收人'],
   ['admin_custom','管理员自定义通知','后台手动发给管理员的系统级通知'],
+  ['admin_login_success','后台登录成功','管理员登录后台成功；可按需关闭'],
+  ['admin_login_failed','后台登录失败','密码错误、尝试过多或可疑来源登录失败'],
+  ['admin_password_changed','后台密码修改','后台登录密码被修改'],
+  ['admin_access_code_rotated','接入码轮换','只读接入码或电表接入码被轮换'],
+  ['readonly_token_changed','只读令牌变更','只读令牌创建、停用或删除'],
+  ['backup_downloaded','数据库备份下载','后台下载数据库备份文件'],
+  ['backup_restored','数据库备份还原','使用备份还原数据库'],
+  ['backup_deleted','数据库备份删除','删除数据库备份文件'],
+  ['data_exported','后台数据导出','导出电表、房源等后台数据'],
+  ['admin_unauthorized','未授权访问后台接口','写操作、备份导出或令牌列表的未登录/越权访问'],
+  ['ssh_bruteforce','SSH 爆破尝试','10 分钟内同一 IP 多次 SSH 认证失败'],
+  ['ssh_password_login','SSH 密码或 root 登录','检测到 SSH 密码登录，或 root 用户登录成功'],
+  ['sensitive_file_download','敏感文件下载','Nginx 记录到数据库、备份、压缩包等敏感文件下载成功'],
+  ['web_scan_detected','网站扫描或接口爆破','大量 403/404 扫描，或后台接口连续未授权访问'],
 ];
 function subsUserRows(){return (STATE.push&&STATE.push.users)||[]}
 function subsName(k){if(k==='mahjong')return '麻将通知';const m=SUBS_MODULES.find(x=>x.key===k);return m?m.name:k}

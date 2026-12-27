@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import json
 import os
+import secrets
 import shutil
 import subprocess
 import threading
@@ -58,6 +59,15 @@ SYSTEMCTL_TIMEOUT = 10.0
 NET_SAMPLE_SEC = 0.25
 AUDIT_CAP = 500
 AUDIT_FILE = "admin_audit.json"
+AUDIT_EXTRA_FIELDS = (
+    "ip", "remoteAddr", "forwardedFor", "realIp",
+    "method", "path", "query", "url",
+    "userAgent", "referer", "acceptLanguage", "contentType",
+    "requestBody", "responseStatus", "responseOk", "responseError",
+    "durationMs",
+)
+AUDIT_INT_FIELDS = {"responseStatus", "durationMs", "seq"}
+AUDIT_BOOL_FIELDS = {"responseOk"}
 TRAFFIC_FILE = "admin_traffic.json"
 MONTHLY_TRAFFIC_QUOTA_BYTES = 300_000_000_000  # 300GB/月（出网流量）
 BOOT_SEED_WINDOW_SEC = 24 * 3600
@@ -143,6 +153,7 @@ class SystemBoard:
         self._audit_lock = threading.Lock()
         self._audit_path = Path(audit_path) if audit_path else None
         self._audit: list[dict[str, Any]] = self._load_audit()
+        self._audit_seq = max((int(row.get("seq") or 0) for row in self._audit), default=0)
         self._traffic_lock = threading.Lock()
         self._traffic_path = Path(traffic_path) if traffic_path else None
         self._traffic: dict[str, Any] = self._load_traffic()
@@ -245,6 +256,29 @@ class SystemBoard:
         }
 
     # ---- 审计（落盘，跨重启保留）----
+    @staticmethod
+    def _normalize_audit_value(key: str, value: Any) -> Any:
+        if key == "requestBody":
+            if isinstance(value, (dict, list)):
+                return value
+            return str(value or "")
+        if key in AUDIT_INT_FIELDS:
+            try:
+                return int(value or 0)
+            except (TypeError, ValueError):
+                return 0
+        if key in AUDIT_BOOL_FIELDS:
+            if isinstance(value, bool):
+                return value
+            if isinstance(value, str):
+                return value.strip().lower() in ("1", "true", "yes", "ok")
+            return bool(value) if value is not None else False
+        if value is None:
+            return ""
+        if isinstance(value, (dict, list)):
+            return json.dumps(value, ensure_ascii=False, sort_keys=True)
+        return str(value)
+
     def _load_audit(self) -> list[dict[str, Any]]:
         path = self._audit_path
         if path is None:
@@ -261,12 +295,16 @@ class SystemBoard:
             if not isinstance(row, dict):
                 continue
             item = {
+                "id": str(row.get("id") or ""),
+                "seq": self._normalize_audit_value("seq", row.get("seq")),
                 "ts": str(row.get("ts") or ""),
                 "actor": str(row.get("actor") or ""),
                 "action": str(row.get("action") or ""),
                 "target": str(row.get("target") or ""),
                 "detail": str(row.get("detail") or ""),
             }
+            for key in AUDIT_EXTRA_FIELDS:
+                item[key] = self._normalize_audit_value(key, row.get(key))
             if item["ts"] or item["action"] or item["actor"]:
                 out.append(item)
         return out[-AUDIT_CAP:]
@@ -278,7 +316,7 @@ class SystemBoard:
         try:
             path.parent.mkdir(parents=True, exist_ok=True)
             tmp = path.with_name(path.name + ".tmp")
-            tmp.write_text(json.dumps({"version": 1, "items": self._audit},
+            tmp.write_text(json.dumps({"version": 2, "items": self._audit},
                                       ensure_ascii=False, indent=2),
                            encoding="utf-8")
             try:
@@ -290,20 +328,58 @@ class SystemBoard:
             # 审计落盘失败不能影响后台主流程；内存记录仍然可用。
             pass
 
-    def record(self, actor: str, action: str, target: str = "", detail: str = "") -> None:
-        """写一条后台操作审计。actor 为登录用户名；不得写入密码/令牌/正文。"""
-        item = {
+    def record(self, actor: str, action: str, target: str = "", detail: str = "",
+               context: dict[str, Any] | None = None) -> str:
+        """写一条后台操作审计。
+
+        审计文件只保存后台操作上下文；密码、令牌、Cookie、Authorization 等
+        凭据由 admin_web 层在写入前替换为 [REDACTED]，避免审计文件本身成为泄露源。
+        """
+        ctx = context if isinstance(context, dict) else {}
+        self._audit_seq += 1
+        item: dict[str, Any] = {
+            "id": secrets.token_hex(8),
+            "seq": self._audit_seq,
             "ts": time.strftime("%Y-%m-%dT%H:%M:%S"),
-            "actor": str(actor or "system")[:80],
-            "action": str(action or "update")[:32],
-            "target": str(target or "")[:160],
-            "detail": str(detail or "")[:300],
+            "actor": str(actor or "system"),
+            "action": str(action or "update"),
+            "target": str(target or ""),
+            "detail": str(detail or ""),
         }
+        for key in AUDIT_EXTRA_FIELDS:
+            item[key] = self._normalize_audit_value(key, ctx.get(key))
         with self._audit_lock:
             self._audit.append(item)
             if len(self._audit) > AUDIT_CAP:
                 self._audit = self._audit[-AUDIT_CAP:]
             self._save_audit_locked()
+        return str(item["id"])
+
+    def update_record(self, record_id: str, **updates: Any) -> dict[str, Any]:
+        """补全响应状态等请求结束后才知道的审计字段。"""
+        rid = str(record_id or "")
+        if not rid:
+            return {}
+        with self._audit_lock:
+            for item in reversed(self._audit):
+                if str(item.get("id") or "") != rid:
+                    continue
+                for key, value in updates.items():
+                    if key in AUDIT_EXTRA_FIELDS:
+                        item[key] = self._normalize_audit_value(key, value)
+                self._save_audit_locked()
+                return dict(item)
+        return {}
+
+    def get_record(self, record_id: str) -> dict[str, Any]:
+        rid = str(record_id or "")
+        if not rid:
+            return {}
+        with self._audit_lock:
+            for item in reversed(self._audit):
+                if str(item.get("id") or "") == rid:
+                    return dict(item)
+        return {}
 
     def _record_audit(self, actor: str, action: str, target: str, detail: str) -> None:
         self.record(actor, action, target, detail)
@@ -314,7 +390,7 @@ class SystemBoard:
         except (TypeError, ValueError):
             limit = 200
         with self._audit_lock:
-            return list(reversed(self._audit[-limit:]))
+            return [dict(item) for item in reversed(self._audit[-limit:])]
 
     # ---- 看板 ----
     def overview(self) -> dict[str, Any]:

@@ -18,9 +18,12 @@
 
 from __future__ import annotations
 
+import ipaddress
 import json
 import logging
+import re
 import threading
+import time
 import urllib.parse
 from pathlib import Path
 from typing import Any
@@ -56,6 +59,7 @@ def _send_json(handler: Any, status: int, obj: dict[str, Any],
             handler.send_header("Set-Cookie", f"{k}={v}; Path=/; HttpOnly; SameSite=Lax")
     handler.end_headers()
     handler.wfile.write(body)
+    _complete_audit(handler, status, obj)
 
 
 def _send_file(handler: Any, status: int, body: bytes, filename: str,
@@ -68,6 +72,7 @@ def _send_file(handler: Any, status: int, body: bytes, filename: str,
         f"attachment; filename*=UTF-8''{urllib.parse.quote(filename)}")
     handler.end_headers()
     handler.wfile.write(body)
+    _complete_audit(handler, status, {"ok": status < 400})
 
 
 def _send_inline_file(handler: Any, status: int, body: bytes, filename: str,
@@ -107,6 +112,7 @@ def _send_inline_file(handler: Any, status: int, body: bytes, filename: str,
     handler.send_header("Cache-Control", "private, max-age=300")
     handler.end_headers()
     handler.wfile.write(payload)
+    _complete_audit(handler, status, {"ok": status < 400})
 
 
 def _send_media_file(handler: Any, path: Path, filename: str, content_type: str,
@@ -159,6 +165,7 @@ def _send_media_file(handler: Any, path: Path, filename: str, content_type: str,
                 break
             handler.wfile.write(chunk)
             remaining -= len(chunk)
+    _complete_audit(handler, 206 if partial else 200, {"ok": True})
 
 
 def _read_body(handler: Any) -> dict[str, Any]:
@@ -241,25 +248,264 @@ def _spawn_house_delivery(admin: Any, notify_scope: str) -> None:
     t.start()
 
 
+_SENSITIVE_KEY_RE = re.compile(
+    r"(password|passwd|secret|token|authorization|cookie|api[_-]?key|"
+    r"private[_-]?key|access[_-]?key|enroll[_-]?code|read[_-]?code|access[_-]?code)",
+    re.IGNORECASE,
+)
+_SENSITIVE_PATH_RE = re.compile(
+    r"(/login$|/password$|/readonly/code$|/meter/code/rotate$|"
+    r"/meter/robot-code/rotate$|/readonly/tokens(?:/|$))",
+    re.IGNORECASE,
+)
+_SECURITY_EVENT_LABELS = {
+    "admin_login_success": "后台登录成功",
+    "admin_login_failed": "后台登录失败",
+    "admin_password_changed": "后台密码修改",
+    "admin_access_code_rotated": "接入码轮换",
+    "readonly_token_changed": "只读令牌变更",
+    "backup_downloaded": "数据库备份下载",
+    "backup_restored": "数据库备份还原",
+    "backup_deleted": "数据库备份删除",
+    "data_exported": "后台数据导出",
+    "admin_unauthorized": "未授权访问后台接口",
+}
+
+
+def _sanitize_audit_body(value: Any, path: str = "", key: str = "") -> Any:
+    """递归脱敏凭据字段；普通业务字段保留明文，便于事后核对。"""
+    key_name = str(key or "")
+    if key_name and (_SENSITIVE_KEY_RE.search(key_name) or
+                     (key_name.lower() == "code" and _SENSITIVE_PATH_RE.search(path or ""))):
+        return "[REDACTED]"
+    if isinstance(value, dict):
+        return {str(k): _sanitize_audit_body(v, path, str(k)) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_sanitize_audit_body(v, path, key_name) for v in value]
+    if isinstance(value, (str, int, float, bool)) or value is None:
+        return value
+    return str(value)
+
+
+def _normalize_ip(raw: Any) -> str:
+    try:
+        return str(ipaddress.ip_address(str(raw or "").strip()))
+    except (ValueError, TypeError):
+        return ""
+
+
+def _client_ip(handler: Any) -> str:
+    """Nginx 同机反代时信任本机对端写入的 X-Real-IP/X-Forwarded-For；
+    公网直连 8082 时不信任可伪造的转发头，避免审计 IP 被伪造。"""
+    client = getattr(handler, "client_address", None)
+    peer_ip = _normalize_ip(client[0]) if isinstance(client, (tuple, list)) and client else ""
+    headers = getattr(handler, "headers", None)
+
+    def header(name: str) -> str:
+        return str(headers.get(name, "") or "") if headers is not None else ""
+
+    real_ip = header("X-Real-IP").strip()
+    forwarded_for = header("X-Forwarded-For").strip()
+    if peer_ip in ("127.0.0.1", "::1"):
+        candidates = [real_ip] + [part.strip() for part in forwarded_for.split(",")]
+        for candidate in candidates:
+            ip = _normalize_ip(candidate)
+            if ip:
+                return ip
+    return peer_ip
+
+
+def _request_context(handler: Any, method: str = "", body: Any = None) -> dict[str, Any]:
+    parsed = urllib.parse.urlparse(getattr(handler, "path", "") or "")
+    headers = getattr(handler, "headers", None)
+
+    def header(name: str, limit: int = 1000) -> str:
+        if headers is None:
+            return ""
+        return str(headers.get(name, "") or "")[:limit]
+
+    client = getattr(handler, "client_address", None)
+    peer_ip = _normalize_ip(client[0]) if isinstance(client, (tuple, list)) and client else ""
+    started = getattr(handler, "_admin_audit_started", None)
+    duration_ms = 0
+    if isinstance(started, (int, float)):
+        duration_ms = max(0, int((time.monotonic() - float(started)) * 1000))
+    return {
+        "ip": _client_ip(handler),
+        "remoteAddr": peer_ip,
+        "forwardedFor": header("X-Forwarded-For", 500),
+        "realIp": header("X-Real-IP", 128),
+        "method": str(method or getattr(handler, "command", "") or "").upper(),
+        "path": parsed.path,
+        "query": parsed.query,
+        "url": str(getattr(handler, "path", "") or ""),
+        "userAgent": header("User-Agent", 1200),
+        "referer": header("Referer", 1000),
+        "acceptLanguage": header("Accept-Language", 200),
+        "contentType": header("Content-Type", 200),
+        "requestBody": _sanitize_audit_body(body, parsed.path) if body is not None else "",
+        "durationMs": duration_ms,
+    }
+
+
 def _audit_record(admin: Any, actor: str, action: str, target: str,
-                  detail: str = "") -> None:
+                  detail: str = "", context: dict[str, Any] | None = None,
+                  notify: bool = True) -> str:
     """统一写后台操作日志；审计失败不能影响业务请求。"""
     board = getattr(admin, "sys", None)
     record = getattr(board, "record", None)
     if not callable(record):
-        return
+        return ""
     try:
-        record(actor, action, target, detail)
+        record_id = str(record(actor, action, target, detail, context=context) or "")
+        if notify and record_id:
+            item = board.get_record(record_id) if hasattr(board, "get_record") else {}
+            if item:
+                _maybe_notify_security(admin, item)
+        return record_id
     except Exception:
         log.exception("write admin audit failed")
+        return ""
 
 
-def _audit_write_request(admin: Any, actor: str, method: str, path: str) -> None:
-    """记录已鉴权的后台写请求。只写路径与用途，绝不写密码、令牌、消息正文。"""
-    if str(method or "").upper() in ("GET", "HEAD", "OPTIONS"):
+def _security_event_for(item: dict[str, Any]) -> str:
+    action = str(item.get("action") or "")
+    target = str(item.get("target") or "")
+    detail = str(item.get("detail") or "")
+    path = str(item.get("path") or "")
+    method = str(item.get("method") or "").upper()
+    ok = item.get("responseOk")
+
+    if action == "login":
+        if ok is False or "失败" in detail or "过多" in detail:
+            return "admin_login_failed"
+        return "admin_login_success"
+    if action == "password":
+        return "admin_password_changed"
+    if "接入码" in target and action in ("rotate", "update"):
+        return "admin_access_code_rotated"
+    if target == "只读令牌":
+        if action == "create":
+            return "readonly_token_changed"
+        if action in ("stop", "delete"):
+            return "readonly_token_changed"
+    if target == "数据库备份":
+        if action == "download":
+            return "backup_downloaded"
+        if action == "restore":
+            return "backup_restored"
+        if action == "delete":
+            return "backup_deleted"
+    if action == "export":
+        return "data_exported"
+    if action == "unauthorized":
+        # GET 页面/资源过期会话只留审计；写操作、备份导出和令牌列表仍推送。
+        sensitive_get = any(key in path for key in (
+            "backup/download", "/export", "/readonly"))
+        if method != "GET" or sensitive_get:
+            return "admin_unauthorized"
+    return ""
+
+
+def _maybe_notify_security(admin: Any, item: dict[str, Any]) -> dict[str, Any]:
+    """关键安全事件复用 system 系统通知订阅；通道和事件开关由后台订阅管理控制。"""
+    event = _security_event_for(item)
+    if not event:
+        return {"ok": False, "reason": "not_security_event"}
+    hub = getattr(admin, "hub", None)
+    system_notice = getattr(hub, "system_notice", None)
+    if not callable(system_notice):
+        return {"ok": False, "reason": "notify_hub_unavailable"}
+
+    label = _SECURITY_EVENT_LABELS.get(event, event)
+    ip = str(item.get("ip") or item.get("remoteAddr") or "未知")
+    ua = str(item.get("userAgent") or "未知")
+    request_line = " ".join(x for x in (item.get("method"), item.get("path") or item.get("url")) if x)
+    status = item.get("responseStatus") or "—"
+    if item.get("responseOk") is True:
+        result = "成功"
+    elif item.get("responseOk") is False:
+        result = "失败"
+    else:
+        result = "未记录"
+    body_parts = [
+        f"时间：{item.get('ts') or '—'}",
+        f"操作人：{item.get('actor') or '未知'}",
+        f"事件：{label}",
+        f"来源 IP：{ip}",
+        f"设备/浏览器：{ua[:300]}",
+        f"请求：{request_line or '—'}",
+        f"结果：{result}（HTTP {status}）",
+    ]
+    if item.get("detail"):
+        body_parts.append(f"详情：{item['detail']}")
+    if item.get("responseError"):
+        body_parts.append(f"错误：{item['responseError']}")
+    request_body = item.get("requestBody")
+    if request_body not in ("", None, {}, []):
+        body_text = request_body if isinstance(request_body, str) else json.dumps(
+            request_body, ensure_ascii=False)
+        body_parts.append("请求参数：" + body_text[:500])
+    body = "\n".join(body_parts)[:1000]
+    title = f"【安全事件】{label}"
+    data = {
+        "event": event,
+        "kind": "admin_security",
+        "actor": str(item.get("actor") or ""),
+        "ip": ip,
+        "userAgent": ua[:500],
+        "method": str(item.get("method") or ""),
+        "path": str(item.get("path") or item.get("url") or ""),
+        "status": str(status),
+        "result": result,
+        "detail": str(item.get("detail") or "")[:500],
+        "requestBody": str(request_body or "")[:500],
+        "time": str(item.get("ts") or ""),
+        "title": title,
+        "body": body,
+    }
+    try:
+        return system_notice(title, body, event=event, data=data)
+    except Exception:
+        log.exception("send admin security notice failed")
+        return {"ok": False, "reason": "notify_exception"}
+
+
+def _complete_audit(handler: Any, status: int, obj: dict[str, Any] | None = None) -> None:
+    """响应结束后补全状态码和业务结果；审计/通知失败不影响响应。"""
+    admin = getattr(handler, "_admin_ctx", None)
+    record_id = str(getattr(handler, "_admin_audit_pending_id", "") or "")
+    if admin is None or not record_id:
         return
+    board = getattr(admin, "sys", None)
+    update = getattr(board, "update_record", None)
+    if not callable(update):
+        return
+    if isinstance(obj, dict) and "ok" in obj:
+        ok = bool(obj.get("ok"))
+        error = str(obj.get("error") or "")[:300]
+    else:
+        ok = int(status or 0) < 400
+        error = ""
+    try:
+        item = update(record_id, responseStatus=int(status or 0),
+                      responseOk=ok, responseError=error)
+        handler._admin_audit_pending_id = ""
+        if item:
+            _maybe_notify_security(admin, item)
+    except Exception:
+        log.exception("complete admin audit failed")
+
+
+def _audit_write_request(admin: Any, actor: str, method: str, path: str,
+                         handler: Any = None) -> str:
+    """记录已鉴权的后台写请求；凭据字段在上下文里脱敏，其余业务参数明文保留。"""
+    if str(method or "").upper() in ("GET", "HEAD", "OPTIONS"):
+        return ""
     if path in (PREFIX + "/api/sys/control", PREFIX + "/api/password"):
-        return  # sys/control 由 SystemBoard 记录真实结果；改密单独记录
+        return ""  # sys/control 由 SystemBoard 记录真实结果；改密单独记录
+    body = _read_body(handler) if handler is not None else None
+    context = _request_context(handler, method, body) if handler is not None else None
     rest = path[len(PREFIX + "/api/"):] if path.startswith(PREFIX + "/api/") else path
     action, target = "update", "后台设置"
 
@@ -321,13 +567,47 @@ def _audit_write_request(admin: Any, actor: str, method: str, path: str) -> None
     elif rest.startswith("backup/"):
         target = "数据库备份"
 
-    _audit_record(admin, actor, action, target, f"{str(method).upper()} {path}")
+    record_id = _audit_record(
+        admin, actor, action, target, f"{str(method).upper()} {path}",
+        context=context, notify=False)
+    if handler is not None and record_id:
+        handler._admin_audit_pending_id = record_id
+    return record_id
+
+
+def _audit_sensitive_read(admin: Any, actor: str, method: str, path: str,
+                          handler: Any) -> str:
+    """审计高风险 GET：备份下载、数据导出、文件下载、只读令牌列表。"""
+    if str(method or "").upper() != "GET":
+        return ""
+    action = target = ""
+    if path.startswith(PREFIX + "/api/backup/download/"):
+        action, target = "download", "数据库备份"
+    elif path == PREFIX + "/api/meter/export":
+        action, target = "export", "电表数据导出"
+    elif path == PREFIX + "/api/house/export":
+        action, target = "export", "房源数据导出"
+    elif path == PREFIX + "/api/files/download":
+        action, target = "download", "服务器文件"
+    elif path == PREFIX + "/api/readonly":
+        action, target = "view", "只读令牌列表"
+    if not action:
+        return ""
+    context = _request_context(handler, method, None)
+    record_id = _audit_record(
+        admin, actor, action, target, f"GET {path}", context=context, notify=False)
+    if record_id:
+        handler._admin_audit_pending_id = record_id
+    return record_id
 
 
 def route_request(handler: Any, method: str, path: str, admin: Any) -> bool:
     """返回 True 表示已处理；False 表示路径不属于后台，交给上层 404。"""
     if not path.startswith(PREFIX):
         return False
+
+    handler._admin_ctx = admin
+    handler._admin_audit_started = time.monotonic()
 
     # POST 请求统一先消费请求体，避免 keep-alive 复用连接时污染下一条请求行。
     if str(method).upper() == "POST":
@@ -349,29 +629,35 @@ def route_request(handler: Any, method: str, path: str, admin: Any) -> bool:
     # 登录 / 退出 免鉴权
     if path == PREFIX + "/api/login" and method == "POST":
         body = _read_body(handler)
-        client_ip = ""
-        client = getattr(handler, "client_address", None)
-        if isinstance(client, (tuple, list)) and client:
-            client_ip = str(client[0])
+        context = _request_context(handler, "POST", body)
+        client_ip = str(context.get("ip") or "")
         res = auth.login(str(body.get("username") or ""),
                          str(body.get("password") or ""), client_ip)
         if res.get("ok"):
+            context.update(responseStatus=200, responseOk=True, responseError="")
             _audit_record(admin, str(res.get("username") or body.get("username") or ""),
-                          "login", "后台", "登录成功")
+                          "login", "后台", "登录成功", context=context, notify=True)
             _send_json(handler, 200, res,
                        cookies={SESSION_COOKIE: res["token"]})
         else:
+            status = 429 if res.get("error") == "too_many_attempts" else 401
+            context.update(responseStatus=status, responseOk=False,
+                           responseError=str(res.get("error") or "invalid_credentials"))
             _audit_record(admin, str(body.get("username") or "unknown"),
                           "login", "后台",
-                          "登录尝试过多" if res.get("error") == "too_many_attempts" else "登录失败")
-            _send_json(handler, 429 if res.get("error") == "too_many_attempts" else 401, res)
+                          "登录尝试过多" if res.get("error") == "too_many_attempts" else "登录失败",
+                          context=context, notify=True)
+            _send_json(handler, status, res)
         return True
 
     if path == PREFIX + "/api/logout" and method == "POST":
         logout_user = auth.verify(token)
         auth.logout(token)
         if logout_user:
-            _audit_record(admin, logout_user, "logout", "后台", "退出登录")
+            context = _request_context(handler, "POST", _read_body(handler))
+            context.update(responseStatus=200, responseOk=True)
+            _audit_record(admin, logout_user, "logout", "后台", "退出登录",
+                          context=context, notify=False)
         _send_json(handler, 200, {"ok": True}, cookies={SESSION_COOKIE: ""})
         return True
 
@@ -389,17 +675,25 @@ def route_request(handler: Any, method: str, path: str, admin: Any) -> bool:
 
     username = auth.verify(token)
     if not username:
+        context = _request_context(handler, method, _read_body(handler) if method == "POST" else None)
+        context.update(responseStatus=401, responseOk=False, responseError="unauthorized")
+        _audit_record(admin, "unknown", "unauthorized", "后台接口",
+                     f"{method} {path} 未登录或会话已过期", context=context, notify=True)
         _send_json(handler, 401, {"ok": False, "error": "unauthorized"})
         return True
 
-    _audit_write_request(admin, username, method, path)
+    _audit_sensitive_read(admin, username, method, path, handler)
+    _audit_write_request(admin, username, method, path, handler)
 
     # 改密
     if path == PREFIX + "/api/password" and method == "POST":
         body = _read_body(handler)
         res = auth.change_password(token, str(body.get("newPassword") or ""))
         if res.get("ok"):
-            _audit_record(admin, username, "password", "后台账号", "修改登录密码")
+            context = _request_context(handler, "POST", body)
+            context.update(responseStatus=200, responseOk=True)
+            _audit_record(admin, username, "password", "后台账号", "修改登录密码",
+                          context=context, notify=True)
         _send_json(handler, 200 if res.get("ok") else 400, res)
         return True
 

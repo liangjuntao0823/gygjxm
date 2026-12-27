@@ -624,6 +624,22 @@ class TestAdminPushCustomization(unittest.TestCase):
         self.assertIn("剩余电量", low_docs["{remain}"])
         self.assertIn("阈值", low_docs["{threshold}"])
 
+    def test_security_events_are_in_catalog_and_default_subscriptions(self):
+        catalog = self.hub.admin_catalog()
+        system = next(m for m in catalog["modules"] if m["module"] == "system")
+        events = {e["event"]: e for e in system["events"]}
+        for event in nh.SECURITY_SYSTEM_EVENTS:
+            self.assertIn(event, events)
+            self.assertTrue(events[event]["placeholderDocs"])
+            self.assertIn("203.0.113.10", events[event]["previewBody"])
+        subscriptions = self.hub._admin_push()["subscriptions"]
+        system_events = subscriptions["modules"]["system"]["events"]
+        for event in nh.SECURITY_SYSTEM_EVENTS:
+            self.assertIs(system_events[event]["enabled"], True)
+        sample = self.hub._admin_template_sample("system", "admin_login_failed")
+        self.assertIn("后台登录失败", sample["title"])
+        self.assertIn("203.0.113.10", sample["body"])
+
     def test_house_template_exposes_each_field(self):
         """房源模板要把每个字段拆开，后台可自己排版。"""
         self.hub.register(code="123456", username="涛", bark_key=KEY_A)
@@ -1508,6 +1524,27 @@ class TestSubscriptions(unittest.TestCase):
         self.assertTrue(r1["ok"])
         self.assertEqual(r2["reason"], "not_in_recipients")
         relay.assert_called_once()
+
+    def test_security_system_notice_uses_subscription_channel(self):
+        doc = self.hub.store.doc()
+        doc["users"][self.t1]["role"] = "admin"
+        self.hub.store.save(doc)
+        self._bind(self.t1, "tao")
+        self.hub.set_admin_settings({"wecom": {"enabled": True,
+                                               "relayUrl": "http://relay.local"}})
+        with mock.patch.object(self.hub, "_wecom_relay",
+                               return_value={"ok": True, "msgid": "m-sec"}) as relay:
+            result = self.hub.system_notice(
+                "【安全事件】后台登录失败",
+                "来源 IP：203.0.113.10\n请求：POST /admin/api/login",
+                event="admin_login_failed",
+                data={"actor": "admin", "ip": "203.0.113.10",
+                      "path": "/admin/api/login", "status": "401"})
+        self.assertTrue(result["ok"])
+        relay.assert_called_once()
+        payload = relay.call_args.kwargs.get("payload") or relay.call_args.args[2]
+        self.assertEqual(payload["event"], "admin_login_failed")
+        self.assertIn("203.0.113.10", payload["body"])
 
     def test_ops_alias_uses_system_module_recipients(self):
         """旧 ops_disk_low 归一到 disk_low；系统子事件接收人已下线，统一用板块接收人。"""

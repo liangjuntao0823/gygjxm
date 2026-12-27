@@ -108,6 +108,55 @@ SYSTEM_EVENT_DEFAULTS = {
     "backup_failed": {"title": "数据库备份失败"},
     "backup": {"title": "数据备份完成"},
     "admin_custom": {"title": "管理员通知"},
+    "admin_login_success": {"title": "后台登录成功"},
+    "admin_login_failed": {"title": "后台登录失败"},
+    "admin_password_changed": {"title": "后台密码修改"},
+    "admin_access_code_rotated": {"title": "接入码轮换"},
+    "readonly_token_changed": {"title": "只读令牌变更"},
+    "backup_downloaded": {"title": "数据库备份下载"},
+    "backup_restored": {"title": "数据库备份还原"},
+    "backup_deleted": {"title": "数据库备份删除"},
+    "data_exported": {"title": "后台数据导出"},
+    "admin_unauthorized": {"title": "未授权访问后台接口"},
+    "ssh_bruteforce": {"title": "SSH 爆破尝试"},
+    "ssh_password_login": {"title": "SSH 密码登录成功"},
+    "sensitive_file_download": {"title": "敏感文件下载"},
+    "web_scan_detected": {"title": "网站扫描或接口爆破"},
+}
+LOG_SECURITY_EVENTS = (
+    "ssh_bruteforce",
+    "ssh_password_login",
+    "sensitive_file_download",
+    "web_scan_detected",
+)
+SECURITY_SYSTEM_EVENTS = tuple(
+    key for key in SYSTEM_EVENT_DEFAULTS
+    if (
+        key.startswith(("admin_", "readonly_", "backup_", "data_"))
+        and key not in ("admin_custom", "backup_failed", "backup")
+    ) or key in LOG_SECURITY_EVENTS
+)
+SECURITY_PLACEHOLDERS = (
+    "{title}", "{body}", "{time}", "{actor}", "{ip}", "{userAgent}",
+    "{method}", "{path}", "{status}", "{result}", "{detail}",
+    "{requestBody}", "{error}",
+)
+SECURITY_PLACEHOLDER_DOCS = {
+    "{title}": "安全事件通知标题",
+    "{body}": "安全事件完整正文，包含时间、操作人、IP、请求和结果",
+    "{time}": "事件发生时间",
+    "{actor}": "后台操作人；未登录时为 unknown",
+    "{ip}": "来源 IP；经过本机 Nginx 反代时取 X-Real-IP/X-Forwarded-For",
+    "{userAgent}": "浏览器、手机或微信等客户端标识",
+    "{method}": "HTTP 方法，如 GET/POST",
+    "{path}": "请求路径，不含域名",
+    "{status}": "HTTP 响应状态码",
+    "{result}": "成功、失败或未记录",
+    "{detail}": "后台审计动作和对象摘要",
+    "{requestBody}": "已脱敏的请求参数；密码、令牌、Cookie 等显示为 [REDACTED]",
+    "{error}": "失败原因或错误信息",
+    "{count}": "同一来源在统计窗口内触发的次数",
+    "{source}": "日志来源，如 auth.log 或 access.log",
 }
 
 
@@ -2588,6 +2637,48 @@ class HubRuntime:
                  "{mode}": "自动 / 手动 / 测试",
              }},
             {"event": "admin_custom", "name": "管理员自定义通知"},
+            {"event": "admin_login_success", "name": "后台登录成功",
+             "placeholders": SECURITY_PLACEHOLDERS,
+             "placeholderDocs": SECURITY_PLACEHOLDER_DOCS},
+            {"event": "admin_login_failed", "name": "后台登录失败",
+             "placeholders": SECURITY_PLACEHOLDERS,
+             "placeholderDocs": SECURITY_PLACEHOLDER_DOCS},
+            {"event": "admin_password_changed", "name": "后台密码修改",
+             "placeholders": SECURITY_PLACEHOLDERS,
+             "placeholderDocs": SECURITY_PLACEHOLDER_DOCS},
+            {"event": "admin_access_code_rotated", "name": "接入码轮换",
+             "placeholders": SECURITY_PLACEHOLDERS,
+             "placeholderDocs": SECURITY_PLACEHOLDER_DOCS},
+            {"event": "readonly_token_changed", "name": "只读令牌变更",
+             "placeholders": SECURITY_PLACEHOLDERS,
+             "placeholderDocs": SECURITY_PLACEHOLDER_DOCS},
+            {"event": "backup_downloaded", "name": "数据库备份下载",
+             "placeholders": SECURITY_PLACEHOLDERS,
+             "placeholderDocs": SECURITY_PLACEHOLDER_DOCS},
+            {"event": "backup_restored", "name": "数据库备份还原",
+             "placeholders": SECURITY_PLACEHOLDERS,
+             "placeholderDocs": SECURITY_PLACEHOLDER_DOCS},
+            {"event": "backup_deleted", "name": "数据库备份删除",
+             "placeholders": SECURITY_PLACEHOLDERS,
+             "placeholderDocs": SECURITY_PLACEHOLDER_DOCS},
+            {"event": "data_exported", "name": "后台数据导出",
+             "placeholders": SECURITY_PLACEHOLDERS,
+             "placeholderDocs": SECURITY_PLACEHOLDER_DOCS},
+            {"event": "admin_unauthorized", "name": "未授权访问后台接口",
+             "placeholders": SECURITY_PLACEHOLDERS,
+             "placeholderDocs": SECURITY_PLACEHOLDER_DOCS},
+            {"event": "ssh_bruteforce", "name": "SSH 爆破尝试",
+             "placeholders": SECURITY_PLACEHOLDERS,
+             "placeholderDocs": SECURITY_PLACEHOLDER_DOCS},
+            {"event": "ssh_password_login", "name": "SSH 密码登录成功",
+             "placeholders": SECURITY_PLACEHOLDERS,
+             "placeholderDocs": SECURITY_PLACEHOLDER_DOCS},
+            {"event": "sensitive_file_download", "name": "敏感文件下载",
+             "placeholders": SECURITY_PLACEHOLDERS,
+             "placeholderDocs": SECURITY_PLACEHOLDER_DOCS},
+            {"event": "web_scan_detected", "name": "网站扫描或接口爆破",
+             "placeholders": SECURITY_PLACEHOLDERS,
+             "placeholderDocs": SECURITY_PLACEHOLDER_DOCS},
             {"event": "test", "name": "通道测试"},
         )},
         {"module": "meter", "name": "电表", "events": (
@@ -2709,6 +2800,11 @@ class HubRuntime:
                     },
                     "admin_custom": {"enabled": True, "recipients": {"mode": "admins", "tokens": []}},
                 }
+                for security_event in SECURITY_SYSTEM_EVENTS:
+                    events.setdefault(security_event, {
+                        "enabled": True,
+                        "recipients": {"mode": "admins", "tokens": []},
+                    })
             modules[module] = {
                 "enabled": True,
                 "primary": primary,
@@ -4768,11 +4864,99 @@ class HubRuntime:
                 body = render_text(str(backup_settings.get("body") or ""), backup_vars) \
                     or ("备份文件：{file}\n房屋 {houses} 套｜账本 {ledger} 条｜媒体 {media} 个\n时间：{time}")
                 data = dict(backup_vars)
+            elif event_type in SECURITY_SYSTEM_EVENTS:
+                label = SYSTEM_EVENT_DEFAULTS.get(event_type, {}).get("title", "安全事件")
+                title = f"【安全事件】{label}"
+                sample_time = "2026-12-28 03:30:00"
+                sample_ip = "203.0.113.10"
+                sample_ua = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0) MicroMessenger/8.0"
+                if event_type == "ssh_bruteforce":
+                    sample_source = "/var/log/auth.log"
+                    sample_actor = "unknown"
+                    sample_method = ""
+                    sample_path = ""
+                    sample_status = ""
+                    sample_result = "爆破尝试"
+                    sample_detail = "10 分钟内出现 8 次 SSH 密码/用户尝试失败"
+                    sample_count = 8
+                elif event_type == "ssh_password_login":
+                    sample_source = "/var/log/auth.log"
+                    sample_actor = "ubuntu"
+                    sample_method = ""
+                    sample_path = ""
+                    sample_status = ""
+                    sample_result = "登录成功"
+                    sample_detail = "SSH password 登录成功（用户：ubuntu）"
+                    sample_count = None
+                elif event_type == "sensitive_file_download":
+                    sample_source = "/var/log/nginx/access.log"
+                    sample_actor = "unknown"
+                    sample_method = "GET"
+                    sample_path = "/backup/db.zip"
+                    sample_status = "200"
+                    sample_result = "下载成功"
+                    sample_detail = "Nginx 记录到敏感文件或备份下载成功"
+                    sample_count = None
+                elif event_type == "web_scan_detected":
+                    sample_source = "/var/log/nginx/access.log"
+                    sample_actor = "unknown"
+                    sample_method = "GET"
+                    sample_path = "/admin/api/audit"
+                    sample_status = "401"
+                    sample_result = "未授权请求"
+                    sample_detail = "10 分钟内后台接口未授权/越权请求 10 次"
+                    sample_count = 10
+                else:
+                    sample_source = "后台审计"
+                    sample_actor = "涛"
+                    sample_method = "POST"
+                    sample_path = "/admin/api/login"
+                    sample_status = "200"
+                    sample_result = "成功"
+                    sample_detail = "登录成功"
+                    sample_count = None
+                body_lines = [
+                    f"时间：{sample_time}",
+                    f"来源：{sample_source}",
+                    f"操作人/用户：{sample_actor}",
+                    f"事件：{label}",
+                    f"来源 IP：{sample_ip}",
+                    f"设备/浏览器：{sample_ua}",
+                ]
+                if sample_method or sample_path:
+                    body_lines.append(f"请求：{sample_method} {sample_path}".strip())
+                if sample_status:
+                    body_lines.append(f"状态码：{sample_status}")
+                if sample_count is not None:
+                    body_lines.append(f"窗口次数：{sample_count}")
+                body_lines.extend([
+                    f"结果：{sample_result}",
+                    f"详情：{sample_detail}",
+                ])
+                body = "\n".join(body_lines)
+                data = {
+                    "event": event_type,
+                    "actor": sample_actor,
+                    "ip": sample_ip,
+                    "userAgent": sample_ua,
+                    "method": sample_method,
+                    "path": sample_path,
+                    "status": sample_status,
+                    "result": sample_result,
+                    "detail": sample_detail,
+                    "requestBody": "{}" if sample_source == "后台审计" else "",
+                    "error": "",
+                    "count": sample_count,
+                    "source": sample_source,
+                    "time": sample_time,
+                }
             else:
                 title = "系统通知"
                 body = "管理员通知：服务器有一条新的系统消息，请打开后台查看。"
             system_data = {"title": title, "body": body, "test": True}
             if event_type in ("backup", "backup_done") and isinstance(data, dict):
+                system_data.update(data)
+            elif event_type in SECURITY_SYSTEM_EVENTS and isinstance(data, dict):
                 system_data.update(data)
             data = system_data
         return {"title": title, "body": body, "data": data}

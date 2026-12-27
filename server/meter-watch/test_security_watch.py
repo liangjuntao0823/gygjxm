@@ -1,0 +1,131 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+from __future__ import annotations
+
+import json
+import os
+import sys
+import tempfile
+import time
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+import security_watch as sw  # noqa: E402
+
+
+class FakeHub:
+    def __init__(self):
+        self.calls = []
+
+    def system_notice(self, title, body, event="system", data=None):
+        self.calls.append({"title": title, "body": body, "event": event, "data": data or {}})
+        return {"ok": True, "sent": 1, "route": "subscription"}
+
+
+class SecurityWatchTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.home = Path(self.tmp.name)
+        self.auth = self.home / "auth.log"
+        self.nginx = self.home / "access.log"
+        self.now = 1_790_000_000.0
+        self.ts = time.strftime("%Y-%m-%dT%H:%M:%S+08:00", time.localtime(self.now))
+        self.nginx_ts = time.strftime("%d/%b/%Y:%H:%M:%S +0800", time.localtime(self.now))
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_ssh_bruteforce_threshold_and_dedupe(self):
+        state = sw.default_state()
+        lines = [
+            f"{self.ts} localhost sshd[1]: Failed password for invalid user root from 203.0.113.9 port 1234 ssh2"
+            for _ in range(8)
+        ]
+        events = sw.process_auth_lines(lines, state, self.now)
+        self.assertEqual([e["event"] for e in events], ["ssh_bruteforce"])
+        self.assertEqual(events[0]["ip"], "203.0.113.9")
+        self.assertEqual(events[0]["count"], 8)
+
+        # 冷却窗口内重复扫描不重复推送。
+        again = sw.process_auth_lines(lines, state, self.now + 60)
+        self.assertEqual(again, [])
+
+    def test_ssh_password_login_alert(self):
+        state = sw.default_state()
+        line = (f"{self.ts} localhost sshd[1]: Accepted password for ubuntu from "
+                "203.0.113.10 port 2222 ssh2")
+        events = sw.process_auth_lines([line], state, self.now)
+        self.assertEqual(len(events), 1)
+        self.assertEqual(events[0]["event"], "ssh_password_login")
+        self.assertEqual(events[0]["actor"], "ubuntu")
+
+    def test_nginx_sensitive_download_only_success(self):
+        state = sw.default_state()
+        ok = (f'203.0.113.11 - - [{self.nginx_ts}] "GET /backup/db.zip HTTP/1.1" '
+              '200 1234 "-" "curl/8.0"')
+        missing = (f'203.0.113.11 - - [{self.nginx_ts}] "GET /backup/db.zip HTTP/1.1" '
+                   '404 1234 "-" "curl/8.0"')
+        events = sw.process_nginx_lines([ok, missing], state, self.now)
+        self.assertEqual([e["event"] for e in events], ["sensitive_file_download"])
+        self.assertEqual(events[0]["status"], "200")
+
+    def test_nginx_admin_unauthorized_burst(self):
+        state = sw.default_state()
+        lines = [
+            f'203.0.113.12 - - [{self.nginx_ts}] "GET /admin/api/audit HTTP/1.1" '
+            '401 12 "-" "Mozilla/5.0"'
+            for _ in range(10)
+        ]
+        events = sw.process_nginx_lines(lines, state, self.now)
+        self.assertEqual(len(events), 1)
+        self.assertEqual(events[0]["event"], "web_scan_detected")
+        self.assertIn("后台接口", events[0]["detail"])
+
+    def test_read_new_lines_handles_incomplete_line_and_rotation(self):
+        self.auth.write_text("first line\nsecond partial", encoding="utf-8")
+        state = sw.default_state()
+        first = sw.read_new_lines(self.auth, state)
+        self.assertEqual(first, ["first line"])
+        self.auth.write_text("first line\nsecond partial\nthird line\n", encoding="utf-8")
+        second = sw.read_new_lines(self.auth, state)
+        self.assertEqual(second, ["second partial", "third line"])
+
+        # 模拟 logrotate 后 inode 变化、文件变小，应从新文件开头读取。
+        self.auth.unlink()
+        self.auth.write_text("rotated line\n", encoding="utf-8")
+        third = sw.read_new_lines(self.auth, state)
+        self.assertEqual(third, ["rotated line"])
+
+    def test_run_once_sends_through_system_notice_and_persists_state(self):
+        self.auth.write_text(
+            f"{self.ts} localhost sshd[1]: Accepted password for ubuntu from 203.0.113.13 port 1 ssh2\n",
+            encoding="utf-8",
+        )
+        self.nginx.write_text("", encoding="utf-8")
+        hub = FakeHub()
+        events = sw.run_once(
+            self.home, hub=hub, now=self.now,
+            sources={"auth": self.auth, "nginx": self.nginx},
+        )
+        self.assertEqual(len(events), 1)
+        self.assertEqual(hub.calls[0]["event"], "ssh_password_login")
+        self.assertIn("203.0.113.13", hub.calls[0]["body"])
+        state = json.loads((self.home / sw.STATE_NAME).read_text(encoding="utf-8"))
+        self.assertIn(str(self.auth), state["positions"])
+        self.assertEqual(state["lastRunAt"], sw.iso_time(self.now))
+
+    def test_run_once_without_events_does_not_create_hub(self):
+        self.auth.write_text("", encoding="utf-8")
+        self.nginx.write_text("", encoding="utf-8")
+        events = sw.run_once(
+            self.home, hub=None, now=self.now,
+            sources={"auth": self.auth, "nginx": self.nginx},
+        )
+        self.assertEqual(events, [])
+        self.assertTrue((self.home / sw.STATE_NAME).exists())
+
+
+if __name__ == "__main__":
+    unittest.main()

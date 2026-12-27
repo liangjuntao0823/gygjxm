@@ -473,6 +473,16 @@ tbody td .subtitle{font-size:9.5px;color:var(--faint);margin-top:2px}
 .bell-item span{font-size:10px;color:var(--muted);display:block;margin-top:2px}
 .audit-tools{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:10px}
 .audit-tools input{max-width:260px}
+.audit-table{min-width:1180px}
+.audit-table td{vertical-align:top}
+.audit-detail{min-width:280px;max-width:520px;word-break:break-word}
+.audit-line{margin-top:4px;word-break:break-all}
+.audit-line code{font-size:11px;color:#475569}
+.audit-body,.audit-ua{margin-top:6px}
+.audit-body summary,.audit-ua summary{cursor:pointer;color:#2563eb;font-size:11px;user-select:none}
+.audit-body pre{margin:6px 0 0;padding:8px;border-radius:8px;background:#f8fafc;border:1px solid var(--line);font-size:11px;line-height:1.5;white-space:pre-wrap;word-break:break-word;max-height:220px;overflow:auto}
+.audit-ua .subtitle{margin-top:4px;word-break:break-all}
+.nowrap{white-space:nowrap}
 .wizard{display:flex;align-items:center;gap:0;margin:4px 0 16px}
 .wizard-step{display:flex;align-items:center;gap:6px;font-size:10px;color:var(--faint)}
 .wizard-step i{width:20px;height:20px;border-radius:50%;background:#F1F5F9;color:#64748B;display:flex;align-items:center;justify-content:center;font-size:9px;font-style:normal;font-weight:700}
