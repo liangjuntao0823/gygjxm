@@ -1,7 +1,10 @@
-看门狗（watchdog）源码分支，按版本目录 build-1.8.x-root 保存。
+# 看门狗（watchdog）版本快照
 
-- build-1.8.10-root：当前生产版，主脚本 usr/bin/hbwxrobot-watchdog（BUILD=1.8.10）。
-  1.8.10 改动：动作日志静默上传服务端（POST /api/robot/token 换令牌 → POST /api/robot/logs），
-  只写服务端日志用于排查，不推送、不阻塞主检测；conf 支持 SERVER_BASE / WATCHDOG_CODE。
-- build-1.8.9-root：上一版，仅本地记录，无上报。
-- build-1.8.8-root：历史版。
+本目录按版本保存看门狗 Debian 打包根目录，`build-1.8.*-root/` 内包含 `DEBIAN/`、`usr/`、`Library/` 等打包文件。
+
+- `build-1.8.23-root/`：仓库内最新快照，`DEBIAN/control` 版本为 `1.8.23`。
+- `build-1.8.10-root/`：早期说明中记录的生产版本；手机当前实际安装版本以设备安装包或发布记录为准。
+- `build-1.8.9-root/`、`build-1.8.8-root/`：历史版本。
+- 其余 `build-1.8.*-root/` 为历史打包快照，保留用于回滚和恢复包结构。
+
+这些目录是打包根目录快照，不是运行时源码；清理旧快照前，应先确认生产手机版本和回滚安装包已另行备份。
