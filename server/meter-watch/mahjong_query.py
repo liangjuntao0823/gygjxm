@@ -758,6 +758,17 @@ class MahjongQuery:
             return False
         return not any(bool(room.get(key)) for key in ("started", "ended", "over"))
 
+    @staticmethod
+    def _room_is_empty_waiting(room: dict[str, Any] | None) -> bool:
+        if not MahjongQuery._room_is_waiting(room):
+            return False
+        if _num(room.get("humans"), 0) != 0 or _num(room.get("bots"), 0) != 0:
+            return False
+        players = room.get("players")
+        if isinstance(players, list) and players:
+            return False
+        return True
+
     def _reusable_open_room(self, record: dict[str, Any] | None, now_ms: int) -> dict[str, Any] | None:
         if not isinstance(record, dict):
             return None
@@ -772,7 +783,7 @@ class MahjongQuery:
         except MahjongRoomError:
             # 管理员查房不可用时，10 分钟内仍按本地群映射做幂等复用，避免重复建房。
             return {"code": code, "unverified": True}
-        if room is None or not self._room_is_waiting(room):
+        if room is None or not self._room_is_empty_waiting(room):
             return None
         return room
 

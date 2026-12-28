@@ -179,6 +179,23 @@ class MahjongQueryTests(unittest.TestCase):
         self.assertEqual(second.get("roomCode"), "628416")
         self.assertIn("628416", second.get("reply") or "")
 
+    def test_direct_open_creates_new_room_when_waiting_room_already_has_player(self):
+        client = FakeMahjongRoomClient()
+        q = self._direct_query(client)
+        first = q.answer("直接开房", group_id="mj@chatroom",
+                         sender_id="wxid_tao", sender_name="涛")
+        code = first["roomCode"]
+        client.rooms[code]["humans"] = 1
+        client.rooms[code]["online"] = 1
+        client.rooms[code]["players"] = [
+            {"seat": 0, "name": "玩家甲", "isBot": False, "online": True}]
+
+        second = q.answer("直接开房", group_id="mj@chatroom",
+                          sender_id="wxid_tao", sender_name="涛")
+        self.assertTrue(second.get("ok"), second)
+        self.assertFalse(second.get("reused"))
+        self.assertEqual(second.get("roomCode"), "628416")
+
     def test_direct_open_respects_configured_group(self):
         client = FakeMahjongRoomClient()
         q = self._direct_query(client)
