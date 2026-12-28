@@ -325,6 +325,10 @@ function renderMeterLib(){
   const tab=METER_LIB.tab;
   $('meter-lib-tabs').querySelectorAll('button').forEach(b=>b.classList.toggle('on',b.dataset.lib===tab));
   $('meter-lib-date-row').classList.toggle('hidden',tab!=='stats');
+  $('meter-lib-table').classList.toggle('stats-table',tab==='stats');
+  ['meter-lib-q','meter-lib-search','meter-lib-unbound'].forEach(id=>{
+    const el=$(id);if(el)el.classList.toggle('hidden',tab==='stats');
+  });
   if(tab==='stats'){
     meterLibSyncYearSelect();
   }
@@ -362,13 +366,18 @@ function renderMeterLib(){
         : `最近365天累计（${range.startDate||''} 至 ${range.endDate||''}）`;
     const currentMonth=meterLibStatsCurrentMonth();
     const daily=currentMonth?.rows||[];
+    const now=new Date();
+    const todayStr=`${now.getFullYear()}-${String(now.getMonth()+1).padStart(2,'0')}-${String(now.getDate()).padStart(2,'0')}`;
+    const thisMonth=todayStr.slice(0,7);
+    const todayInRange=!!range.startDate&&todayStr>=range.startDate&&todayStr<=range.endDate;
+    const monthInRange=!!range.startDate&&range.startDate.slice(0,7)<=thisMonth&&range.endDate.slice(0,7)>=thisMonth;
     $('meter-lib-table').querySelector('thead').innerHTML='<tr><th>日期</th><th>充值笔数</th><th>充值金额</th><th>操作</th></tr>';
     $('meter-lib-table').querySelector('tbody').innerHTML=daily.map(r=>`<tr><td><b>${esc(r.date)}</b></td><td>${r.count||0} 笔</td><td><b>${money(r.amount)} 元</b></td><td><button class="row-btn" onclick="meterLibStatsDetail('${esc(r.date)}')">详细记录</button></td></tr>`).join('')||'<tr><td colspan="4"><div class="empty">这个区间还没有真实充值记录</div></td></tr>';
     $('meter-lib-summary').innerHTML=`
       <span class="chip gray">${esc(label)} ${d.total?.count||0} 笔 · ${money(d.total?.amount)} 元</span>
       <span class="chip blue">${currentMonth?esc(currentMonth.label)+'：'+(currentMonth.count||0)+' 笔 · '+money(currentMonth.amount)+' 元':'暂无月份'}</span>
-      <span class="chip gray">今日 ${d.today?.count||0} 笔 · ${money(d.today?.amount)} 元</span>
-      <span class="chip gray">本月 ${d.month?.count||0} 笔 · ${money(d.month?.amount)} 元</span>
+      ${todayInRange?`<span class="chip gray">今日 ${d.today?.count||0} 笔 · ${money(d.today?.amount)} 元</span>`:''}
+      ${monthInRange?`<span class="chip gray">本月 ${d.month?.count||0} 笔 · ${money(d.month?.amount)} 元</span>`:''}
       ${d.mode!=='default'?`<span class="chip gray">全部历史累计参考 ${d.allTotal?.count||0} 笔 · ${money(d.allTotal?.amount)} 元</span>`:''}
       ${(d.towers||[]).map(t=>`<span class="chip gray">${esc(t.tower)} ${t.count||0} 笔 · ${money(t.amount)} 元</span>`).join('')}`;
     meterLibRenderPager(d);
@@ -445,6 +454,12 @@ function meterLibSyncYearSelect(){
   sel.innerHTML='<option value="">最近365天（默认）</option>'
     +years.map(y=>`<option value="${esc(y)}"${y===current?' selected':''}>${esc(y)}年</option>`).join('');
   sel.value=current;
+  const hint=$('meter-lib-year-hint');
+  if(hint){
+    hint.textContent=current
+      ? `正在查看 ${current} 年全年；每月一页，可点上一页/下一页切换月份`
+      : '默认统计最近 365 天；选择年份查看全年，每月一页';
+  }
 }
 async function meterLibStatsLoad(){
   METER_LIB.statsMonthPage=1;
