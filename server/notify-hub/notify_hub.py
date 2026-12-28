@@ -146,9 +146,9 @@ SECURITY_SYSTEM_EVENTS = tuple(
     or key in IP_BAN_SECURITY_EVENTS
 )
 SECURITY_PLACEHOLDERS = (
-    "{title}", "{body}", "{time}", "{actor}", "{ip}", "{ipLocation}", "{userAgent}",
-    "{method}", "{path}", "{status}", "{result}", "{detail}",
-    "{requestBody}", "{error}",
+    "{title}", "{body}", "{time}", "{actor}", "{ip}", "{ipLocation}", "{device}",
+    "{userAgent}", "{method}", "{path}", "{status}", "{result}", "{detail}",
+    "{requestBody}", "{error}", "{count}", "{source}", "{banStatus}", "{banId}",
 )
 SECURITY_PLACEHOLDER_DOCS = {
     "{title}": "安全事件通知标题",
@@ -157,7 +157,8 @@ SECURITY_PLACEHOLDER_DOCS = {
     "{actor}": "后台操作人；未登录时为 unknown",
     "{ip}": "来源 IP；经过本机 Nginx 反代时取 X-Real-IP/X-Forwarded-For",
     "{ipLocation}": "IP 归属地，例如国家、省市、运营商；查询失败时显示失败原因",
-    "{userAgent}": "浏览器、手机或微信等客户端标识",
+    "{device}": "根据 User-Agent 解析出的简短设备和浏览器名称；完整值见 {userAgent}",
+    "{userAgent}": "浏览器、手机或微信等客户端原始标识",
     "{method}": "HTTP 方法，如 GET/POST",
     "{path}": "请求路径，不含域名",
     "{status}": "HTTP 响应状态码",
@@ -167,7 +168,259 @@ SECURITY_PLACEHOLDER_DOCS = {
     "{error}": "失败原因或错误信息",
     "{count}": "同一来源在统计窗口内触发的次数",
     "{source}": "日志来源，如 auth.log 或 access.log",
+    "{banStatus}": "IP 封禁状态或防火墙提示",
+    "{banId}": "封禁记录 ID，便于后台核对",
 }
+
+SECURITY_PUSH_TITLE_OVERRIDES = {
+    "admin_login_success": "后台登录成功",
+    "admin_login_failed": "后台登录失败",
+    "admin_password_changed": "后台密码已修改",
+    "admin_access_code_rotated": "接入码已轮换",
+    "readonly_token_changed": "只读令牌已变更",
+    "backup_downloaded": "数据库备份已下载",
+    "backup_restored": "数据库备份已还原",
+    "backup_deleted": "数据库备份已删除",
+    "data_exported": "后台数据已导出",
+    "admin_unauthorized": "后台敏感访问被拦截",
+    "ip_banned": "IP 已手动封禁",
+    "ip_unbanned": "IP 已解除封禁",
+    "ssh_bruteforce": "SSH 爆破尝试",
+    "ssh_auto_banned": "SSH 爆破 IP 已自动封禁",
+    "ssh_password_login": "SSH 密码登录成功",
+    "sensitive_file_download": "敏感文件被下载",
+    "web_scan_detected": "网站扫描或接口爆破",
+}
+SECURITY_SUCCESS_EVENTS = {
+    "admin_login_success", "admin_password_changed", "admin_access_code_rotated",
+    "readonly_token_changed", "backup_downloaded", "backup_restored", "backup_deleted",
+    "data_exported", "ssh_password_login", "sensitive_file_download",
+}
+SECURITY_EXPLANATIONS = {
+    "admin_unauthorized": "请求未通过登录校验，已被系统拒绝；常见于后台登录过期后页面自动刷新。若不是你本人操作，请检查账号状态，并在后台「用户与权限 → IP 封禁」处理。",
+    "admin_login_failed": "后台登录校验失败，系统已记录来源 IP 和设备。若不是你本人操作，请尽快修改管理员密码并检查 IP 封禁。",
+    "admin_login_success": "有管理员账号登录后台；如不是你本人操作，请立即修改密码并检查登录记录。",
+    "admin_password_changed": "后台管理员密码发生修改；如不是你本人操作，请立即检查账号安全。",
+    "admin_access_code_rotated": "电表接入码已轮换，旧接入码后续将失效。",
+    "readonly_token_changed": "只读令牌已创建、吊销或变更；请在后台「只读令牌」列表核对，非本人操作时应立即吊销并检查审计记录。",
+    "backup_downloaded": "数据库备份被下载；如不是你本人操作，请立即检查管理员账号、IP 和备份文件访问记录。",
+    "backup_restored": "数据库备份被还原，后台数据可能发生变化；请确认是否为本人操作。",
+    "backup_deleted": "数据库备份被删除；请确认是否为本人操作，并检查备份策略。",
+    "data_exported": "后台数据被导出；如不是你本人操作，请检查管理员账号和导出记录。",
+    "ip_banned": "该 IP 已按后台手动操作加入封禁名单，后续访问会被拦截。",
+    "ip_unbanned": "该 IP 已解除封禁，后续访问将恢复正常。",
+    "ssh_bruteforce": "同一 IP 短时间内多次尝试 SSH 登录，属于爆破探测；达到自动封禁规则后会被防火墙拦截。",
+    "ssh_auto_banned": "系统已按爆破规则自动封禁该 IP，SSH 来源将被防火墙拦截。",
+    "ssh_password_login": "服务器 SSH 出现密码登录成功；如不是你本人操作，请立即检查密码、公钥和登录记录。",
+    "sensitive_file_download": "有人成功下载数据库、备份或压缩包等敏感文件；请优先确认是否为本人操作。",
+    "web_scan_detected": "同一 IP 短时间大量扫描后台接口或常见敏感路径；相关请求通常已被拒绝，达到规则后会自动封禁。",
+}
+
+
+def _security_text(value: Any, default: str = "") -> str:
+    if value is None:
+        return default
+    if isinstance(value, (dict, list, tuple)):
+        try:
+            return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+        except Exception:
+            return str(value)
+    text = str(value).strip()
+    return text if text else default
+
+
+def _compact_security_json(value: Any) -> str:
+    text = _security_text(value)
+    if not text:
+        return ""
+    if text[:1] not in ("{", "["):
+        return text
+    try:
+        parsed = json.loads(text)
+    except Exception:
+        return text
+    return json.dumps(parsed, ensure_ascii=False, separators=(",", ":"))
+
+
+def friendly_user_agent(user_agent: Any) -> str:
+    """把冗长 UA 压成手机/电脑上容易看懂的设备与浏览器名称，原始 UA 仍保留在正文。"""
+    raw = _security_text(user_agent)
+    if not raw or raw.lower() == "unknown":
+        return "未知设备"
+    low = raw.lower()
+
+    if "windows nt 10.0" in low:
+        os_name = "Windows 电脑"
+    elif "windows nt" in low:
+        os_name = "Windows 电脑"
+    elif "iphone" in low:
+        os_name = "iPhone"
+    elif "ipad" in low:
+        os_name = "iPad"
+    elif "android" in low:
+        os_name = "Android 手机/平板"
+    elif "mac os x" in low:
+        os_name = "Mac 电脑"
+    elif "linux" in low or "x11" in low:
+        os_name = "Linux 设备"
+    elif "curl/" in low:
+        os_name = "命令行工具"
+    else:
+        os_name = "未知设备"
+
+    def _major(pattern: str) -> str:
+        match = re.search(pattern, raw, re.IGNORECASE)
+        return match.group(1).split(".", 1)[0] if match else ""
+
+    if "micromessenger" in low:
+        version = _major(r"MicroMessenger/([\d.]+)")
+        client = f"微信 {version}" if version else "微信"
+    elif "edg/" in low:
+        version = _major(r"Edg/([\d.]+)")
+        client = f"Edge {version}" if version else "Edge 浏览器"
+    elif "chrome/" in low:
+        version = _major(r"Chrome/([\d.]+)")
+        client = f"Chrome {version}" if version else "Chrome 浏览器"
+    elif "firefox/" in low:
+        version = _major(r"Firefox/([\d.]+)")
+        client = f"Firefox {version}" if version else "Firefox 浏览器"
+    elif "safari/" in low and "version/" in low:
+        version = _major(r"Version/([\d.]+)")
+        client = f"Safari {version}" if version else "Safari 浏览器"
+    elif "curl/" in low:
+        version = _major(r"curl/([\d.]+)")
+        client = f"curl {version}" if version else "curl"
+    elif "python-requests" in low:
+        client = "Python 请求程序"
+    else:
+        client = "浏览器/客户端"
+    return f"{os_name} · {client}"
+
+
+def security_notice_title(event: str, fallback: str = "安全事件", result: str = "") -> str:
+    event_key = str(event or "system")
+    label = (SECURITY_PUSH_TITLE_OVERRIDES.get(event_key)
+             or SYSTEM_EVENT_DEFAULTS.get(event_key, {}).get("title")
+             or fallback or "安全事件")
+    if event_key in ("ip_banned", "ip_unbanned", "ssh_auto_banned"):
+        prefix = "【安全处置】"
+    elif str(result or "") == "成功" or event_key in SECURITY_SUCCESS_EVENTS:
+        prefix = "【安全记录】"
+    else:
+        prefix = "【安全提醒】"
+    return f"{prefix}{label}"
+
+
+def security_event_explanation(event: str, result: str = "", status: Any = None,
+                              count: Any = None) -> str:
+    event_key = str(event or "")
+    if event_key == "web_scan_detected" and str(result or "") == "扫描探测":
+        return "同一 IP 短时间大量扫描常见后台或敏感路径；请求通常已被拒绝，达到规则后会自动封禁。"
+    if event_key == "ssh_bruteforce" and count is not None:
+        return f"同一 IP 在统计窗口内出现 {count} 次 SSH 失败尝试，属于爆破探测；达到自动封禁规则后会被防火墙拦截。"
+    return SECURITY_EXPLANATIONS.get(event_key, "该事件已记录到后台审计；如非本人操作，请检查账号、来源 IP 和服务器登录日志。")
+
+
+def format_security_event_body(event: dict[str, Any] | None) -> str:
+    """生成手机端易读的安全事件正文；所有原始字段仍保留在主信息或技术详情中。"""
+    item = event if isinstance(event, dict) else {}
+    event_key = _security_text(item.get("event"), "system")
+    label = (_security_text(item.get("eventLabel") or item.get("label"))
+             or SYSTEM_EVENT_DEFAULTS.get(event_key, {}).get("title") or "安全事件")
+
+    time_text = _security_text(item.get("time"), "时间未记录")
+    actor_raw = _security_text(item.get("actor"))
+    actor = "未登录/未知（unknown）" if actor_raw.lower() in ("", "unknown", "未知") else actor_raw
+    ip = _security_text(item.get("ip"), "未知")
+    location_raw = _security_text(item.get("ipLocation") or item.get("location"))
+    if not location_raw or location_raw in ("未查询", "未知归属地", "归属地查询失败", "未知"):
+        location = "暂未查询到归属地"
+    else:
+        location = location_raw
+    ua_raw = _security_text(item.get("userAgent"))
+    device = _security_text(item.get("device")) or friendly_user_agent(ua_raw)
+    method = _security_text(item.get("method")).upper()
+    path = _security_text(item.get("path") or item.get("url"))
+    request_line = " ".join(part for part in (method, path) if part)
+    status = _security_text(item.get("status"))
+    result = _security_text(item.get("result"))
+    if not result:
+        if status.startswith("2"):
+            result = "成功"
+        elif status.startswith(("4", "5")):
+            result = "失败"
+        else:
+            result = "已记录"
+
+    count = item.get("count")
+    if count is not None and str(count).strip() == "":
+        count = None
+    source = _security_text(item.get("source"))
+    ban_status = _security_text(item.get("banStatus"))
+    ban_id = _security_text(item.get("banId"))
+    detail = _security_text(item.get("detail"))
+    error = _security_text(item.get("error") or item.get("responseError"))
+    request_body = _compact_security_json(item.get("requestBody"))
+    explanation = _security_text(item.get("explanation")) or security_event_explanation(
+        event_key, result, status, count)
+
+    if status:
+        if status.startswith("2"):
+            conclusion = f"成功（HTTP {status}）"
+            icon = "✅"
+        elif status in ("401", "403"):
+            conclusion = f"请求已拦截（HTTP {status}）"
+            icon = "⛔"
+        elif status.startswith(("4", "5")):
+            conclusion = f"失败（HTTP {status}）"
+            icon = "⚠️"
+        else:
+            conclusion = f"HTTP {status}"
+            icon = "ℹ️"
+    else:
+        icon = "✅" if result == "成功" else ("⚠️" if result in ("失败", "爆破尝试", "未授权请求", "扫描探测") else "ℹ️")
+        conclusion = result
+
+    lines = [
+        f"{icon} 结果：{conclusion}",
+        f"时间：{time_text}",
+    ]
+    if source:
+        lines.append(f"日志来源：{source}")
+    lines.extend([
+        f"操作人：{actor}",
+        f"来源 IP：{ip}",
+        f"归属地：{location}",
+        f"设备：{device}",
+    ])
+    if request_line:
+        lines.append(f"请求：{request_line}")
+    if count is not None:
+        lines.append(f"窗口次数：{count}")
+    if ban_status:
+        lines.append(f"封禁状态：{ban_status}")
+    if detail:
+        lines.append(f"详情：{detail}")
+    if error:
+        lines.append(f"错误：{error}")
+    lines.append(f"请求参数：{request_body or '无'}")
+    if explanation:
+        lines.append(f"说明：{explanation}")
+
+    technical = [
+        "—— 技术详情 ——",
+        f"事件：{label}（{event_key}）",
+    ]
+    if location_raw in ("未查询", "未知归属地", "归属地查询失败", "未知"):
+        technical.append(f"归属地原始状态：{location_raw or '未返回'}")
+    location_error = _security_text(item.get("locationError") or item.get("ipLocationError"))
+    if location_error:
+        technical.append(f"归属地错误：{location_error}")
+    technical.append(f"完整 UA：{ua_raw or '无'}")
+    if ban_id:
+        technical.append(f"封禁 ID：{ban_id}")
+    lines.extend(technical)
+    return "\n".join(lines)
 
 
 # 通知文案模板：用户可在 App 内自定义主标题/副标题/正文/是否显示时间；未自定义时用下列默认值。
@@ -4885,12 +5138,25 @@ class HubRuntime:
                 data = dict(backup_vars)
             elif event_type in SECURITY_SYSTEM_EVENTS:
                 label = SYSTEM_EVENT_DEFAULTS.get(event_type, {}).get("title", "安全事件")
-                title = f"【安全事件】{label}"
                 sample_time = "2026-12-28 03:30:00"
                 sample_ip = "203.0.113.10"
                 sample_location = "测试地 · 测试运营商"
-                sample_ua = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0) MicroMessenger/8.0"
-                if event_type in ("ip_banned", "ip_unbanned"):
+                sample_ua = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36 Edg/159.0.0.0"
+                sample_error = ""
+                sample_request_body = ""
+                sample_ban_status = ""
+                sample_ban_id = ""
+                if event_type == "admin_unauthorized":
+                    sample_source = "后台审计"
+                    sample_actor = "unknown"
+                    sample_method = "GET"
+                    sample_path = "/admin/api/readonly"
+                    sample_status = "401"
+                    sample_result = "失败"
+                    sample_detail = "GET /admin/api/readonly 未登录或会话已过期"
+                    sample_error = "unauthorized"
+                    sample_count = None
+                elif event_type in ("ip_banned", "ip_unbanned"):
                     sample_source = "后台审计"
                     sample_actor = "涛"
                     sample_method = "POST"
@@ -4899,6 +5165,9 @@ class HubRuntime:
                     sample_result = "成功"
                     sample_detail = "手动封禁 IP 43.153.27.239，时长 7 天" if event_type == "ip_banned" else "解除 IP 43.153.27.239 的封禁"
                     sample_count = None
+                    if event_type == "ip_banned":
+                        sample_ban_status = "已手动封禁，防火墙规则已同步"
+                        sample_ban_id = "ban_demo0002"
                 elif event_type == "ssh_auto_banned":
                     sample_source = "/var/log/auth.log"
                     sample_actor = "security-watch"
@@ -4908,6 +5177,8 @@ class HubRuntime:
                     sample_result = "已自动封禁"
                     sample_detail = "命中规则：10 分钟爆破；命中 10 次；封禁时长：7 天"
                     sample_count = 10
+                    sample_ban_status = "已自动封禁，防火墙规则已同步"
+                    sample_ban_id = "ban_demo0001"
                 elif event_type == "ssh_bruteforce":
                     sample_source = "/var/log/auth.log"
                     sample_actor = "unknown"
@@ -4953,43 +5224,31 @@ class HubRuntime:
                     sample_result = "成功"
                     sample_detail = "登录成功"
                     sample_count = None
-                body_lines = [
-                    f"时间：{sample_time}",
-                    f"来源：{sample_source}",
-                    f"操作人/用户：{sample_actor}",
-                    f"事件：{label}",
-                    f"来源 IP：{sample_ip}",
-                    f"IP 归属地：{sample_location}",
-                    f"设备/浏览器：{sample_ua}",
-                ]
-                if sample_method or sample_path:
-                    body_lines.append(f"请求：{sample_method} {sample_path}".strip())
-                if sample_status:
-                    body_lines.append(f"状态码：{sample_status}")
-                if sample_count is not None:
-                    body_lines.append(f"窗口次数：{sample_count}")
-                body_lines.extend([
-                    f"结果：{sample_result}",
-                    f"详情：{sample_detail}",
-                ])
-                body = "\n".join(body_lines)
-                data = {
+                sample_data = {
                     "event": event_type,
+                    "eventLabel": label,
                     "actor": sample_actor,
                     "ip": sample_ip,
                     "ipLocation": sample_location,
                     "userAgent": sample_ua,
+                    "device": friendly_user_agent(sample_ua),
                     "method": sample_method,
                     "path": sample_path,
                     "status": sample_status,
                     "result": sample_result,
                     "detail": sample_detail,
-                    "requestBody": "{}" if sample_source == "后台审计" else "",
-                    "error": "",
+                    "requestBody": sample_request_body or ("{}" if sample_source == "后台审计" else ""),
+                    "error": sample_error,
                     "count": sample_count,
                     "source": sample_source,
+                    "banStatus": sample_ban_status,
+                    "banId": sample_ban_id,
                     "time": sample_time,
                 }
+                title = security_notice_title(event_type, label, sample_result)
+                body = format_security_event_body(sample_data)
+                data = dict(sample_data)
+                data.update({"title": title, "body": body})
             else:
                 title = "系统通知"
                 body = "管理员通知：服务器有一条新的系统消息，请打开后台查看。"

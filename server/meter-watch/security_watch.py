@@ -23,6 +23,12 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+try:  # 生产环境与 notify_hub.py 同目录；源码树运行时回退到 ../notify-hub。
+    import notify_hub as nh
+except ImportError:  # pragma: no cover - 源码树/单测环境
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "notify-hub"))
+    import notify_hub as nh
+
 HOME = Path("/opt/meter-watch")
 STATE_NAME = "security_watch_state.json"
 AUTH_LOG = Path("/var/log/auth.log")
@@ -366,29 +372,9 @@ def read_new_lines(path: Path, state: dict[str, Any]) -> list[str]:
 
 def format_event_body(event: dict[str, Any]) -> str:
     label = EVENT_LABELS.get(event.get("event"), "安全事件")
-    lines = [
-        f"时间：{event.get('time') or iso_time()}",
-        f"来源：{event.get('source') or '系统日志'}",
-        f"IP：{event.get('ip') or '未知'}",
-        f"归属地：{event.get('location') or '未查询'}",
-        f"事件：{label}",
-        f"结果：{event.get('result') or '已记录'}",
-    ]
-    if event.get("actor") and event["actor"] != "unknown":
-        lines.append(f"操作人/用户：{event['actor']}")
-    if event.get("method") or event.get("path"):
-        lines.append(f"请求：{event.get('method') or '-'} {event.get('path') or '-'}")
-    if event.get("status"):
-        lines.append(f"状态码：{event['status']}")
-    if event.get("count") is not None:
-        lines.append(f"窗口次数：{event['count']}")
-    if event.get("banStatus"):
-        lines.append(f"封禁状态：{event['banStatus']}")
-    if event.get("userAgent"):
-        lines.append(f"设备/浏览器：{event['userAgent']}")
-    if event.get("detail"):
-        lines.append(f"详情：{event['detail']}")
-    return "\n".join(lines)[:1900]
+    payload = dict(event)
+    payload.setdefault("eventLabel", label)
+    return nh.format_security_event_body(payload)[:1900]
 
 
 def load_service_config(home: Path) -> dict[str, Any]:
@@ -493,12 +479,15 @@ def run_once(home: Path = HOME, hub: Any | None = None, now: float | None = None
     for event in events:
         body = format_event_body(event)
         label = EVENT_LABELS.get(event["event"], "安全事件")
+        title = nh.security_notice_title(
+            event["event"], label, str(event.get("result") or "")
+        )
         if hub is not None:
             hub.system_notice(
-                f"【安全事件】{label}",
+                title,
                 body,
                 event=event["event"],
-                data={**event, "title": f"【安全事件】{label}", "body": body},
+                data={**event, "title": title, "body": body},
             )
 
     state["lastRunAt"] = iso_time(ts_now)

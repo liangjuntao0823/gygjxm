@@ -28,6 +28,11 @@ import urllib.parse
 from pathlib import Path
 from typing import Any
 
+try:  # 生产环境与 notify_hub.py 同目录；源码树测试时由 test_admin.py 加入 notify-hub 路径。
+    import notify_hub as nh
+except Exception:  # pragma: no cover - 后台核心审计不能因通知模板模块缺失而中断
+    nh = None
+
 log = logging.getLogger("admin-web")
 
 PREFIX = "/admin"
@@ -425,58 +430,83 @@ def _maybe_notify_security(admin: Any, item: dict[str, Any]) -> dict[str, Any]:
     ip = str(item.get("ip") or item.get("remoteAddr") or "未知")
     ua = str(item.get("userAgent") or "未知")
     ip_location = ""
+    ip_location_error = ""
     ipban = getattr(admin, "ipban", None)
     if ipban is not None and ip not in ("", "未知"):
         try:
-            ip_location = str((ipban.location_for(ip) or {}).get("location") or "")
-        except Exception:
-            ip_location = ""
-    request_line = " ".join(x for x in (item.get("method"), item.get("path") or item.get("url")) if x)
-    status = item.get("responseStatus") or "—"
+            location_info = ipban.location_for(ip) or {}
+            ip_location = str(location_info.get("location") or "")
+            ip_location_error = str(location_info.get("error") or "")
+        except Exception as exc:
+            ip_location = "归属地查询失败"
+            ip_location_error = str(exc)[:200]
+    status_raw = item.get("responseStatus")
+    status = "" if status_raw in (None, "", "—") else str(status_raw)
     if item.get("responseOk") is True:
         result = "成功"
     elif item.get("responseOk") is False:
         result = "失败"
     else:
         result = "未记录"
-    body_parts = [
-        f"时间：{item.get('ts') or '—'}",
-        f"操作人：{item.get('actor') or '未知'}",
-        f"事件：{label}",
-        f"来源 IP：{ip}",
-        f"IP 归属地：{ip_location or '未查询'}",
-        f"设备/浏览器：{ua[:300]}",
-        f"请求：{request_line or '—'}",
-        f"结果：{result}（HTTP {status}）",
-    ]
-    if item.get("detail"):
-        body_parts.append(f"详情：{item['detail']}")
-    if item.get("responseError"):
-        body_parts.append(f"错误：{item['responseError']}")
-    request_body = item.get("requestBody")
-    if request_body not in ("", None, {}, []):
-        body_text = request_body if isinstance(request_body, str) else json.dumps(
-            request_body, ensure_ascii=False)
-        body_parts.append("请求参数：" + body_text[:500])
-    body = "\n".join(body_parts)[:1000]
-    title = f"【安全事件】{label}"
-    data = {
+
+    request_body_raw = item.get("requestBody")
+    if request_body_raw in ("", None, {}, []):
+        request_body_text = ""
+    elif isinstance(request_body_raw, str):
+        request_body_text = request_body_raw
+    else:
+        request_body_text = json.dumps(request_body_raw, ensure_ascii=False, separators=(",", ":"))
+    detail_text = str(item.get("detail") or "")
+    error_text = str(item.get("responseError") or "")
+    security_data = {
         "event": event,
+        "eventLabel": label,
         "kind": "admin_security",
         "actor": str(item.get("actor") or ""),
         "ip": ip,
         "ipLocation": ip_location,
-        "userAgent": ua[:500],
+        "ipLocationError": ip_location_error,
+        "userAgent": ua,
+        "device": nh.friendly_user_agent(ua) if nh is not None else "",
         "method": str(item.get("method") or ""),
         "path": str(item.get("path") or item.get("url") or ""),
-        "status": str(status),
+        "status": status,
         "result": result,
-        "detail": str(item.get("detail") or "")[:500],
-        "requestBody": str(request_body or "")[:500],
+        "detail": detail_text[:1000],
+        "requestBody": request_body_text[:1000],
+        "error": error_text,
+        "source": str(item.get("source") or ""),
+        "banStatus": str(item.get("banStatus") or ""),
+        "banId": str(item.get("banId") or ""),
         "time": str(item.get("ts") or ""),
-        "title": title,
-        "body": body,
     }
+
+    if nh is not None:
+        title = nh.security_notice_title(event, label, result)
+        body = nh.format_security_event_body(security_data)
+    else:  # pragma: no cover - 仅在通知模块缺失的异常部署中使用
+        request_line = " ".join(x for x in (item.get("method"), item.get("path") or item.get("url")) if x)
+        body_parts = [
+            f"时间：{security_data['time'] or '—'}",
+            f"操作人：{security_data['actor'] or '未知'}",
+            f"事件：{label}",
+            f"来源 IP：{ip}",
+            f"IP 归属地：{ip_location or '未查询'}",
+            f"设备/浏览器：{ua[:300]}",
+            f"请求：{request_line or '—'}",
+            f"结果：{result}（HTTP {status or '—'}）",
+        ]
+        if detail_text:
+            body_parts.append(f"详情：{detail_text}")
+        if error_text:
+            body_parts.append(f"错误：{error_text}")
+        if request_body_text:
+            body_parts.append("请求参数：" + request_body_text[:500])
+        body = "\n".join(body_parts)[:1000]
+        title = f"【安全事件】{label}"
+
+    data = dict(security_data)
+    data.update({"title": title, "body": body})
     try:
         return system_notice(title, body, event=event, data=data)
     except Exception:

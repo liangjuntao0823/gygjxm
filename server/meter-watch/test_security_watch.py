@@ -83,6 +83,30 @@ class SecurityWatchTests(unittest.TestCase):
         self.assertEqual(events[0]["event"], "web_scan_detected")
         self.assertIn("后台接口", events[0]["detail"])
 
+    def test_format_event_body_is_readable_and_keeps_technical_fields(self):
+        ua = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+              "(KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36 Edg/159.0.0.0")
+        event = {
+            "event": "ssh_auto_banned", "time": "2026-12-28 23:58:56",
+            "source": "/var/log/auth.log", "ip": "203.0.113.12",
+            "location": "中国·上海市·上海·China Unicom Network",
+            "actor": "security-watch", "method": "", "path": "", "status": "",
+            "userAgent": ua, "detail": "命中规则：10 分钟爆破；命中 10 次",
+            "count": 10, "result": "已自动封禁",
+            "banStatus": "已自动封禁，防火墙规则已同步", "banId": "ban_demo0001",
+        }
+        body = sw.format_event_body(event)
+        for expected in (
+            "已自动封禁", "2026-12-28 23:58:56", "security-watch",
+            "203.0.113.12", "中国·上海市·上海·China Unicom Network",
+            "Windows 电脑 · Edge 159", ua, "窗口次数：10",
+            "封禁状态：已自动封禁，防火墙规则已同步",
+            "命中规则：10 分钟爆破；命中 10 次",
+            "日志来源：/var/log/auth.log", "封禁 ID：ban_demo0001",
+            "ssh_auto_banned",
+        ):
+            self.assertIn(expected, body)
+
     def test_read_new_lines_handles_incomplete_line_and_rotation(self):
         self.auth.write_text("first line\nsecond partial", encoding="utf-8")
         state = sw.default_state()

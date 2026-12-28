@@ -678,6 +678,57 @@ class AdminAuditTests(unittest.TestCase):
             self.assertTrue(loaded["responseOk"])
             self.assertEqual(loaded["durationMs"], 18)
 
+    def test_security_notice_is_readable_and_keeps_all_fields(self) -> None:
+        class FakeIpBan:
+            def location_for(self, ip):
+                return {"location": "中国·上海市·上海·China Unicom Network"}
+
+        hub = FakeHub({})
+        admin = type("A", (), {"hub": hub, "ipban": FakeIpBan()})()
+        ua = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+              "(KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36 Edg/159.0.0.0")
+        item = {
+            "ts": "2026-12-28 23:58:56", "actor": "unknown",
+            "action": "unauthorized", "target": "后台接口",
+            "detail": "GET /admin/api/readonly 未登录或会话已过期",
+            "ip": "203.0.113.10", "method": "GET", "path": "/admin/api/readonly",
+            "userAgent": ua, "responseStatus": 401, "responseOk": False,
+            "responseError": "unauthorized", "requestBody": {},
+        }
+        res = aw._maybe_notify_security(admin, item)
+        self.assertTrue(res["ok"])
+        call = hub.system_notice_calls[-1]
+        self.assertEqual(call["event"], "admin_unauthorized")
+        self.assertIn("后台敏感访问被拦截", call["title"])
+        body = call["body"]
+        for expected in (
+            "请求已拦截（HTTP 401）", "2026-12-28 23:58:56",
+            "未登录/未知（unknown）", "203.0.113.10",
+            "中国·上海市·上海·China Unicom Network",
+            "Windows 电脑 · Edge 159", ua,
+            "GET /admin/api/readonly", "未登录或会话已过期", "unauthorized",
+            "未授权访问后台接口（admin_unauthorized）", "说明：",
+        ):
+            self.assertIn(expected, body)
+        self.assertEqual(call["data"]["ipLocation"], "中国·上海市·上海·China Unicom Network")
+        self.assertEqual(call["data"]["userAgent"], ua)
+
+        success_item = {
+            "ts": "2026-12-28 23:55:00", "actor": "涛",
+            "action": "stop", "target": "只读令牌", "detail": "吊销只读令牌",
+            "ip": "203.0.113.11", "method": "POST",
+            "path": "/admin/api/readonly/tokens/revoke",
+            "userAgent": ua, "responseStatus": 200, "responseOk": True,
+            "requestBody": {"id": "rk_demo0001"},
+        }
+        aw._maybe_notify_security(admin, success_item)
+        success_call = hub.system_notice_calls[-1]
+        self.assertEqual(success_call["event"], "readonly_token_changed")
+        self.assertIn("只读令牌已变更", success_call["title"])
+        self.assertIn("成功（HTTP 200）", success_call["body"])
+        self.assertIn('{"id":"rk_demo0001"}', success_call["body"])
+        self.assertIn("POST /admin/api/readonly/tokens/revoke", success_call["body"])
+
     def test_failed_login_records_ip_ua_and_redacts_password(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             auth = aauth.AdminAuth(tmp)
