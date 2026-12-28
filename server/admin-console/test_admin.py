@@ -708,6 +708,7 @@ class AdminAuditTests(unittest.TestCase):
             "Windows 电脑 · Edge 159", ua,
             "GET /admin/api/readonly", "未登录或会话已过期", "unauthorized",
             "未授权访问后台接口（admin_unauthorized）", "说明：",
+            "日志来源：后台审计",
         ):
             self.assertIn(expected, body)
         self.assertEqual(call["data"]["ipLocation"], "中国·上海市·上海·China Unicom Network")

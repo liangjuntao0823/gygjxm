@@ -475,7 +475,7 @@ def _maybe_notify_security(admin: Any, item: dict[str, Any]) -> dict[str, Any]:
         "detail": detail_text[:1000],
         "requestBody": request_body_text[:1000],
         "error": error_text,
-        "source": str(item.get("source") or ""),
+        "source": str(item.get("source") or "后台审计"),
         "banStatus": str(item.get("banStatus") or ""),
         "banId": str(item.get("banId") or ""),
         "time": str(item.get("ts") or ""),
