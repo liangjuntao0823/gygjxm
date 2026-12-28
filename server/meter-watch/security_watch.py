@@ -430,6 +430,17 @@ def write_security_audit(home: Path, event: dict[str, Any]) -> str:
         event_ts = time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(float(event.get("timestamp") or 0)))
     except (TypeError, ValueError):
         event_ts = ""
+    raw_source = str(event.get("source") or "")
+    if "auth.log" in raw_source:
+        source_label = "系统 SSH 登录日志"
+    elif "access.log" in raw_source or "nginx" in raw_source.lower():
+        source_label = "系统网站访问日志"
+    elif raw_source:
+        source_label = raw_source
+    else:
+        source_label = "security-watch"
+    if raw_source.startswith("/") and raw_source not in detail:
+        detail = f"{detail}（日志文件：{raw_source}）" if detail else f"日志文件：{raw_source}"
     audit_actor = str(event.get("actor") or "")
     if not audit_actor or audit_actor == "unknown":
         audit_actor = "security-watch"
@@ -448,7 +459,7 @@ def write_security_audit(home: Path, event: dict[str, Any]) -> str:
         "method": str(event.get("method") or ""),
         "path": str(event.get("path") or ""),
         "responseStatus": status,
-        "source": str(event.get("source") or "security-watch"),
+        "source": source_label,
         "count": event.get("count"),
         "banStatus": str(event.get("banStatus") or ""),
         "banId": str(event.get("banId") or ""),

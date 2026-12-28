@@ -144,6 +144,8 @@ class SecurityWatchTests(unittest.TestCase):
         self.assertIn("SSH 密码或 root 登录", audit_rows[0]["description"])
         self.assertEqual(audit_rows[0]["eventData"]["ip"], "203.0.113.13")
         self.assertEqual(audit_rows[0]["eventResult"], "登录成功")
+        self.assertEqual(audit_rows[0]["source"], "系统 SSH 登录日志")
+        self.assertIn("/var/log/auth.log", audit_rows[0]["description"])
         self.assertIn("2026-", audit_rows[0]["eventTime"])
         state = json.loads((self.home / sw.STATE_NAME).read_text(encoding="utf-8"))
         self.assertIn(str(self.auth), state["positions"])
