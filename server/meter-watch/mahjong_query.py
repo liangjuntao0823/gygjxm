@@ -12,7 +12,12 @@ import json
 import os
 import re
 import sys
+import tempfile
+import threading
 import time
+import urllib.error
+import urllib.request
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -30,6 +35,136 @@ try:
     from mahjong_fortunes import draw_fortune
 except ImportError:  # 兼容从 server/ 根目录按包路径启动
     from meter_watch.mahjong_fortunes import draw_fortune
+
+
+DIRECT_OPEN_ROOM_ID = "group.direct_open_room"
+DIRECT_OPEN_ROOM_TTL_MS = 10 * 60 * 1000
+DIRECT_OPEN_BOT_NAME = "开房助手"
+DEFAULT_MAHJONG_API_BASE = "http://127.0.0.1:8878"
+DEFAULT_MAHJONG_PUBLIC_BASE = "https://114.132.200.210:8878"
+DEFAULT_MAHJONG_ADMIN_PASSWORD_FILE = "/opt/jianli-majiang/admin.password"
+_MAHJONG_TZ = timezone(timedelta(hours=8))
+
+
+class MahjongRoomError(RuntimeError):
+    def __init__(self, message: str, status: int = 0, data: Any = None) -> None:
+        super().__init__(message)
+        self.status = int(status or 0)
+        self.data = data if isinstance(data, dict) else {}
+
+
+class MahjongRoomClient:
+    """麻将服务端 HTTP 客户端；只封装建房、退出和只读管理员查房。"""
+
+    def __init__(
+        self,
+        api_base: str | None = None,
+        public_base: str | None = None,
+        admin_password: str | None = None,
+        admin_password_file: str | Path | None = None,
+        timeout: float = 4.0,
+        opener: Any = None,
+    ) -> None:
+        self.api_base = str(api_base or os.environ.get("MAHJONG_API_BASE")
+                            or DEFAULT_MAHJONG_API_BASE).rstrip("/")
+        self.public_base = str(public_base or os.environ.get("MAHJONG_PUBLIC_BASE")
+                               or DEFAULT_MAHJONG_PUBLIC_BASE).rstrip("/")
+        self.timeout = float(timeout)
+        self._opener = opener or urllib.request.build_opener()
+        password = admin_password
+        if password is None:
+            password = os.environ.get("MAHJONG_ADMIN_PASSWORD")
+        if not password:
+            path = Path(admin_password_file
+                        or os.environ.get("MAHJONG_ADMIN_PASSWORD_FILE")
+                        or DEFAULT_MAHJONG_ADMIN_PASSWORD_FILE)
+            try:
+                if path.is_file():
+                    password = path.read_text(encoding="utf-8").strip()
+            except OSError:
+                password = ""
+        self.admin_password = str(password or "").strip()
+
+    @staticmethod
+    def current_password() -> str:
+        # 麻将服务端按 UTC+8 的当前 HHMM 校验建房密码。
+        return datetime.now(_MAHJONG_TZ).strftime("%H%M")
+
+    def _request(self, method: str, path: str, payload: dict[str, Any] | None = None,
+                 headers: dict[str, str] | None = None, timeout: float | None = None) -> dict[str, Any]:
+        url = self.api_base + path
+        body = None
+        req_headers = {"Accept": "application/json"}
+        if payload is not None:
+            body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+            req_headers["Content-Type"] = "application/json"
+        if headers:
+            req_headers.update(headers)
+        req = urllib.request.Request(url, data=body, headers=req_headers, method=method)
+        try:
+            with self._opener.open(req, timeout=timeout or self.timeout) as resp:
+                raw = resp.read().decode("utf-8", errors="replace")
+                status = int(getattr(resp, "status", 200) or 200)
+        except urllib.error.HTTPError as exc:
+            raw = ""
+            try:
+                raw = exc.read().decode("utf-8", errors="replace")
+            except Exception:
+                pass
+            try:
+                data = json.loads(raw) if raw else {}
+            except (json.JSONDecodeError, ValueError):
+                data = {}
+            message = str(data.get("error") or f"HTTP {exc.code}")
+            raise MahjongRoomError(message, exc.code, data) from exc
+        except urllib.error.URLError as exc:
+            raise MahjongRoomError(f"麻将服务连接失败：{exc.reason}", 0, {}) from exc
+        except OSError as exc:
+            raise MahjongRoomError(f"麻将服务请求失败：{exc}", 0, {}) from exc
+
+        if not raw:
+            return {}
+        try:
+            data = json.loads(raw)
+        except (json.JSONDecodeError, ValueError) as exc:
+            raise MahjongRoomError("麻将服务返回了无法解析的内容", 200, {}) from exc
+        if not isinstance(data, dict):
+            raise MahjongRoomError("麻将服务返回格式不正确", 200, {})
+        if data.get("ok") is False:
+            raise MahjongRoomError(str(data.get("error") or "麻将服务返回失败"), 200, data)
+        return data
+
+    def create_room(self, password: str, name: str = DIRECT_OPEN_BOT_NAME) -> dict[str, Any]:
+        # 不传 rule：机器人不锁定房规，邀请文案明确由首位房主进房后设置。
+        return self._request("POST", "/api/create", {"name": name, "password": password})
+
+    def leave_room(self, code: str, token: str) -> dict[str, Any]:
+        return self._request("POST", "/api/leave", {"code": code, "token": token})
+
+    def admin_rooms(self) -> list[dict[str, Any]]:
+        if not self.admin_password:
+            raise MahjongRoomError("未配置麻将管理员密码", 401, {})
+        data = self._request(
+            "GET", "/api/admin/rooms",
+            headers={"x-admin-password": self.admin_password},
+        )
+        rooms = data.get("rooms")
+        return [r for r in rooms if isinstance(r, dict)] if isinstance(rooms, list) else []
+
+    def admin_room(self, code: str) -> dict[str, Any] | None:
+        target = str(code or "").strip()
+        for room in self.admin_rooms():
+            if str(room.get("code") or "").strip() == target:
+                return room
+        return None
+
+    def admin_dissolve(self, code: str) -> dict[str, Any]:
+        if not self.admin_password:
+            raise MahjongRoomError("未配置麻将管理员密码", 401, {})
+        return self._request(
+            "POST", "/api/admin/dissolve", {"code": code},
+            headers={"x-admin-password": self.admin_password},
+        )
 
 
 def _num(value: Any, default: int = 0) -> int:
@@ -241,10 +376,30 @@ def format_match_block(data: dict[str, Any], history: list[Any] | None = None,
 
 class MahjongQuery:
     def __init__(self, ledger_dir: str | Path, watcher: Any = None,
-                 command_home: str | Path | None = None) -> None:
+                 command_home: str | Path | None = None,
+                 room_client: MahjongRoomClient | None = None,
+                 state_path: str | Path | None = None,
+                 sleep: Any = None) -> None:
         self.matches_path = Path(ledger_dir) / "matches.jsonl"
         self.watcher = watcher
         self.book = RobotCommandBook(command_home)
+        state_home = Path(command_home) if command_home else Path(ledger_dir)
+        self.open_room_state_path = Path(state_path) if state_path else (
+            state_home / "mahjong_open_rooms.json")
+        self.room_client = room_client or MahjongRoomClient()
+        self._sleep = sleep or time.sleep
+        self._state_lock = threading.RLock()
+        self._group_locks: dict[str, threading.RLock] = {}
+        self._group_locks_guard = threading.Lock()
+
+    def _group_lock(self, group_id: str) -> threading.RLock:
+        key = str(group_id or "")
+        with self._group_locks_guard:
+            lock = self._group_locks.get(key)
+            if lock is None:
+                lock = threading.RLock()
+                self._group_locks[key] = lock
+            return lock
 
     def _primary(self, command_id: str) -> str:
         for item in self.book.items("group"):
@@ -522,6 +677,268 @@ class MahjongQuery:
             lines.append(f"【观察器】{'开启' if getattr(self.watcher, 'config', {}).get('enabled') else '关闭'}")
         return "\n".join(lines)
 
+    def _configured_group_id(self) -> str:
+        if self.watcher is None:
+            return ""
+        config = getattr(self.watcher, "config", None)
+        if isinstance(config, dict):
+            return str(config.get("groupId") or "").strip()
+        return ""
+
+    def _group_allowed(self, group_id: str) -> bool:
+        configured_group = self._configured_group_id()
+        current_group = str(group_id or "").strip()
+        return not configured_group or not current_group or configured_group == current_group
+
+    def _load_open_room_state(self) -> dict[str, dict[str, Any]]:
+        with self._state_lock:
+            try:
+                obj = json.loads(self.open_room_state_path.read_text(encoding="utf-8"))
+            except FileNotFoundError:
+                return {}
+            except (OSError, json.JSONDecodeError, ValueError):
+                return {}
+            rooms = obj.get("rooms") if isinstance(obj, dict) else None
+            if not isinstance(rooms, dict):
+                return {}
+            return {str(k): v for k, v in rooms.items() if isinstance(v, dict)}
+
+    def _save_open_room_state(self, rooms: dict[str, dict[str, Any]]) -> None:
+        with self._state_lock:
+            self.open_room_state_path.parent.mkdir(parents=True, exist_ok=True)
+            fd, tmp_name = tempfile.mkstemp(
+                prefix=f".{self.open_room_state_path.name}.", suffix=".tmp",
+                dir=str(self.open_room_state_path.parent),
+            )
+            try:
+                with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                    json.dump({"version": 1, "rooms": rooms}, fh,
+                              ensure_ascii=False, indent=2)
+                os.replace(tmp_name, self.open_room_state_path)
+            except Exception:
+                try:
+                    os.unlink(tmp_name)
+                except OSError:
+                    pass
+                raise
+
+    @staticmethod
+    def _prune_open_room_state(rooms: dict[str, dict[str, Any]], now_ms: int) -> dict[str, dict[str, Any]]:
+        out: dict[str, dict[str, Any]] = {}
+        for group_id, record in rooms.items():
+            code = str(record.get("code") or "").strip()
+            created_at = _num(record.get("createdAt"), 0)
+            if re.fullmatch(r"\d{6}", code) and created_at > 0 and 0 <= now_ms - created_at <= DIRECT_OPEN_ROOM_TTL_MS:
+                out[group_id] = record
+        return out
+
+    def _direct_invite_text(self, code: str) -> str:
+        invite_url = f"{self.room_client.public_base}/?join={code}&net=server"
+        return (
+            "🀄️噶试噶试，是兄弟就来大战300回合，"
+            "机器人房已开好，第一位进房的玩家当房主👋\n\n"
+            f"🏠房号：{code}\n"
+            "🎮模式：进房后设置\n\n"
+            "怕死别来🫵\n\n"
+            f"点击链接自动填好房号：{invite_url}"
+        )
+
+    @staticmethod
+    def _room_is_waiting(room: dict[str, Any] | None) -> bool:
+        if not isinstance(room, dict):
+            return False
+        return not any(bool(room.get(key)) for key in ("started", "ended", "over"))
+
+    def _reusable_open_room(self, record: dict[str, Any] | None, now_ms: int) -> dict[str, Any] | None:
+        if not isinstance(record, dict):
+            return None
+        code = str(record.get("code") or "").strip()
+        created_at = _num(record.get("createdAt"), 0)
+        if not re.fullmatch(r"\d{6}", code) or created_at <= 0:
+            return None
+        if now_ms - created_at > DIRECT_OPEN_ROOM_TTL_MS:
+            return None
+        try:
+            room = self.room_client.admin_room(code)
+        except MahjongRoomError:
+            # 管理员查房不可用时，10 分钟内仍按本地群映射做幂等复用，避免重复建房。
+            return {"code": code, "unverified": True}
+        if room is None or not self._room_is_waiting(room):
+            return None
+        return room
+
+    def _leave_with_retry(self, code: str, token: str) -> tuple[bool, str]:
+        last_error = "退出临时座位失败"
+        for attempt in range(3):
+            try:
+                data = self.room_client.leave_room(code, token)
+                if data.get("ok") is not False and (data.get("released") or data.get("ok")):
+                    return True, ""
+                last_error = str(data.get("error") or last_error)
+            except MahjongRoomError as exc:
+                # 401 表示 token 已没有座位；对“机器人不占座”目标而言可按已退出处理，
+                # 后续管理员查房会再兜底核验。
+                if exc.status == 401:
+                    return True, ""
+                last_error = str(exc)
+                if exc.status in (404, 410):
+                    return False, last_error
+            except Exception as exc:  # 网络抖动等：重试后仍失败再走管理员清理。
+                last_error = str(exc) or last_error
+            if attempt < 2:
+                self._sleep(0.25 * (attempt + 1))
+        return False, last_error
+
+    def _room_has_bot_seat(self, room: dict[str, Any] | None) -> bool:
+        if not isinstance(room, dict):
+            return False
+        players = room.get("players")
+        if not isinstance(players, list):
+            return False
+        return any(isinstance(p, dict) and str(p.get("name") or "") == DIRECT_OPEN_BOT_NAME
+                   for p in players)
+
+    def _cleanup_failed_room(self, code: str) -> str:
+        try:
+            room = self.room_client.admin_room(code)
+        except MahjongRoomError as exc:
+            return f"管理员查房失败：{exc}"
+        if not self._room_is_waiting(room):
+            return "房间已开局或已结束，未执行清理"
+        players = room.get("players") if isinstance(room, dict) else None
+        players = players if isinstance(players, list) else []
+        humans = _num(room.get("humans"), len(players))
+        only_bot = bool(players) and all(
+            isinstance(p, dict) and str(p.get("name") or "") == DIRECT_OPEN_BOT_NAME
+            for p in players
+        )
+        if humans <= 1 and only_bot:
+            try:
+                self.room_client.admin_dissolve(code)
+                return "已自动解散机器人临时房"
+            except MahjongRoomError as exc:
+                return f"管理员解散失败：{exc}"
+        return "房间内已有玩家或状态不明，未自动解散，请管理员检查"
+
+    def _verify_room_after_leave(self, code: str) -> tuple[bool, str]:
+        try:
+            room = self.room_client.admin_room(code)
+        except MahjongRoomError:
+            # 退出接口已成功时，管理员查房失败不阻断邀请；麻将服务自身也有超时回收。
+            return True, ""
+        if room is None:
+            return False, "房间创建后立即消失"
+        if not self._room_is_waiting(room):
+            return False, "房间已开局或已结束"
+        if self._room_has_bot_seat(room):
+            cleanup_note = self._cleanup_failed_room(code)
+            return False, f"机器人临时座位未退出；{cleanup_note}"
+        return True, ""
+
+    def _direct_open_room(self, group_id: str, sender_id: str, sender_name: str) -> dict[str, Any]:
+        current_group = str(group_id or "").strip()
+        if not current_group.endswith("@chatroom"):
+            return {
+                "ok": True,
+                "command": DIRECT_OPEN_ROOM_ID,
+                "reply": "请在麻将群里 @机器人 发送“直接开房”，机器人会自动建好公网房间。",
+            }
+        if not self._group_allowed(current_group):
+            return {"ok": True, "reply": "", "ignored": True}
+
+        with self._group_lock(current_group):
+            now_ms = int(time.time() * 1000)
+            rooms = self._prune_open_room_state(self._load_open_room_state(), now_ms)
+            record = rooms.get(current_group)
+            reusable = self._reusable_open_room(record, now_ms)
+            if reusable is not None:
+                code = str(reusable.get("code") or record.get("code") or "").strip()
+                record["lastUsedAt"] = now_ms
+                rooms[current_group] = record
+                self._save_open_room_state(rooms)
+                return {
+                    "ok": True,
+                    "command": DIRECT_OPEN_ROOM_ID,
+                    "reply": self._direct_invite_text(code),
+                    "roomCode": code,
+                    "reused": True,
+                    "mentionWxid": sender_id,
+                    "mentionName": sender_name,
+                }
+
+            if record is not None:
+                rooms.pop(current_group, None)
+
+            try:
+                try:
+                    created = self.room_client.create_room(self.room_client.current_password())
+                except MahjongRoomError as exc:
+                    if exc.status != 403:
+                        raise
+                    # 跨分钟边界时服务器密码可能刚切换，重新取一次当前 HHMM。
+                    created = self.room_client.create_room(self.room_client.current_password())
+            except MahjongRoomError as exc:
+                return {
+                    "ok": False,
+                    "command": DIRECT_OPEN_ROOM_ID,
+                    "reply": f"麻将房创建失败：{exc}。请稍后再发一次“直接开房”。",
+                    "mentionWxid": sender_id,
+                    "mentionName": sender_name,
+                }
+
+            code = str(created.get("code") or "").strip()
+            token = str(created.get("token") or "").strip()
+            if not re.fullmatch(r"\d{6}", code) or not token:
+                return {
+                    "ok": False,
+                    "command": DIRECT_OPEN_ROOM_ID,
+                    "reply": "麻将服务返回的房号或令牌不完整，未发送邀请，请稍后重试。",
+                    "mentionWxid": sender_id,
+                    "mentionName": sender_name,
+                }
+
+            left_ok, leave_error = self._leave_with_retry(code, token)
+            if not left_ok:
+                cleanup_note = self._cleanup_failed_room(code)
+                return {
+                    "ok": False,
+                    "command": DIRECT_OPEN_ROOM_ID,
+                    "reply": (
+                        f"房号 {code} 已创建，但机器人退出临时座位失败（{leave_error}）。"
+                        f"{cleanup_note}，请稍后重试或联系管理员。"
+                    ),
+                    "roomCode": code,
+                    "mentionWxid": sender_id,
+                    "mentionName": sender_name,
+                }
+
+            verified, verify_error = self._verify_room_after_leave(code)
+            if not verified:
+                return {
+                    "ok": False,
+                    "command": DIRECT_OPEN_ROOM_ID,
+                    "reply": f"房号 {code} 暂不满足发送条件：{verify_error}。请稍后重试。",
+                    "roomCode": code,
+                    "mentionWxid": sender_id,
+                    "mentionName": sender_name,
+                }
+
+            rooms[current_group] = {
+                "code": code,
+                "createdAt": now_ms,
+                "lastUsedAt": now_ms,
+            }
+            self._save_open_room_state(rooms)
+            return {
+                "ok": True,
+                "command": DIRECT_OPEN_ROOM_ID,
+                "reply": self._direct_invite_text(code),
+                "roomCode": code,
+                "reused": False,
+                "mentionWxid": sender_id,
+                "mentionName": sender_name,
+            }
+
     def _answer_impl(self, text: str, admin: bool = False, group_id: str = "",
                      sender_id: str = "", sender_name: str = "") -> dict[str, Any]:
         # 微信 @ 文本可能带零宽字符或没有分隔空格，不能整段吞掉后面的指令。
@@ -549,14 +966,10 @@ class MahjongQuery:
             return {"ok": True, "reply": "", "ignored": True}
         cid, arg = hit
 
+        if cid == DIRECT_OPEN_ROOM_ID:
+            return self._direct_open_room(group_id, sender_id, sender_name)
         if cid == "group.open_room":
-            configured_group = ""
-            if self.watcher is not None:
-                config = getattr(self.watcher, "config", None)
-                if isinstance(config, dict):
-                    configured_group = str(config.get("groupId") or "").strip()
-            current_group = str(group_id or "").strip()
-            if configured_group and current_group and current_group != configured_group:
+            if not self._group_allowed(group_id):
                 return {"ok": True, "reply": "", "ignored": True}
             game_url = str(
                 os.environ.get("MAHJONG_GAME_URL")
@@ -570,14 +983,8 @@ class MahjongQuery:
                 "mentionName": sender_name,
             }
         if cid == "group.fortune":
-            configured_group = ""
-            if self.watcher is not None:
-                config = getattr(self.watcher, "config", None)
-                if isinstance(config, dict):
-                    configured_group = str(config.get("groupId") or "").strip()
-            current_group = str(group_id or "").strip()
             # 已配置麻将群时，抽签只在该群响应；未配置时保留可测试性。
-            if configured_group and current_group and current_group != configured_group:
+            if not self._group_allowed(group_id):
                 return {"ok": True, "reply": "", "ignored": True}
             fortune = draw_fortune()
             reply = str(fortune["reply"])

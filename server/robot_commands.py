@@ -167,6 +167,8 @@ DEFAULT_COMMANDS: list[dict[str, Any]] = [
           ["抽签", "求签", "抽个签", "发财签"], order=10),
     _item("group.open_room", "group", "开房", "回复麻将游戏入口链接",
           ["开房", "开局链接", "游戏链接"], order=11),
+    _item("group.direct_open_room", "group", "直接开房", "机器人自动创建公网麻将房并发出邀请，第一位进房的玩家当房主",
+          ["直接开房"], order=12),
 
     # 插件固定（只展示，不可改）
     _item("plugin.bind", "plugin", "绑定", "插件收到「绑定」后回复绑定链接，用户在链接里填管理员提供的 8 位机器人绑定码",

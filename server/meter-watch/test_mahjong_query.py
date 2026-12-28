@@ -16,6 +16,59 @@ from robot_commands import RobotCommandStore
 from test_mahjong_watch import match_record
 
 
+class FakeMahjongRoomClient:
+    def __init__(self, rooms=None, leave_error=None):
+        self.public_base = "https://mj.example"
+        self.rooms = rooms or {}
+        self.leave_error = leave_error
+        self.calls = []
+        self.create_calls = []
+        self._next_code = 628415
+
+    def current_password(self):
+        return "1200"
+
+    def create_room(self, password, name="开房助手"):
+        self.calls.append(("create", password, name))
+        self.create_calls.append({"password": password, "name": name})
+        code = str(self._next_code)
+        self._next_code += 1
+        self.rooms[code] = {
+            "code": code,
+            "createdAt": int(time.time() * 1000),
+            "started": False,
+            "ended": False,
+            "over": False,
+            "humans": 0,
+            "online": 0,
+            "bots": 0,
+            "players": [],
+        }
+        return {"ok": True, "code": code, "token": f"tok-{code}",
+                "seat": 0, "name": name, "isHost": True}
+
+    def leave_room(self, code, token):
+        self.calls.append(("leave", code, token))
+        if self.leave_error is not None:
+            error = self.leave_error(code, token) if callable(self.leave_error) else self.leave_error
+            raise error
+        room = self.rooms.get(code)
+        if room:
+            room["players"] = []
+            room["humans"] = 0
+            room["online"] = 0
+        return {"ok": True, "released": True}
+
+    def admin_room(self, code):
+        self.calls.append(("admin_room", code))
+        return self.rooms.get(code)
+
+    def admin_dissolve(self, code):
+        self.calls.append(("dissolve", code))
+        self.rooms.pop(code, None)
+        return {"ok": True, "code": code}
+
+
 class MahjongQueryTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -52,6 +105,116 @@ class MahjongQueryTests(unittest.TestCase):
         self.assertIn("http://114.132.200.210:8878/", d.get("reply") or "")
         self.assertTrue((d.get("reply") or "").startswith("@涛 "))
         self.assertEqual(d.get("mentionWxid"), "wxid_test")
+
+    def _direct_query(self, client=None, state_path=None):
+        return mq.MahjongQuery(
+            Path(self.tmp.name),
+            room_client=client or FakeMahjongRoomClient(),
+            state_path=state_path or Path(self.tmp.name) / "mahjong-open-rooms.json",
+            sleep=lambda _seconds: None,
+        )
+
+    def test_direct_open_command_is_separate_from_legacy_open(self):
+        book = mq.RobotCommandBook()
+        self.assertEqual(book.resolve("group", "直接开房")[0],
+                         mq.DIRECT_OPEN_ROOM_ID)
+        self.assertEqual(book.resolve("group", "开房")[0], "group.open_room")
+
+    def test_direct_open_creates_leaves_and_sends_new_invite(self):
+        client = FakeMahjongRoomClient()
+        q = self._direct_query(client)
+        d = q.answer("@机器人 直接开房", group_id="mj@chatroom",
+                    sender_id="wxid_tao", sender_name="涛")
+
+        self.assertEqual(d.get("command"), mq.DIRECT_OPEN_ROOM_ID)
+        self.assertTrue(d.get("ok"), d)
+        self.assertFalse(d.get("reused"))
+        reply = d.get("reply") or ""
+        self.assertTrue(reply.startswith("@涛 "), reply)
+        self.assertIn("628415", reply)
+        self.assertIn("机器人房已开好，第一位进房的玩家当房主", reply)
+        self.assertIn("🎮模式：进房后设置", reply)
+        self.assertIn("https://mj.example/?join=628415&net=server", reply)
+        self.assertNotIn("倒1，红中", reply)
+        self.assertEqual(d.get("mentionWxid"), "wxid_tao")
+        self.assertEqual([call[0] for call in client.calls],
+                         ["create", "leave", "admin_room"])
+        self.assertEqual(client.create_calls, [{"password": "1200", "name": "开房助手"}])
+        self.assertTrue((Path(self.tmp.name) / "mahjong-open-rooms.json").exists())
+
+    def test_direct_open_reuses_fresh_unstarted_room_and_persists_mapping(self):
+        client = FakeMahjongRoomClient()
+        state_path = Path(self.tmp.name) / "mahjong-open-rooms.json"
+        q1 = self._direct_query(client, state_path)
+        first = q1.answer("直接开房", group_id="mj@chatroom",
+                          sender_id="wxid_tao", sender_name="涛")
+        self.assertEqual(first.get("roomCode"), "628415")
+
+        q2 = self._direct_query(client, state_path)
+        before = len(client.calls)
+        second = q2.answer("直接开房", group_id="mj@chatroom",
+                           sender_id="wxid_tao", sender_name="涛")
+        self.assertTrue(second.get("ok"), second)
+        self.assertTrue(second.get("reused"))
+        self.assertEqual(second.get("roomCode"), "628415")
+        self.assertIn("628415", second.get("reply") or "")
+        self.assertNotIn("create", [call[0] for call in client.calls[before:]])
+        self.assertNotIn("leave", [call[0] for call in client.calls[before:]])
+
+    def test_direct_open_creates_new_room_after_old_room_started(self):
+        client = FakeMahjongRoomClient()
+        q = self._direct_query(client)
+        first = q.answer("直接开房", group_id="mj@chatroom",
+                         sender_id="wxid_tao", sender_name="涛")
+        code = first["roomCode"]
+        client.rooms[code]["started"] = True
+
+        second = q.answer("直接开房", group_id="mj@chatroom",
+                          sender_id="wxid_tao", sender_name="涛")
+        self.assertTrue(second.get("ok"), second)
+        self.assertFalse(second.get("reused"))
+        self.assertEqual(second.get("roomCode"), "628416")
+        self.assertIn("628416", second.get("reply") or "")
+
+    def test_direct_open_respects_configured_group(self):
+        client = FakeMahjongRoomClient()
+        q = self._direct_query(client)
+        q.watcher = type("FakeMahjongWatcher", (), {"config": {"groupId": "mj@chatroom"}})()
+        d = q.answer("直接开房", group_id="other@chatroom",
+                     sender_id="wxid_tao", sender_name="涛")
+        self.assertTrue(d.get("ignored"))
+        self.assertEqual(client.calls, [])
+
+    def test_direct_open_leave_failure_does_not_send_link_and_cleans(self):
+        client = FakeMahjongRoomClient()
+
+        def fail_leave(code, token):
+            room = client.rooms[code]
+            room["humans"] = 1
+            room["players"] = [{"name": "开房助手", "seat": 0, "isBot": False}]
+            raise mq.MahjongRoomError("退出失败", 500)
+
+        client.leave_error = fail_leave
+        q = self._direct_query(client)
+        d = q.answer("直接开房", group_id="mj@chatroom",
+                     sender_id="wxid_tao", sender_name="涛")
+
+        self.assertFalse(d.get("ok"))
+        reply = d.get("reply") or ""
+        self.assertIn("退出临时座位失败", reply)
+        self.assertIn("已自动解散机器人临时房", reply)
+        self.assertNotIn("点击链接", reply)
+        self.assertIn("dissolve", [call[0] for call in client.calls])
+
+    def test_direct_open_leave_401_is_treated_as_released(self):
+        client = FakeMahjongRoomClient(
+            leave_error=mq.MahjongRoomError("未入座", 401))
+        q = self._direct_query(client)
+        d = q.answer("直接开房", group_id="mj@chatroom",
+                     sender_id="wxid_tao", sender_name="涛")
+        self.assertTrue(d.get("ok"), d)
+        self.assertIn("https://mj.example/?join=628415&net=server",
+                      d.get("reply") or "")
 
     def test_today_and_rank(self):
         d = self.q.answer("今日战绩")
