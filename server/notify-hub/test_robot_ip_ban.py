@@ -28,7 +28,12 @@ class RobotIpBanTests(unittest.TestCase):
             local_ips_provider=set,
         )
         hub = SimpleNamespace(store=SimpleNamespace(home=root))
-        self.admin = robot_admin.RobotAdmin(hub, ipban=self.ipban)
+        self.audit_calls = []
+        self.admin = robot_admin.RobotAdmin(
+            hub, ipban=self.ipban,
+            audit_writer=lambda actor, action, target, detail, context=None:
+                self.audit_calls.append((actor, action, target, detail, context or {})),
+        )
         self.binding = {"userToken": "u1", "userName": "涛", "role": "admin"}
 
     def test_command_book_resolves_ban_unban_and_list(self) -> None:
@@ -43,10 +48,17 @@ class RobotIpBanTests(unittest.TestCase):
         self.assertIn("IP 封禁成功", reply)
         self.assertIn("43.153.27.239", reply)
         self.assertEqual(self.ipban.overview()["counts"]["active"], 1)
+        self.assertEqual(len(self.audit_calls), 1)
+        self.assertEqual(self.audit_calls[0][1], "ban")
+        self.assertEqual(self.audit_calls[0][4]["source"], "wechat_robot")
+        self.assertEqual(self.audit_calls[0][4]["ip"], "43.153.27.239")
 
         reply = self.admin._ip_ban_reply(self.binding, "43.153.27.239", unban=True)
         self.assertIn("解除封禁成功", reply)
         self.assertEqual(self.ipban.overview()["counts"]["active"], 0)
+        self.assertEqual(len(self.audit_calls), 2)
+        self.assertEqual(self.audit_calls[1][1], "unban")
+        self.assertTrue(self.audit_calls[1][4]["responseOk"])
 
     def test_invalid_ip_returns_usage(self) -> None:
         reply = self.admin._ip_ban_reply(self.binding, "abc")

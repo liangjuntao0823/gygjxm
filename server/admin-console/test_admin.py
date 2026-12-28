@@ -590,6 +590,18 @@ class SystemBoardTests(unittest.TestCase):
         self.assertTrue(meta["can_control"])
         self.assertIn("麻将", meta["desc"])
 
+    def test_home_watch_services_are_visible(self) -> None:
+        nginx = asym.SERVICES["nginx.service"]
+        web = asym.SERVICES["home-watch.service"]
+        coturn = asym.SERVICES["home-watch-coturn.service"]
+        self.assertIn("8443", nginx["display"])
+        self.assertIn("3100", nginx["desc"])
+        self.assertTrue(nginx["can_control"])
+        self.assertIn("3100", web["desc"])
+        self.assertTrue(web["can_control"])
+        self.assertIn("WebRTC", coturn["desc"])
+        self.assertTrue(coturn["can_control"])
+
     def test_monthly_traffic_accumulates_persists_and_rolls_over(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / asym.TRAFFIC_FILE
@@ -623,6 +635,58 @@ class AdminAuditTests(unittest.TestCase):
             self.assertEqual([x["action"] for x in rows], ["update", "login"])
             self.assertEqual(rows[0]["actor"], "涛")
             self.assertEqual(rows[0]["target"], "房源 1-2334")
+            self.assertIn("修改设置", rows[0]["description"])
+            self.assertIn("房源 1-2334", rows[0]["description"])
+
+    def test_audit_description_explains_parameters_in_plain_chinese(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            board = asym.SystemBoard(Path(tmp) / "admin_audit.json")
+            rid = board.record(
+                "涛", "update", "房源 1-2334", "PUT /admin/api/house/houses/1-2334",
+                context={
+                    "method": "PUT",
+                    "path": "/admin/api/house/houses/1-2334",
+                    "requestBody": {"fields": {"price": 1100, "layout": "单间", "status": "available"}},
+                },
+            )
+            board.update_record(rid, responseStatus=200, responseOk=True)
+            row = board.audit_log(limit=1)[0]
+            self.assertIn("涛执行了「修改设置」", row["description"])
+            self.assertIn("租金：1100", row["description"])
+            self.assertIn("户型：单间", row["description"])
+            self.assertIn("结果：HTTP 200，成功", row["description"])
+            self.assertEqual(row["requestBody"]["fields"]["price"], 1100)
+
+    def test_external_security_audit_is_not_overwritten_by_long_lived_board(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "admin_audit.json"
+            board = asym.SystemBoard(path)
+            board.record("涛", "login", "后台", "登录成功")
+
+            external = asym.SystemBoard(path)
+            external.record(
+                "security-watch", "ssh_bruteforce", "服务器安全告警", "10 分钟内 10 次失败",
+                context={
+                    "event": "ssh_bruteforce",
+                    "eventLabel": "SSH 爆破尝试",
+                    "ip": "203.0.113.20",
+                    "ipLocation": "测试归属地",
+                    "count": 10,
+                    "source": "/var/log/auth.log",
+                },
+            )
+
+            # 长驻进程再次写审计前必须重读磁盘，不能用旧内存列表覆盖巡检进程记录。
+            board.record("涛", "update", "后台设置", "保存设置")
+            rows = board.audit_log()
+            actions = [row["action"] for row in rows]
+            self.assertIn("ssh_bruteforce", actions)
+            self.assertIn("update", actions)
+            security_row = next(row for row in rows if row["action"] == "ssh_bruteforce")
+            self.assertEqual(security_row["ip"], "203.0.113.20")
+            self.assertEqual(security_row["count"], 10)
+            self.assertIn("SSH 爆破尝试", security_row["description"])
+            self.assertIn("测试归属地", security_row["description"])
 
     def test_login_and_house_write_are_logged(self) -> None:
         tmp = tempfile.TemporaryDirectory()
@@ -668,6 +732,8 @@ class AdminAuditTests(unittest.TestCase):
                                context={"ip": "203.0.113.10", "method": "PUT",
                                         "path": "/admin/api/house/houses/1-2334",
                                         "userAgent": "iPhone",
+                                        "reason": "测试原因",
+                                        "durationLabel": "10 分钟",
                                         "requestBody": {"fields": {"price": 1200}}})
             board.update_record(rid, responseStatus=200, responseOk=True, durationMs=18)
             loaded = asym.SystemBoard(path).audit_log(limit=1)[0]
@@ -677,6 +743,9 @@ class AdminAuditTests(unittest.TestCase):
             self.assertEqual(loaded["responseStatus"], 200)
             self.assertTrue(loaded["responseOk"])
             self.assertEqual(loaded["durationMs"], 18)
+            self.assertEqual(loaded["reason"], "测试原因")
+            self.assertEqual(loaded["durationLabel"], "10 分钟")
+            self.assertIn("原因：测试原因", loaded["description"])
 
     def test_security_notice_is_readable_and_keeps_all_fields(self) -> None:
         class FakeIpBan:

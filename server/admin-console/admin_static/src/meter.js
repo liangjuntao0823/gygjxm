@@ -694,7 +694,7 @@ $('robot-bind-code-rotate').onclick=async()=>{
 async function loadSys(){
   loadEnrollCode();
   try{
-    const [o,s,a]=await Promise.all([api('/admin/api/sys/overview'),api('/admin/api/sys/services'),api('/admin/api/sys/audit')]);
+    const [o,s,a]=await Promise.all([api('/admin/api/sys/overview'),api('/admin/api/sys/services'),api('/admin/api/sys/audit?limit=500')]);
     const ov=o.overview||{};
     const tr=ov.traffic||{};
     const quota=trafficParts(tr.quotaBytes),left=trafficParts(tr.remainingBytes);
@@ -717,8 +717,31 @@ async function loadSys(){
     loadReadonly();
   }catch(e){toast('服务器信息读取失败：'+e.message,true)}
 }
-const AUDIT_ACTION_LABELS={start:'启动',restart:'重启',stop:'停止',update:'修改',delete:'删除',backup:'备份',create:'新增',restore:'还原',login:'登录',logout:'退出',password:'改密',send:'推送',rotate:'轮换',upload:'上传',download:'下载',export:'导出',view:'查看',unauthorized:'未授权'};
+const AUDIT_ACTION_LABELS={start:'启动服务',restart:'重启服务',stop:'停止服务',update:'修改设置',delete:'删除',backup:'创建备份',create:'新增',restore:'还原备份',login:'登录',logout:'退出登录',password:'修改密码',send:'发送消息',rotate:'轮换密钥/接入码',upload:'上传文件',download:'下载文件',export:'导出数据',view:'查看',preview:'预览',enable:'启用',revoke:'停用/吊销',ban:'封禁 IP',unban:'解封 IP',unauthorized:'未授权访问',ssh_bruteforce:'SSH 爆破尝试',ssh_auto_banned:'SSH 爆破自动封禁',ssh_password_login:'SSH 密码/root 登录',sensitive_file_download:'敏感文件下载',web_scan_detected:'网站扫描/接口爆破'};
+const AUDIT_SECURITY_ACTIONS=new Set(['unauthorized','ban','unban','ssh_bruteforce','ssh_auto_banned','ssh_password_login','sensitive_file_download','web_scan_detected']);
+function auditDescriptionFallback(x){
+  const label=x.eventLabel||AUDIT_ACTION_LABELS[x.action]||x.action||'操作';
+  const actor=x.actor||'系统';
+  const target=x.target?`，对象：${x.target}`:'';
+  const parts=[`${actor}执行了「${label}」${target}`];
+  const req=[x.method,x.path||x.url].filter(Boolean).join(' ');
+  if(req)parts.push(`请求：${req}`);
+  if(x.ip)parts.push(`来源 IP：${x.ip}${x.ipLocation||x.location?`（归属地：${x.ipLocation||x.location}）`:''}`);
+  if(x.detail)parts.push(`详情：${x.detail}`);
+  const result=x.responseOk===true?'成功':(x.responseOk===false?'失败':'未记录结果');
+  const status=x.responseStatus?`HTTP ${x.responseStatus} · `:'';
+  parts.push(`结果：${status}${result}`);
+  if(x.responseError)parts.push(`错误：${x.responseError}`);
+  return parts.join('；')+'。';
+}
 function auditBodyText(v){
+  if(v===null||v===undefined||v==='')return '';
+  if(typeof v==='string'){
+    try{return JSON.stringify(JSON.parse(v),null,2)}catch(e){return v}
+  }
+  try{return JSON.stringify(v,null,2)}catch(e){return String(v)}
+}
+function auditEventText(v){
   if(v===null||v===undefined||v==='')return '';
   if(typeof v==='string'){
     try{return JSON.stringify(JSON.parse(v),null,2)}catch(e){return v}
@@ -750,11 +773,20 @@ function auditRequestLine(x){
   const query=x.query?`?${x.query}`:'';
   return `${method?esc(method)+' ':''}<code>${esc(path)}${esc(query)}</code>`;
 }
-function renderAudit(){
+function getAuditRows(){
   const q=(STATE.auditQuery||'').toLowerCase();
-  const rows=(STATE.audit||[]).filter(x=>!q||JSON.stringify(x).toLowerCase().includes(q));
+  const onlySecurity=!!($('audit-security-only')&&$('audit-security-only').checked);
+  return (STATE.audit||[]).filter(x=>{
+    if(onlySecurity && !(AUDIT_SECURITY_ACTIONS.has(x.action)||x.event))return false;
+    return !q||JSON.stringify(x).toLowerCase().includes(q);
+  });
+}
+function renderAudit(){
+  const rows=getAuditRows();
+  STATE.auditFiltered=rows;
   $('sys-audit').querySelector('tbody').innerHTML=rows.map(x=>{
     const body=auditBodyText(x.requestBody);
+    const eventRaw=auditEventText(x.eventData);
     const ip=x.ip||x.remoteAddr||'—';
     const ipSubs=[];
     if(x.remoteAddr&&x.remoteAddr!==x.ip)ipSubs.push(`直连 ${esc(x.remoteAddr)}`);
@@ -763,23 +795,28 @@ function renderAudit(){
     const ok=x.responseOk===true;
     const resultCls=ok?'g':(x.responseOk===false?'r':'gray');
     const resultText=x.responseOk===true?'成功':(x.responseOk===false?'失败':'未记录');
+    const security=AUDIT_SECURITY_ACTIONS.has(x.action)||!!x.event;
+    const actionLabel=x.eventLabel||AUDIT_ACTION_LABELS[x.action]||x.action||'—';
+    const description=x.description||auditDescriptionFallback(x);
     return `<tr>
       <td class="nowrap">${esc(x.ts||'')}</td>
       <td>${esc(x.actor||'—')}</td>
-      <td><span class="tag gray">${esc(AUDIT_ACTION_LABELS[x.action]||x.action||'—')}</span></td>
+      <td><span class="tag ${security?'r':'gray'}">${esc(actionLabel)}</span></td>
       <td>${esc(x.target||'—')}</td>
+      <td><div class="audit-desc ${security?'security':''}">${esc(description)}</div></td>
       <td class="audit-detail">
-        <div>${esc(x.detail||'')}</div>
+        ${x.detail?`<div class="audit-raw-detail">${esc(x.detail)}</div>`:''}
         ${auditRequestLine(x)?`<div class="subtitle audit-line">${auditRequestLine(x)}</div>`:''}
         ${body?`<details class="audit-body"><summary>请求参数（已脱敏凭据）</summary><pre>${esc(body)}</pre></details>`:''}
+        ${eventRaw?`<details class="audit-body"><summary>原始安全事件字段</summary><pre>${esc(eventRaw)}</pre></details>`:''}
         ${x.responseError?`<div class="subtitle" style="color:#d33">错误：${esc(x.responseError)}</div>`:''}
         ${x.referer?`<div class="subtitle" title="${esc(x.referer)}">来源页：${esc(x.referer)}</div>`:''}
       </td>
-      <td class="nowrap"><code>${esc(ip)}</code>${ipSubs.length?`<div class="subtitle">${ipSubs.join('<br>')}</div>`:''}</td>
+      <td class="nowrap"><code>${esc(ip)}</code>${x.ipLocation||x.location?`<div class="subtitle">${esc(x.ipLocation||x.location)}</div>`:''}${ipSubs.length?`<div class="subtitle">${ipSubs.join('<br>')}</div>`:''}</td>
       <td><div>${esc(auditShortUA(x.userAgent))}</div>${x.userAgent?`<details class="audit-ua"><summary>完整 User-Agent</summary><div class="subtitle">${esc(x.userAgent)}</div></details>`:''}</td>
       <td class="nowrap"><span class="tag ${resultCls}">${esc(x.responseStatus||'—')} · ${resultText}</span>${x.durationMs?`<div class="subtitle">${esc(x.durationMs)} ms</div>`:''}</td>
     </tr>`;
-  }).join('')||'<tr><td colspan="8"><div class="empty">没有匹配的日志</div></td></tr>';
+  }).join('')||'<tr><td colspan="9"><div class="empty">没有匹配的日志</div></td></tr>';
 }
 async function sysCtrl(unit,action){
   const label={start:'启动',restart:'重启',stop:'停止'}[action]||action;
@@ -789,15 +826,19 @@ async function sysCtrl(unit,action){
 }
 $('sys-refresh').onclick=loadSys;
 $('audit-q').addEventListener('input',e=>{STATE.auditQuery=e.target.value.trim();renderAudit()});
+$('audit-security-only').addEventListener('change',renderAudit);
 $('audit-export').onclick=()=>{
-  const headers=['时间','操作人','动作','目标','详情','来源IP','直连IP','X-Forwarded-For','X-Real-IP','方法','路径','查询串','完整URL','User-Agent','Referer','Accept-Language','Content-Type','请求参数','响应状态','是否成功','响应错误','耗时ms'];
-  const rows=[headers,...(STATE.audit||[]).map(x=>[
-    x.ts||'',x.actor||'',x.action||'',x.target||'',x.detail||'',
-    x.ip||'',x.remoteAddr||'',x.forwardedFor||'',x.realIp||'',
+  const exportRows=STATE.auditFiltered||getAuditRows();
+  const headers=['时间','操作人','动作','目标','详细动作说明','原始详情','来源IP','IP归属地','直连IP','X-Forwarded-For','X-Real-IP','方法','路径','查询串','完整URL','User-Agent','Referer','Accept-Language','Content-Type','请求参数','响应状态','是否成功','响应错误','耗时ms','事件编号','事件时间','事件结果','来源','原因','封禁时长','原始安全事件'];
+  const rows=[headers,...exportRows.map(x=>[
+    x.ts||'',x.actor||'',x.eventLabel||AUDIT_ACTION_LABELS[x.action]||x.action||'',x.target||'',
+    x.description||auditDescriptionFallback(x),x.detail||'',
+    x.ip||'',x.ipLocation||x.location||'',x.remoteAddr||'',x.forwardedFor||'',x.realIp||'',
     x.method||'',x.path||'',x.query||'',x.url||'',x.userAgent||'',x.referer||'',
     x.acceptLanguage||'',x.contentType||'',auditBodyText(x.requestBody),
     x.responseStatus||'',x.responseOk===true?'成功':(x.responseOk===false?'失败':''),
-    x.responseError||'',x.durationMs||''
+    x.responseError||'',x.durationMs||'',x.event||'',x.eventTime||'',x.eventResult||'',x.source||'',
+    x.reason||'',x.durationLabel||'',auditEventText(x.eventData)
   ])];
   const csv=rows.map(r=>r.map(v=>`"${String(v??'').replace(/"/g,'""')}"`).join(',')).join('\n');
   const blob=new Blob(['\ufeff'+csv],{type:'text/csv;charset=utf-8'});

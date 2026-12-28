@@ -707,7 +707,7 @@
         <section class="panel" id="panel-sys">
           <div class="panel-head"><div><h1>服务器与文件</h1><p>CPU、内存、流量、服务进程与后台操作日志；文件管理只读查看</p></div><div class="page-actions"><button class="btn ghost" onclick="activateTab('files')"><svg class="ico"><use href="#i-folder"/></svg>文件管理</button><button class="btn ghost" id="sys-refresh"><svg class="ico"><use href="#i-refresh"/></svg>刷新</button></div></div>
           <div class="kpis" id="sys-stats"></div>
-          <div class="card"><div class="card-head"><div class="card-title"><b>服务进程</b><span>meter-watch、麻将与推送中继运行状态</span></div></div><div class="table-wrap" style="margin-top:10px"><table id="sys-svc"><thead><tr><th>服务</th><th>状态</th><th>子状态</th><th>PID</th><th>内存</th><th>操作</th></tr></thead><tbody></tbody></table></div></div>
+          <div class="card"><div class="card-head"><div class="card-title"><b>服务进程</b><span>meter-watch、麻将、推送中继、看家系统与 Nginx 8443 入口运行状态</span></div></div><div class="table-wrap" style="margin-top:10px"><table id="sys-svc"><thead><tr><th>服务</th><th>状态</th><th>子状态</th><th>PID</th><th>内存</th><th>操作</th></tr></thead><tbody></tbody></table></div></div>
           <div class="card">
             <div class="card-head"><div class="card-title"><b>设备与机器人接入</b><span>公寓管家 App 新设备首次绑定用 · 机器人微信绑定用 · 读写权限 · 24 小时自动轮换</span></div></div>
             <div class="form-grid" style="margin-top:12px">
@@ -725,9 +725,9 @@
             <div class="table-wrap" style="margin-top:12px"><table id="readonly-table"><thead><tr><th>用途 / 设备</th><th>权限</th><th>令牌</th><th>创建时间</th><th>最近使用</th><th>状态</th><th>操作</th></tr></thead><tbody></tbody></table></div>
           </div>
           <div class="card">
-            <div class="card-head"><div class="card-title"><b>后台操作日志</b><span>登录、配置、房源、电表、推送、备份等操作 · 含来源 IP、设备、请求参数和响应状态 · 最近 200 条 · 重启保留</span></div></div>
-            <div class="audit-tools"><input id="audit-q" type="search" placeholder="筛选操作人 / 动作 / 目标 / IP / 路径 / 参数" style="max-width:360px"><button class="btn ghost sm" id="audit-export"><svg class="ico"><use href="#i-download"/></svg>导出 CSV</button></div>
-            <div class="table-wrap"><table id="sys-audit" class="audit-table"><thead><tr><th>时间</th><th>操作人</th><th>动作</th><th>目标</th><th>详情 / 请求参数</th><th>来源 IP</th><th>设备 / 浏览器</th><th>结果</th></tr></thead><tbody></tbody></table></div>
+            <div class="card-head"><div class="card-title"><b>后台操作日志</b><span>登录、配置、房源、电表、推送、备份、安全告警等记录 · 含通俗说明、来源 IP、设备、请求参数和响应状态 · 最近 500 条 · 重启保留</span></div></div>
+            <div class="audit-tools"><input id="audit-q" type="search" placeholder="筛选操作人 / 动作 / 说明 / IP / 路径 / 参数" style="max-width:360px"><label class="chk" style="margin:0;white-space:nowrap"><input type="checkbox" id="audit-security-only"> 只看安全告警</label><button class="btn ghost sm" id="audit-export"><svg class="ico"><use href="#i-download"/></svg>导出 CSV</button></div>
+            <div class="table-wrap"><table id="sys-audit" class="audit-table"><thead><tr><th>时间</th><th>操作人</th><th>动作</th><th>目标</th><th>详细动作说明</th><th>原始详情 / 请求参数</th><th>来源 IP</th><th>设备 / 浏览器</th><th>结果</th></tr></thead><tbody></tbody></table></div>
           </div>
         </section>
 

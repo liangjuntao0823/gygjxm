@@ -29,6 +29,12 @@ except ImportError:  # pragma: no cover - 源码树/单测环境
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "notify-hub"))
     import notify_hub as nh
 
+try:  # 生产环境与 admin_sys.py 同目录；源码树运行时回退到 ../admin-console。
+    import admin_sys as asym
+except ImportError:  # pragma: no cover - 源码树/单测环境
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "admin-console"))
+    import admin_sys as asym
+
 HOME = Path("/opt/meter-watch")
 STATE_NAME = "security_watch_state.json"
 AUTH_LOG = Path("/var/log/auth.log")
@@ -408,6 +414,58 @@ def _load_ip_ban_store(home: Path, ipban: Any | None = None) -> Any | None:
         return None
 
 
+def write_security_audit(home: Path, event: dict[str, Any]) -> str:
+    """把日志型安全事件写入后台操作日志；审计失败不能影响巡检和通知。"""
+    event_key = str(event.get("event") or "security_event")
+    label = EVENT_LABELS.get(event_key, str(event.get("eventLabel") or "安全事件"))
+    ip = str(event.get("ip") or "")
+    location = str(event.get("location") or event.get("ipLocation") or "")
+    status = str(event.get("status") or "")
+    result = str(event.get("result") or "")
+    detail = str(event.get("detail") or "").strip()
+    if result and result not in detail:
+        detail = f"{result}；{detail}" if detail else result
+    event_ts = ""
+    try:
+        event_ts = time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(float(event.get("timestamp") or 0)))
+    except (TypeError, ValueError):
+        event_ts = ""
+    audit_actor = str(event.get("actor") or "")
+    if not audit_actor or audit_actor == "unknown":
+        audit_actor = "security-watch"
+
+    context = {
+        "ts": event_ts,
+        "event": event_key,
+        "eventLabel": label,
+        "eventTime": str(event.get("time") or event_ts),
+        "eventResult": result,
+        "eventData": event,
+        "ip": ip,
+        "ipLocation": location,
+        "location": location,
+        "userAgent": str(event.get("userAgent") or ""),
+        "method": str(event.get("method") or ""),
+        "path": str(event.get("path") or ""),
+        "responseStatus": status,
+        "source": str(event.get("source") or "security-watch"),
+        "count": event.get("count"),
+        "banStatus": str(event.get("banStatus") or ""),
+        "banId": str(event.get("banId") or ""),
+    }
+    if event_key == "ssh_auto_banned" or "已自动封禁" in result:
+        context["responseOk"] = True
+
+    board = asym.SystemBoard(Path(home) / asym.AUDIT_FILE)
+    return board.record(
+        audit_actor,
+        event_key,
+        "服务器安全告警",
+        detail,
+        context=context,
+    )
+
+
 def run_once(home: Path = HOME, hub: Any | None = None, now: float | None = None,
              sources: dict[str, Path] | None = None, ipban: Any | None = None) -> list[dict[str, Any]]:
     home = Path(home)
@@ -477,6 +535,11 @@ def run_once(home: Path = HOME, hub: Any | None = None, now: float | None = None
         hub = build_hub(home)
 
     for event in events:
+        try:
+            write_security_audit(home, event)
+        except Exception as exc:  # 审计失败不能影响通知和巡检状态保存
+            print(f"write security audit failed: {exc}", file=sys.stderr)
+
         body = format_event_body(event)
         label = EVENT_LABELS.get(event["event"], "安全事件")
         title = nh.security_notice_title(

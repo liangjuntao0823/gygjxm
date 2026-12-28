@@ -473,9 +473,12 @@ tbody td .subtitle{font-size:9.5px;color:var(--faint);margin-top:2px}
 .bell-item span{font-size:10px;color:var(--muted);display:block;margin-top:2px}
 .audit-tools{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:10px}
 .audit-tools input{max-width:260px}
-.audit-table{min-width:1180px}
+.audit-table{min-width:1360px}
 .audit-table td{vertical-align:top}
-.audit-detail{min-width:280px;max-width:520px;word-break:break-word}
+.audit-desc{min-width:280px;max-width:430px;word-break:break-word;line-height:1.55;color:#172033;background:#f8fafc;border-left:3px solid #2563eb;border-radius:6px;padding:7px 9px}
+.audit-desc.security{border-left-color:#dc2626;background:#fef2f2}
+.audit-detail{min-width:260px;max-width:460px;word-break:break-word}
+.audit-raw-detail{margin-bottom:4px;color:#475569}
 .audit-line{margin-top:4px;word-break:break-all}
 .audit-line code{font-size:11px;color:#475569}
 .audit-body,.audit-ua{margin-top:6px}

@@ -72,12 +72,13 @@ class RobotAdmin:
 
     def __init__(self, hub: Any, house_admin: Any = None,
                  meter_admin: Any = None, mahjong: Any = None,
-                 ipban: Any = None) -> None:
+                 ipban: Any = None, audit_writer: Any = None) -> None:
         self.hub = hub
         self.house = house_admin
         self.meter = meter_admin
         self.mahjong = mahjong
         self.ipban = ipban
+        self.audit_writer = audit_writer
         home = getattr(getattr(hub, "store", None), "home", None)
         self.book = RobotCommandBook(home)
 
@@ -694,6 +695,37 @@ class RobotAdmin:
                 continue
         return ""
 
+    def _write_ip_ban_audit(self, actor: str, ip: str, *, unban: bool,
+                            result: dict[str, Any]) -> None:
+        writer = self.audit_writer
+        if not callable(writer):
+            return
+        record = result.get("record") if isinstance(result.get("record"), dict) else {}
+        ok = bool(result.get("ok"))
+        action = "unban" if unban else "ban"
+        target = "IP 封禁"
+        fallback = f"{'解封' if unban else '封禁'} IP {ip}"
+        detail = str(result.get("message") or fallback)
+        context = {
+            "ip": ip,
+            "source": "wechat_robot",
+            "event": "ip_unbanned" if unban else "ip_banned",
+            "eventLabel": "微信机器人解封 IP" if unban else "微信机器人封禁 IP",
+            "responseOk": ok,
+            "responseStatus": 200 if ok else 400,
+            "responseError": "" if ok else str(result.get("error") or result.get("message") or ""),
+            "reason": record.get("revokeReason") or record.get("reason") or ("微信机器人指令解封" if unban else "微信机器人指令封禁"),
+            "banId": record.get("id") or "",
+            "location": record.get("location") or "",
+            "banStatus": record.get("firewallMessage") or "",
+            "durationLabel": record.get("durationLabel") or "",
+        }
+        try:
+            writer(actor, action, target, detail, context)
+        except Exception:
+            # 审计失败不能影响机器人指令回复。
+            pass
+
     def _ip_ban_reply(self, binding: dict[str, Any], arg: str, *, unban: bool = False) -> str:
         if self.ipban is None:
             return "IP 封禁服务尚未启用，请先更新服务端并重启 meter-watch。"
@@ -708,6 +740,7 @@ class RobotAdmin:
         if unban:
             result = self.ipban.unban(ip, actor=actor, source="wechat_robot",
                                       reason="微信机器人指令解封")
+            self._write_ip_ban_audit(actor, ip, unban=True, result=result)
             formatter = getattr(self.ipban, "format_unban_result", None)
             return formatter(result) if callable(formatter) else str(result.get("message") or result)
         result = self.ipban.ban(
@@ -716,6 +749,7 @@ class RobotAdmin:
             source="wechat_robot",
             reason="微信机器人指令封禁",
         )
+        self._write_ip_ban_audit(actor, ip, unban=False, result=result)
         formatter = getattr(self.ipban, "format_ban_result", None)
         return formatter(result) if callable(formatter) else str(result.get("message") or result)
 

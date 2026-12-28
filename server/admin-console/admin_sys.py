@@ -21,6 +21,7 @@ admin_traffic.json，服务重启不丢，跨月自动归零。
 
 from __future__ import annotations
 
+import fcntl
 import json
 import os
 import secrets
@@ -28,6 +29,7 @@ import shutil
 import subprocess
 import threading
 import time
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
@@ -53,21 +55,109 @@ SERVICES: dict[str, dict[str, Any]] = {
         "can_control": True,
         "desc": "监利红中麻将服务，systemd 常驻；与公寓管家数据相互独立",
     },
+    "nginx.service": {
+        "display": "nginx（看家系统 · 8443 HTTPS 入口）",
+        "can_control": True,
+        "desc": "实际监听 8443 的 Nginx，HTTPS 反向代理到 home-watch 本机 3100；重启会短暂影响本机其他 Nginx 站点",
+    },
+    "home-watch.service": {
+        "display": "home-watch（看家系统 Web 后端 · 3100）",
+        "can_control": True,
+        "desc": "看家系统 Web 进程，本机监听 3100；由 Nginx 8443 反向代理对外提供访问",
+    },
+    "home-watch-coturn.service": {
+        "display": "home-watch-coturn（看家系统 · 视频中继）",
+        "can_control": True,
+        "desc": "看家系统 WebRTC 音视频中继，是 8443 看家页面的配套辅助服务",
+    },
 }
 
 SYSTEMCTL_TIMEOUT = 10.0
 NET_SAMPLE_SEC = 0.25
-AUDIT_CAP = 500
+AUDIT_CAP = 2000
+AUDIT_DEFAULT_LIMIT = 500
 AUDIT_FILE = "admin_audit.json"
 AUDIT_EXTRA_FIELDS = (
     "ip", "remoteAddr", "forwardedFor", "realIp",
     "method", "path", "query", "url",
     "userAgent", "referer", "acceptLanguage", "contentType",
     "requestBody", "responseStatus", "responseOk", "responseError",
-    "durationMs",
+    "durationMs", "event", "eventLabel", "eventTime", "eventResult", "eventData",
+    "ipLocation", "location", "count", "source", "banStatus", "banId",
+    "reason", "durationLabel",
 )
-AUDIT_INT_FIELDS = {"responseStatus", "durationMs", "seq"}
+AUDIT_INT_FIELDS = {"responseStatus", "durationMs", "seq", "count"}
 AUDIT_BOOL_FIELDS = {"responseOk"}
+AUDIT_ACTION_LABELS = {
+    "start": "启动服务",
+    "restart": "重启服务",
+    "stop": "停止服务",
+    "update": "修改设置",
+    "create": "新增",
+    "delete": "删除",
+    "backup": "创建备份",
+    "restore": "还原备份",
+    "login": "登录",
+    "logout": "退出登录",
+    "password": "修改密码",
+    "send": "发送消息",
+    "rotate": "轮换密钥/接入码",
+    "upload": "上传文件",
+    "download": "下载文件",
+    "export": "导出数据",
+    "view": "查看",
+    "preview": "预览",
+    "enable": "启用",
+    "revoke": "停用/吊销",
+    "ban": "封禁 IP",
+    "unban": "解封 IP",
+    "unauthorized": "未授权访问",
+    "ssh_bruteforce": "SSH 爆破尝试",
+    "ssh_auto_banned": "SSH 爆破自动封禁",
+    "ssh_password_login": "SSH 密码/root 登录",
+    "sensitive_file_download": "敏感文件下载",
+    "web_scan_detected": "网站扫描/接口爆破",
+}
+AUDIT_SECURITY_ACTIONS = {
+    "unauthorized", "ban", "unban", "ssh_bruteforce", "ssh_auto_banned",
+    "ssh_password_login", "sensitive_file_download", "web_scan_detected",
+}
+AUDIT_PARAM_LABELS = {
+    "ip": "IP 地址", "reason": "原因", "durationMinutes": "封禁时长（分钟）",
+    "durationLabel": "封禁时长", "actor": "操作人", "source": "来源",
+    "banId": "封禁记录编号", "id": "记录编号", "ruleId": "规则编号",
+    "hitCount": "命中次数", "count": "次数", "roomKey": "房号",
+    "roomNo": "房号", "tower": "座", "layout": "户型", "price": "租金",
+    "landlord": "房东", "status": "状态", "name": "名称", "title": "标题",
+    "body": "内容", "content": "内容", "enabled": "是否启用",
+    "autoBlockEnabled": "自动封禁", "whitelist": "白名单", "rules": "封禁规则",
+    "config": "配置", "userToken": "用户标识", "token": "令牌",
+    "channel": "通知通道", "module": "模块", "event": "事件", "days": "天数",
+    "limit": "条数", "owner": "归属用户", "scope": "范围", "method": "请求方法",
+    "path": "请求路径", "query": "查询参数", "url": "完整地址",
+    "username": "用户名", "role": "角色", "phone": "手机号",
+    "remark": "备注", "note": "备注", "address": "地址", "expiresAtText": "到期时间",
+    "firewallMessage": "防火墙状态", "location": "归属地", "ipLocation": "归属地",
+    "banStatus": "封禁状态", "eventLabel": "事件类型",
+}
+AUDIT_SENSITIVE_PARAM_KEYS = {
+    "password", "oldPassword", "newPassword", "confirmPassword", "secret",
+    "token", "accessToken", "refreshToken", "cookie", "authorization",
+    "code", "verifyCode", "captcha",
+}
+AUDIT_VALUE_LABELS = {
+    "status": {
+        "available": "待租/已上架",
+        "rented": "已出租",
+        "offline": "已下架",
+        "active": "生效中",
+        "revoked": "已解封",
+        "expired": "已到期",
+        "disabled": "已停用",
+        "enabled": "已启用",
+    },
+    "scope": {"all": "全部来源", "ssh": "仅 SSH"},
+}
 TRAFFIC_FILE = "admin_traffic.json"
 MONTHLY_TRAFFIC_QUOTA_BYTES = 300_000_000_000  # 300GB/月（出网流量）
 BOOT_SEED_WINDOW_SEC = 24 * 3600
@@ -146,11 +236,198 @@ def _cpu_percent() -> float:
     return round(max(0.0, min(100.0, (1 - idle_d / total_d) * 100)), 1)
 
 
+def _audit_value_text(value: Any, *, depth: int = 0) -> str:
+    if value is None or value == "":
+        return ""
+    if isinstance(value, bool):
+        return "是" if value else "否"
+    if isinstance(value, (int, float)):
+        return str(value)
+    if isinstance(value, str):
+        return value
+    if isinstance(value, list):
+        if not value:
+            return "空列表"
+        if all(not isinstance(item, (dict, list)) for item in value):
+            text = "、".join(str(item) for item in value[:5])
+            if len(value) > 5:
+                text += f" 等 {len(value)} 项"
+            return text
+        return f"{len(value)} 项"
+    if isinstance(value, dict):
+        if depth >= 1:
+            return f"{len(value)} 个字段"
+        parts = []
+        for key, sub in list(value.items())[:6]:
+            label = AUDIT_PARAM_LABELS.get(str(key), str(key))
+            text = _audit_value_text(sub, depth=depth + 1)
+            if text:
+                parts.append(f"{label}={text}")
+        if len(value) > 6:
+            parts.append(f"另有 {len(value) - 6} 个字段")
+        return "，".join(parts)
+    return str(value)
+
+
+def _audit_param_summary(request_body: Any, *, limit: int = 420) -> str:
+    if request_body in (None, "", {}, [], "{}"):
+        return ""
+    body = request_body
+    if isinstance(body, str):
+        try:
+            body = json.loads(body)
+        except (TypeError, ValueError):
+            return str(body)[:limit]
+    if not isinstance(body, dict):
+        return _audit_value_text(body)[:limit]
+
+    merged: dict[str, Any] = {}
+    fields = body.get("fields")
+    if isinstance(fields, dict):
+        for key, value in fields.items():
+            merged.setdefault(str(key), value)
+    for key, value in body.items():
+        if key == "fields":
+            continue
+        merged.setdefault(str(key), value)
+
+    pieces: list[str] = []
+    for key, value in merged.items():
+        if key in AUDIT_SENSITIVE_PARAM_KEYS:
+            continue
+        if value in (None, "", [], {}):
+            continue
+        label = AUDIT_PARAM_LABELS.get(key, key)
+        if key == "rules" and isinstance(value, list):
+            names = []
+            for rule in value[:4]:
+                if isinstance(rule, dict):
+                    names.append(str(rule.get("name") or rule.get("id") or "规则"))
+            text = f"{len(value)} 条（{'、'.join(names)}）" if names else f"{len(value)} 条"
+        elif key == "config" and isinstance(value, dict):
+            text = _audit_value_text(value)
+        elif key in AUDIT_VALUE_LABELS and isinstance(value, str):
+            text = AUDIT_VALUE_LABELS[key].get(value, value)
+        else:
+            text = _audit_value_text(value)
+        if text:
+            pieces.append(f"{label}：{text}")
+    summary = "；".join(pieces)
+    return summary[:limit]
+
+
+def _audit_result_text(item: dict[str, Any]) -> str:
+    status = item.get("responseStatus")
+    ok = item.get("responseOk")
+    has_status = status not in (None, "", 0, "0")
+    has_result = ok is True or ok is False
+    if not has_status and not has_result:
+        return ""
+    if ok is True:
+        result = "成功"
+    elif ok is False:
+        result = "失败"
+    else:
+        result = "未记录结果"
+    status_text = f"HTTP {status}" if has_status else ""
+    return "，".join(part for part in (status_text, result) if part)
+
+
+def describe_audit_item(item: dict[str, Any]) -> str:
+    """把原始审计字段整理成房东也能看懂的一句话；原始字段仍完整保留。"""
+    if not isinstance(item, dict):
+        return ""
+
+    action = str(item.get("action") or "")
+    event = str(item.get("event") or "")
+    event_label = str(item.get("eventLabel") or "")
+    action_label = event_label or AUDIT_ACTION_LABELS.get(action, action or "操作")
+    actor = str(item.get("actor") or "系统")
+    target = str(item.get("target") or "")
+    detail = str(item.get("detail") or "").strip()
+    method = str(item.get("method") or "").upper()
+    path = str(item.get("path") or item.get("url") or "")
+    request_line = " ".join(part for part in (method, path) if part)
+    result_text = _audit_result_text(item)
+    ip = str(item.get("ip") or item.get("remoteAddr") or "")
+    location = str(item.get("ipLocation") or item.get("location") or "")
+    source = str(item.get("source") or "")
+    count = item.get("count")
+    ban_status = str(item.get("banStatus") or "")
+    ban_id = str(item.get("banId") or "")
+    reason = str(item.get("reason") or "")
+    duration_label = str(item.get("durationLabel") or "")
+    error = str(item.get("responseError") or "")
+    params = _audit_param_summary(item.get("requestBody"))
+
+    service_meta = SERVICES.get(target) if target.endswith(".service") else None
+    target_text = service_meta["display"] if service_meta else target
+
+    if action == "unauthorized" or event == "admin_unauthorized":
+        head = "未登录或会话过期的访问被系统拦截"
+        if target_text:
+            head += f"，访问对象：{target_text}"
+    elif action == "login":
+        if item.get("responseOk") is False or "失败" in detail or "过多" in detail:
+            head = f"{actor} 尝试登录管理后台但未成功"
+        else:
+            head = f"{actor} 成功登录管理后台"
+    elif action in ("start", "restart", "stop") and service_meta:
+        verb = {"start": "启动", "restart": "重启", "stop": "停止"}[action]
+        head = f"{actor} {verb}了服务「{target_text}」"
+    elif action in AUDIT_SECURITY_ACTIONS or event:
+        head = f"安全事件：{action_label}"
+        if target_text and target_text not in ("服务器安全告警", "后台接口", "IP 封禁"):
+            head += f"（{target_text}）"
+    elif target_text:
+        head = f"{actor}执行了「{action_label}」，对象：{target_text}"
+    else:
+        head = f"{actor}执行了「{action_label}」"
+
+    parts = [head]
+
+    if request_line and request_line not in detail:
+        parts.append(f"请求：{request_line}")
+
+    if action in AUDIT_SECURITY_ACTIONS or event or action in ("ban", "unban"):
+        if ip and ip != "未知":
+            ip_text = f"来源 IP：{ip}"
+            if location:
+                ip_text += f"（归属地：{location}）"
+            parts.append(ip_text)
+        if source:
+            parts.append(f"来源：{source}")
+        if count not in (None, "", 0, "0"):
+            parts.append(f"命中/次数：{count}")
+        if ban_status:
+            parts.append(f"封禁状态：{ban_status}")
+        if ban_id:
+            parts.append(f"封禁记录编号：{ban_id}")
+
+    if reason:
+        parts.append(f"原因：{reason}")
+    if duration_label:
+        parts.append(f"封禁时长：{duration_label}")
+
+    if detail and detail != request_line and not detail.startswith(request_line + " "):
+        parts.append(f"详情：{detail}")
+
+    if params:
+        parts.append(f"提交内容：{params}")
+
+    if result_text:
+        parts.append(f"结果：{result_text}")
+    if error:
+        parts.append(f"错误：{error}")
+
+    return "；".join(part.rstrip("；。") for part in parts if part) + "。"
+
+
 class SystemBoard:
     def __init__(self, audit_path: str | os.PathLike[str] | None = None,
                  traffic_path: str | os.PathLike[str] | None = None,
                  monthly_quota_bytes: int = MONTHLY_TRAFFIC_QUOTA_BYTES) -> None:
-        self._audit_lock = threading.Lock()
+        self._audit_lock = threading.RLock()
         self._audit_path = Path(audit_path) if audit_path else None
         self._audit: list[dict[str, Any]] = self._load_audit()
         self._audit_seq = max((int(row.get("seq") or 0) for row in self._audit), default=0)
@@ -258,7 +535,7 @@ class SystemBoard:
     # ---- 审计（落盘，跨重启保留）----
     @staticmethod
     def _normalize_audit_value(key: str, value: Any) -> Any:
-        if key == "requestBody":
+        if key in ("requestBody", "eventData"):
             if isinstance(value, (dict, list)):
                 return value
             return str(value or "")
@@ -268,11 +545,13 @@ class SystemBoard:
             except (TypeError, ValueError):
                 return 0
         if key in AUDIT_BOOL_FIELDS:
+            if value is None or value == "":
+                return ""
             if isinstance(value, bool):
                 return value
             if isinstance(value, str):
                 return value.strip().lower() in ("1", "true", "yes", "ok")
-            return bool(value) if value is not None else False
+            return bool(value)
         if value is None:
             return ""
         if isinstance(value, (dict, list)):
@@ -309,6 +588,34 @@ class SystemBoard:
                 out.append(item)
         return out[-AUDIT_CAP:]
 
+    @contextmanager
+    def _audit_file_lock(self):
+        """跨进程锁：security_watch 等独立进程也会追加同一审计文件。"""
+        path = self._audit_path
+        if path is None:
+            yield
+            return
+        lock_path = path.with_name(path.name + ".lock")
+        lock_path.parent.mkdir(parents=True, exist_ok=True)
+        with open(lock_path, "a+", encoding="utf-8") as lock_handle:
+            fcntl.flock(lock_handle.fileno(), fcntl.LOCK_EX)
+            try:
+                yield
+            finally:
+                fcntl.flock(lock_handle.fileno(), fcntl.LOCK_UN)
+
+    def _reload_audit_locked(self) -> None:
+        """读入磁盘最新记录并合并本进程尚未落盘的极端情况，避免覆盖外部进程追加。"""
+        disk = self._load_audit()
+        disk_ids = {str(row.get("id") or "") for row in disk if row.get("id")}
+        merged = list(disk)
+        for item in self._audit:
+            item_id = str(item.get("id") or "")
+            if not item_id or item_id not in disk_ids:
+                merged.append(item)
+        self._audit = merged[-AUDIT_CAP:]
+        self._audit_seq = max((int(row.get("seq") or 0) for row in self._audit), default=0)
+
     def _save_audit_locked(self) -> None:
         path = self._audit_path
         if path is None:
@@ -336,11 +643,11 @@ class SystemBoard:
         凭据由 admin_web 层在写入前替换为 [REDACTED]，避免审计文件本身成为泄露源。
         """
         ctx = context if isinstance(context, dict) else {}
-        self._audit_seq += 1
+        event_ts = str(ctx.get("ts") or "").strip()
         item: dict[str, Any] = {
             "id": secrets.token_hex(8),
-            "seq": self._audit_seq,
-            "ts": time.strftime("%Y-%m-%dT%H:%M:%S"),
+            "seq": 0,
+            "ts": event_ts or time.strftime("%Y-%m-%dT%H:%M:%S"),
             "actor": str(actor or "system"),
             "action": str(action or "update"),
             "target": str(target or ""),
@@ -348,7 +655,10 @@ class SystemBoard:
         }
         for key in AUDIT_EXTRA_FIELDS:
             item[key] = self._normalize_audit_value(key, ctx.get(key))
-        with self._audit_lock:
+        with self._audit_lock, self._audit_file_lock():
+            self._reload_audit_locked()
+            self._audit_seq += 1
+            item["seq"] = self._audit_seq
             self._audit.append(item)
             if len(self._audit) > AUDIT_CAP:
                 self._audit = self._audit[-AUDIT_CAP:]
@@ -360,7 +670,8 @@ class SystemBoard:
         rid = str(record_id or "")
         if not rid:
             return {}
-        with self._audit_lock:
+        with self._audit_lock, self._audit_file_lock():
+            self._reload_audit_locked()
             for item in reversed(self._audit):
                 if str(item.get("id") or "") != rid:
                     continue
@@ -384,13 +695,17 @@ class SystemBoard:
     def _record_audit(self, actor: str, action: str, target: str, detail: str) -> None:
         self.record(actor, action, target, detail)
 
-    def audit_log(self, limit: int = 200) -> list[dict[str, Any]]:
+    def audit_log(self, limit: int = AUDIT_DEFAULT_LIMIT) -> list[dict[str, Any]]:
         try:
             limit = max(1, min(int(limit), AUDIT_CAP))
         except (TypeError, ValueError):
-            limit = 200
-        with self._audit_lock:
-            return [dict(item) for item in reversed(self._audit[-limit:])]
+            limit = AUDIT_DEFAULT_LIMIT
+        with self._audit_lock, self._audit_file_lock():
+            self._reload_audit_locked()
+            rows = [dict(item) for item in reversed(self._audit[-limit:])]
+        for row in rows:
+            row["description"] = describe_audit_item(row)
+        return rows
 
     # ---- 看板 ----
     def overview(self) -> dict[str, Any]:
@@ -501,14 +816,31 @@ class SystemBoard:
                 cmd,
                 capture_output=True, text=True, timeout=SYSTEMCTL_TIMEOUT)
             ok = out.returncode == 0
-            self._record_audit(actor, action, unit,
-                               (out.stderr or out.stdout or "").strip()[:200])
+            output = (out.stderr or out.stdout or "").strip()[:200]
+            self.record(
+                actor, action, unit, output,
+                context={
+                    "responseStatus": 200 if ok else 500,
+                    "responseOk": ok,
+                    "responseError": "" if ok else output,
+                    "source": "后台服务进程",
+                },
+            )
             if not ok:
                 return {"ok": False, "error": "control_failed",
-                        "detail": (out.stderr or out.stdout or "").strip()[:200]}
+                        "detail": output}
             time.sleep(0.6)
             return {"ok": True, "action": action, "unit": unit,
                     "state": self._systemctl_show(unit)}
         except Exception as e:  # 超时/权限/缺失均不抛到 HTTP 层
-            self._record_audit(actor, action, unit, f"exception: {e}")
-            return {"ok": False, "error": "control_exception", "detail": str(e)[:200]}
+            error = str(e)[:200]
+            self.record(
+                actor, action, unit, f"exception: {e}",
+                context={
+                    "responseStatus": 500,
+                    "responseOk": False,
+                    "responseError": error,
+                    "source": "后台服务进程",
+                },
+            )
+            return {"ok": False, "error": "control_exception", "detail": error}

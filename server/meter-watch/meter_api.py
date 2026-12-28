@@ -1309,7 +1309,10 @@ def serve(store: mw.Store, engine: mw.Engine) -> int:
     if robot is not None and radmin is not None:
         robot.command_handler = radmin.RobotAdmin(
             hub, house_admin=admin_house, meter_admin=admin_meter,
-            mahjong=mj_admin_query, ipban=ipban).handle
+            mahjong=mj_admin_query, ipban=ipban,
+            audit_writer=lambda actor, action, target, detail, context=None:
+                admin_sys.record(actor, action, target, detail, context=context),
+        ).handle
 
     # 房源板块准入优先于推送中心：house_access=False 的用户不接收 house 通知。
     # 同一 notify_user_token 可能有多台设备/租户，任一租户关闭即按关闭处理。

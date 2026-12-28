@@ -808,7 +808,12 @@ def route_request(handler: Any, method: str, path: str, admin: Any) -> bool:
         _send_json(handler, 200, {"ok": True, "services": admin.sys.services()})
         return True
     if path == PREFIX + "/api/sys/audit" and method == "GET":
-        _send_json(handler, 200, {"ok": True, "audit": admin.sys.audit_log()})
+        query = urllib.parse.parse_qs(urllib.parse.urlparse(getattr(handler, "path", "")).query)
+        try:
+            limit = int((query.get("limit") or ["500"])[0])
+        except (TypeError, ValueError):
+            limit = 500
+        _send_json(handler, 200, {"ok": True, "audit": admin.sys.audit_log(limit=limit)})
         return True
     if path == PREFIX + "/api/sys/control" and method == "POST":
         body = _read_body(handler)
