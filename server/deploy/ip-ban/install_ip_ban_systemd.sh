@@ -43,7 +43,9 @@ fi
 if [[ -f "$METER_HOME/ip_ban.py" && ! -f "$BACKUP_DIR/ip_ban.py.$TS" ]]; then
   cp -a "$METER_HOME/ip_ban.py" "$BACKUP_DIR/ip_ban.py.$TS"
 fi
-install -m 0644 "$SRC_IP_BAN" "$METER_HOME/ip_ban.py"
+if [[ "$(readlink -f "$SRC_IP_BAN")" != "$(readlink -f "$METER_HOME/ip_ban.py")" ]]; then
+  install -m 0644 "$SRC_IP_BAN" "$METER_HOME/ip_ban.py"
+fi
 install -m 0755 "$SCRIPT_DIR/ip_ban_helper.py" "$INSTALL_LIB/ip_ban_helper.py"
 
 # 3. 安装 systemd path/timer/service。
