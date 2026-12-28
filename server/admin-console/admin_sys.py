@@ -605,15 +605,13 @@ class SystemBoard:
                 fcntl.flock(lock_handle.fileno(), fcntl.LOCK_UN)
 
     def _reload_audit_locked(self) -> None:
-        """读入磁盘最新记录并合并本进程尚未落盘的极端情况，避免覆盖外部进程追加。"""
+        """在文件锁内以磁盘为准重载，避免长驻进程用旧内存覆盖巡检进程追加。"""
         disk = self._load_audit()
-        disk_ids = {str(row.get("id") or "") for row in disk if row.get("id")}
-        merged = list(disk)
-        for item in self._audit:
-            item_id = str(item.get("id") or "")
-            if not item_id or item_id not in disk_ids:
-                merged.append(item)
-        self._audit = merged[-AUDIT_CAP:]
+        if disk:
+            self._audit = disk[-AUDIT_CAP:]
+        elif not self._audit:
+            self._audit = []
+        # 磁盘文件暂时缺失或损坏时保留本进程内存，避免一次读取失败清空审计。
         self._audit_seq = max((int(row.get("seq") or 0) for row in self._audit), default=0)
 
     def _save_audit_locked(self) -> None:
