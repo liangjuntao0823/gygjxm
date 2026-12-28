@@ -139,6 +139,7 @@ class SecurityWatchTests(unittest.TestCase):
         audit_rows = sw.asym.SystemBoard(self.home / "admin_audit.json").audit_log()
         self.assertEqual(len(audit_rows), 1)
         self.assertEqual(audit_rows[0]["action"], "ssh_password_login")
+        self.assertEqual(audit_rows[0]["actor"], "security-watch")
         self.assertEqual(audit_rows[0]["ip"], "203.0.113.13")
         self.assertEqual(audit_rows[0]["eventLabel"], "SSH 密码或 root 登录")
         self.assertIn("SSH 密码或 root 登录", audit_rows[0]["description"])

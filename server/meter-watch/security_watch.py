@@ -441,9 +441,11 @@ def write_security_audit(home: Path, event: dict[str, Any]) -> str:
         source_label = "security-watch"
     if raw_source.startswith("/") and raw_source not in detail:
         detail = f"{detail}（日志文件：{raw_source}）" if detail else f"日志文件：{raw_source}"
-    audit_actor = str(event.get("actor") or "")
-    if not audit_actor or audit_actor == "unknown":
-        audit_actor = "security-watch"
+    attempt_user = str(event.get("actor") or "")
+    if event_key.startswith("ssh_") and attempt_user and attempt_user != "unknown" and "用户：" not in detail:
+        detail = f"{detail}（尝试账号：{attempt_user}）" if detail else f"尝试账号：{attempt_user}"
+    # 日志里的 actor 是被尝试/登录的系统账号，不是后台操作人；审计操作人统一记巡检服务。
+    audit_actor = "security-watch"
 
     context = {
         "ts": event_ts,
