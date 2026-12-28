@@ -17,6 +17,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import hmac
+import ipaddress
 import json
 import os
 import re
@@ -1053,6 +1054,24 @@ WECOM_COMMAND_DEFS: list[dict[str, Any]] = [
         "mode": "code", "defaultAliases": ["BD + 绑定码"],
         "argsHint": "BD12345678",
     },
+    {
+        "id": "ip_ban", "title": "封禁 IP（管理员）", "scene": "安全管理",
+        "description": "仅后台管理员企业微信可用，例如：封 43.153.27.239；兼容“封IP 43.153.27.239”。",
+        "mode": "prefix", "defaultAliases": ["封IP", "封"],
+        "argsHint": "封 43.153.27.239",
+    },
+    {
+        "id": "ip_unban", "title": "解封 IP（管理员）", "scene": "安全管理",
+        "description": "仅后台管理员企业微信可用，例如：解封 43.153.27.239。",
+        "mode": "prefix", "defaultAliases": ["解封IP", "解封"],
+        "argsHint": "解封 43.153.27.239",
+    },
+    {
+        "id": "ip_ban_list", "title": "封禁列表（管理员）", "scene": "安全管理",
+        "description": "仅后台管理员企业微信可用，查看当前生效中的 IP 封禁。",
+        "mode": "exact", "defaultAliases": ["封禁列表", "封禁IP列表", "黑名单"],
+        "argsHint": "封禁列表",
+    },
 ]
 
 
@@ -1186,6 +1205,17 @@ class WecomCommandStore:
                 return prefix
         return None
 
+    def match_prefix_arg(self, content: str, command_id: str) -> str | None:
+        if not self.enabled(command_id):
+            return None
+        text = _normalize_wecom_command(content)
+        for prefix in sorted(self.aliases(command_id), key=len, reverse=True):
+            if text == prefix:
+                return ""
+            if text.startswith(prefix):
+                return text[len(prefix):].strip()
+        return None
+
     def query_regex(self) -> re.Pattern[str]:
         prefixes = sorted((re.escape(x) for x in self.aliases("query")), key=len, reverse=True)
         if not prefixes:
@@ -1200,6 +1230,7 @@ class InviteService:
         self.invites = InviteStore(store.home)
         self.wecom_commands = WecomCommandStore(store.home)
         self.events = self.invites.events
+        self.ipban = None
         self._inbound_rate_lock = threading.Lock()
         self._inbound_failures: dict[str, list[float]] = {}
         self._meter_sessions: dict[str, str] = {}
@@ -1567,6 +1598,66 @@ class InviteService:
                 out.append((tenant_token, tenant,
                             self.hub.store.get_user(notify_token) or {}))
         return out
+
+    def _wecom_admin_user(self, user_id: str) -> tuple[str, dict[str, Any] | None]:
+        for token, user in self._iter_wecom_users(user_id):
+            if isinstance(user, dict) and str(user.get("role") or "") == "admin":
+                return token, user
+        return "", None
+
+    @staticmethod
+    def _extract_ip_from_text(text: str) -> str:
+        candidates = re.findall(
+            r"(?:\d{1,3}(?:\.\d{1,3}){3}|[0-9a-fA-F]{0,4}(?::[0-9a-fA-F]{0,4}){2,})",
+            str(text or ""),
+        )
+        for candidate in candidates:
+            try:
+                return str(ipaddress.ip_address(candidate))
+            except ValueError:
+                continue
+        return ""
+
+    def handle_wecom_ip_command(self, user_id: str, content: str) -> dict[str, Any] | None:
+        list_hit = self.wecom_commands.match_exact(content, "ip_ban_list")
+        unban_arg = self.wecom_commands.match_prefix_arg(content, "ip_unban")
+        ban_arg = self.wecom_commands.match_prefix_arg(content, "ip_ban")
+        if not list_hit and unban_arg is None and ban_arg is None:
+            return None
+
+        _token, admin_user = self._wecom_admin_user(user_id)
+        if not admin_user:
+            # 非管理员不回应管理指令，避免暴露指令存在性；继续走普通消息流程。
+            return {"ok": True, "reply": "", "ignored": True, "admin": False}
+
+        if self.ipban is None:
+            return {"ok": True, "reply": "IP 封禁服务尚未启用，请先更新服务端并重启 meter-watch。",
+                    "admin": True}
+
+        actor = f"wecom:{user_id}"
+        if list_hit:
+            formatter = getattr(self.ipban, "format_list", None)
+            reply = formatter() if callable(formatter) else "封禁列表暂不可用。"
+            return {"ok": True, "reply": reply, "admin": True, "command": "ip_ban_list"}
+
+        if unban_arg is not None:
+            ip = self._extract_ip_from_text(unban_arg)
+            if not ip:
+                return {"ok": True, "admin": True,
+                        "reply": "请发送「解封 IP」，例如：解封 43.153.27.239。"}
+            result = self.ipban.unban(ip, actor=actor, source="wecom", reason="企业微信指令解封")
+            formatter = getattr(self.ipban, "format_unban_result", None)
+            reply = formatter(result) if callable(formatter) else str(result.get("message") or result)
+            return {"ok": True, "reply": reply, "admin": True, "command": "ip_unban"}
+
+        ip = self._extract_ip_from_text(ban_arg or "")
+        if not ip:
+            return {"ok": True, "admin": True,
+                    "reply": "请发送「封 IP」，例如：封 43.153.27.239。\n兼容写法：封IP 43.153.27.239。"}
+        result = self.ipban.ban(ip, actor=actor, source="wecom", reason="企业微信指令封禁")
+        formatter = getattr(self.ipban, "format_ban_result", None)
+        reply = formatter(result) if callable(formatter) else str(result.get("message") or result)
+        return {"ok": True, "reply": reply, "admin": True, "command": "ip_ban"}
 
     def query_meter_for_wecom(self, user_id: str, content: str) -> dict[str, Any] | None:
         """企微会话内直接查询单表；返回 None 表示不是直查指令。"""
@@ -2157,6 +2248,10 @@ class InviteService:
             return {"ok": False, "error": "rate_limited",
                     "reply": "操作过于频繁，请 10 分钟后再试，或直接联系管理员。"}
 
+        ip_command = self.handle_wecom_ip_command(user_id, content)
+        if ip_command is not None:
+            return ip_command
+
         bind_enabled = self.wecom_commands.enabled("bind")
         code = InviteStore.parse_bind_message(content) if bind_enabled else None
         if not code:
@@ -2716,20 +2811,22 @@ def _base_url(handler: Any) -> str:
 def _service(handler: Any) -> InviteService | None:
     ctx = getattr(handler, "ctx", None)
     svc = getattr(ctx, "invite_service", None)
-    if isinstance(svc, InviteService):
-        return svc
-    store = getattr(ctx, "store", None)
-    hub = getattr(ctx, "hub", None)
-    if store is None:
-        return None
-    svc = InviteService(store, hub)
-    try:
-        ctx.invite_service = svc
-        engine = getattr(ctx, "engine", None)
-        if engine is not None:
-            engine.event_sink = svc.events.add
-    except Exception:
-        pass
+    if not isinstance(svc, InviteService):
+        store = getattr(ctx, "store", None)
+        hub = getattr(ctx, "hub", None)
+        if store is None:
+            return None
+        svc = InviteService(store, hub)
+        try:
+            ctx.invite_service = svc
+            engine = getattr(ctx, "engine", None)
+            if engine is not None:
+                engine.event_sink = svc.events.add
+        except Exception:
+            pass
+    ipban = getattr(getattr(ctx, "admin", None), "ipban", None)
+    if ipban is not None:
+        svc.ipban = ipban
     return svc
 
 

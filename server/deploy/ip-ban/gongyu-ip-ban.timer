@@ -1,0 +1,11 @@
+[Unit]
+Description=Reconcile Gongyu IP ban firewall rules every minute
+
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=1min
+AccuracySec=10s
+Persistent=true
+
+[Install]
+WantedBy=timers.target

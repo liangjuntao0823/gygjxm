@@ -1,0 +1,9 @@
+[Unit]
+Description=Gongyu IP ban firewall reconciliation
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 /usr/local/lib/gongyu/ip_ban_helper.py /opt/meter-watch
+Nice=10

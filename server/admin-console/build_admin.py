@@ -7,8 +7,8 @@ ROOT = Path(__file__).resolve().parent
 SRC = ROOT / "admin_static" / "src"
 OUT = ROOT / "admin_static" / "index.html"
 # 每次发布管理后台手动递增 0.1；测试期构建号不影响此前端版本规则。
-ADMIN_VERSION = "2.7"
-JS_ORDER = ["core.js", "house.js", "meter.js", "push.js", "subscriptions.js", "files.js", "mahjong.js", "robotcmd.js", "ops.js"]
+ADMIN_VERSION = "2.8"
+JS_ORDER = ["core.js", "house.js", "ipban.js", "meter.js", "push.js", "subscriptions.js", "files.js", "mahjong.js", "robotcmd.js", "ops.js"]
 
 def main() -> int:
     css = (SRC / "admin.css").read_text(encoding="utf-8")

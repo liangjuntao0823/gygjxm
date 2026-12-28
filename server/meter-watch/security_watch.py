@@ -38,10 +38,10 @@ SSH_PASSWORD_COOLDOWN = 3600
 
 IP_RE = r"(?:\d{1,3}(?:\.\d{1,3}){3}|[0-9a-fA-F:]+)"
 AUTH_FAIL_RE = re.compile(
-    r"Failed password for (?:invalid user )?(?P<user>\S+) from (?P<ip>" + IP_RE + r") port \d+"
+    r"Failed password for (?:invalid user )?(?P<user>\S+) from (?P<ip>" + IP_RE + r") port (?P<port>\d+)"
 )
 AUTH_INVALID_RE = re.compile(
-    r"Invalid user (?P<user>\S+) from (?P<ip>" + IP_RE + r")"
+    r"Invalid user (?P<user>\S+) from (?P<ip>" + IP_RE + r")(?: port (?P<port>\d+))?"
 )
 AUTH_ACCEPTED_RE = re.compile(
     r"Accepted (?P<method>publickey|password) for (?P<user>\S+) from (?P<ip>" + IP_RE + r") port \d+"
@@ -62,6 +62,7 @@ ADMIN_PATH_RE = re.compile(r"^/admin/api/")
 
 EVENT_LABELS = {
     "ssh_bruteforce": "SSH 爆破尝试",
+    "ssh_auto_banned": "SSH 爆破自动封禁",
     "ssh_password_login": "SSH 密码或 root 登录",
     "sensitive_file_download": "敏感文件下载",
     "web_scan_detected": "网站扫描或接口爆破",
@@ -131,6 +132,43 @@ def _should_alert(state: dict[str, Any], fingerprint: str, ts: float, cooldown: 
     return True
 
 
+def _count_window(state: dict[str, Any], bucket: str, key: str, ts: float, seconds: int) -> int:
+    values = _window(state, bucket, key)
+    cutoff = ts - seconds
+    return len([x for x in values if x >= cutoff])
+
+
+def _remember_ssh_attempt(
+    state: dict[str, Any],
+    *,
+    ip: str,
+    user: str,
+    port: str = "",
+    ts: float,
+) -> tuple[bool, int, int]:
+    """按“同一连接端口 + 用户 + 秒级时间”去重。
+
+    sshd 对一次失败连接通常会先写 Invalid user，再写 Failed password；
+    两条日志的源端口相同，不能算成两次独立连接。
+    """
+    keys = state.setdefault("attemptKeys", {})
+    dedupe_key = f"{ip}|{port or '-'}|{user}|{int(ts)}"
+    now = time.time()
+    stale = [k for k, v in keys.items() if isinstance(v, (int, float)) and now - float(v) > 3600]
+    for old_key in stale:
+        keys.pop(old_key, None)
+    if dedupe_key in keys:
+        return False, _count_window(state, "ssh_attempts", ip, ts, WINDOW_SECONDS), \
+            _count_window(state, "ssh_user_attempts", f"{ip}|{user}", ts, WINDOW_SECONDS)
+
+    keys[dedupe_key] = ts
+    _remember(state, "ssh_attempts", ip, ts, 3600)
+    _remember(state, "ssh_user_attempts", f"{ip}|{user}", ts, 3600)
+    count_10m = _count_window(state, "ssh_attempts", ip, ts, WINDOW_SECONDS)
+    user_count_10m = _count_window(state, "ssh_user_attempts", f"{ip}|{user}", ts, WINDOW_SECONDS)
+    return True, count_10m, user_count_10m
+
+
 def parse_auth_time(line: str, fallback: float) -> float:
     raw = line[:32].strip()
     try:
@@ -195,13 +233,19 @@ def process_auth_lines(lines: list[str], state: dict[str, Any], now: float | Non
         if failed:
             user = failed.group("user")
             ip = failed.group("ip")
-            count = _remember(state, "ssh_fail", ip, ts)
-            if count >= SSH_FAIL_THRESHOLD:
+            port = failed.groupdict().get("port") or ""
+            is_new_attempt, count, _user_count = _remember_ssh_attempt(
+                state, ip=ip, user=user, port=port, ts=ts
+            )
+            # 兼容旧状态文件里的 ssh_fail 计数，避免升级后窗口突然归零。
+            legacy_count = _count_window(state, "ssh_fail", ip, ts, WINDOW_SECONDS)
+            count = max(count, legacy_count)
+            if is_new_attempt and count >= SSH_FAIL_THRESHOLD:
                 fp = f"ssh_bruteforce:{ip}"
                 if _should_alert(state, fp, ts, ALERT_COOLDOWN):
                     events.append(_make_event(
                         "ssh_bruteforce", ts=ts, ip=ip, actor=user, source=source,
-                        detail=f"10 分钟内出现 {count} 次 SSH 密码/用户尝试失败",
+                        detail=f"10 分钟内出现 {count} 次独立 SSH 失败连接/密码尝试",
                         count=count, result="爆破尝试",
                     ))
 
@@ -326,6 +370,7 @@ def format_event_body(event: dict[str, Any]) -> str:
         f"时间：{event.get('time') or iso_time()}",
         f"来源：{event.get('source') or '系统日志'}",
         f"IP：{event.get('ip') or '未知'}",
+        f"归属地：{event.get('location') or '未查询'}",
         f"事件：{label}",
         f"结果：{event.get('result') or '已记录'}",
     ]
@@ -337,6 +382,8 @@ def format_event_body(event: dict[str, Any]) -> str:
         lines.append(f"状态码：{event['status']}")
     if event.get("count") is not None:
         lines.append(f"窗口次数：{event['count']}")
+    if event.get("banStatus"):
+        lines.append(f"封禁状态：{event['banStatus']}")
     if event.get("userAgent"):
         lines.append(f"设备/浏览器：{event['userAgent']}")
     if event.get("detail"):
@@ -358,14 +405,32 @@ def build_hub(home: Path):
     return nh.HubRuntime(str(home / "notify.json"), config=load_service_config(home))
 
 
+def _load_ip_ban_store(home: Path, ipban: Any | None = None) -> Any | None:
+    if ipban is not None:
+        return ipban
+    try:
+        import ip_ban  # type: ignore
+    except ImportError:
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        try:
+            import ip_ban  # type: ignore
+        except Exception:
+            return None
+    try:
+        return ip_ban.IpBanStore(home)
+    except Exception:
+        return None
+
+
 def run_once(home: Path = HOME, hub: Any | None = None, now: float | None = None,
-             sources: dict[str, Path] | None = None) -> list[dict[str, Any]]:
+             sources: dict[str, Path] | None = None, ipban: Any | None = None) -> list[dict[str, Any]]:
     home = Path(home)
     state_path = home / STATE_NAME
     state = load_json(state_path, default_state())
     state.setdefault("positions", {})
     state.setdefault("windows", {})
     state.setdefault("alerts", {})
+    state.setdefault("attemptKeys", {})
     ts_now = now_ts() if now is None else now
     sources = sources or {"auth": AUTH_LOG, "nginx": NGINX_ACCESS_LOG}
 
@@ -374,6 +439,53 @@ def run_once(home: Path = HOME, hub: Any | None = None, now: float | None = None
     events.extend(process_auth_lines(auth_lines, state, ts_now))
     nginx_lines = read_new_lines(sources["nginx"], state)
     events.extend(process_nginx_lines(nginx_lines, state, ts_now))
+
+    ipban_store = _load_ip_ban_store(home, ipban)
+    ban_records: list[dict[str, Any]] = []
+    if ipban_store is not None:
+        try:
+            ban_records = ipban_store.evaluate_ssh(state, ts_now)
+            if ban_records and hasattr(ipban_store, "request_firewall_sync"):
+                ipban_store.request_firewall_sync()
+        except Exception:
+            # 自动封禁异常不能影响日志巡检和通知。
+            ban_records = []
+
+    bans_by_ip = {str(r.get("ip")): r for r in ban_records if isinstance(r, dict) and r.get("ip")}
+    for event in events:
+        ip = str(event.get("ip") or "")
+        if ip and ip != "未知" and ipban_store is not None:
+            try:
+                location = ipban_store.location_for(ip)
+                event["location"] = location.get("location") or "未知归属地"
+            except Exception:
+                event["location"] = "归属地查询失败"
+        ban = bans_by_ip.get(ip)
+        if ban:
+            event["banStatus"] = ban.get("firewallMessage") or "已自动封禁"
+            event["banId"] = ban.get("id")
+
+    for record in ban_records:
+        ip = str(record.get("ip") or "")
+        event = _make_event(
+            "ssh_auto_banned",
+            ts=ts_now,
+            ip=ip,
+            actor=str(record.get("actor") or "security-watch"),
+            source=str(AUTH_LOG),
+            detail=(
+                f"命中规则：{record.get('reason') or record.get('ruleId') or '自动规则'}；"
+                f"命中 {record.get('hitCount') or 0} 次；"
+                f"封禁时长：{record.get('durationLabel') or '7 天'}；"
+                f"到期：{record.get('expiresAtText') or '永久'}"
+            ),
+            count=record.get("hitCount"),
+            result="已自动封禁",
+        )
+        event["location"] = record.get("location") or "未知归属地"
+        event["banStatus"] = record.get("firewallMessage") or "等待防火墙同步"
+        event["banId"] = record.get("id")
+        events.append(event)
 
     if hub is None and events:
         hub = build_hub(home)

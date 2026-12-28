@@ -118,13 +118,17 @@ SYSTEM_EVENT_DEFAULTS = {
     "backup_deleted": {"title": "数据库备份删除"},
     "data_exported": {"title": "后台数据导出"},
     "admin_unauthorized": {"title": "未授权访问后台接口"},
+    "ip_banned": {"title": "后台手动封禁 IP"},
+    "ip_unbanned": {"title": "后台解除 IP 封禁"},
     "ssh_bruteforce": {"title": "SSH 爆破尝试"},
+    "ssh_auto_banned": {"title": "SSH 爆破自动封禁"},
     "ssh_password_login": {"title": "SSH 密码登录成功"},
     "sensitive_file_download": {"title": "敏感文件下载"},
     "web_scan_detected": {"title": "网站扫描或接口爆破"},
 }
 LOG_SECURITY_EVENTS = (
     "ssh_bruteforce",
+    "ssh_auto_banned",
     "ssh_password_login",
     "sensitive_file_download",
     "web_scan_detected",
@@ -137,7 +141,7 @@ SECURITY_SYSTEM_EVENTS = tuple(
     ) or key in LOG_SECURITY_EVENTS
 )
 SECURITY_PLACEHOLDERS = (
-    "{title}", "{body}", "{time}", "{actor}", "{ip}", "{userAgent}",
+    "{title}", "{body}", "{time}", "{actor}", "{ip}", "{ipLocation}", "{userAgent}",
     "{method}", "{path}", "{status}", "{result}", "{detail}",
     "{requestBody}", "{error}",
 )
@@ -147,6 +151,7 @@ SECURITY_PLACEHOLDER_DOCS = {
     "{time}": "事件发生时间",
     "{actor}": "后台操作人；未登录时为 unknown",
     "{ip}": "来源 IP；经过本机 Nginx 反代时取 X-Real-IP/X-Forwarded-For",
+    "{ipLocation}": "IP 归属地，例如国家、省市、运营商；查询失败时显示失败原因",
     "{userAgent}": "浏览器、手机或微信等客户端标识",
     "{method}": "HTTP 方法，如 GET/POST",
     "{path}": "请求路径，不含域名",
@@ -2667,7 +2672,16 @@ class HubRuntime:
             {"event": "admin_unauthorized", "name": "未授权访问后台接口",
              "placeholders": SECURITY_PLACEHOLDERS,
              "placeholderDocs": SECURITY_PLACEHOLDER_DOCS},
+            {"event": "ip_banned", "name": "后台手动封禁 IP",
+             "placeholders": SECURITY_PLACEHOLDERS,
+             "placeholderDocs": SECURITY_PLACEHOLDER_DOCS},
+            {"event": "ip_unbanned", "name": "后台解除 IP 封禁",
+             "placeholders": SECURITY_PLACEHOLDERS,
+             "placeholderDocs": SECURITY_PLACEHOLDER_DOCS},
             {"event": "ssh_bruteforce", "name": "SSH 爆破尝试",
+             "placeholders": SECURITY_PLACEHOLDERS,
+             "placeholderDocs": SECURITY_PLACEHOLDER_DOCS},
+            {"event": "ssh_auto_banned", "name": "SSH 爆破自动封禁",
              "placeholders": SECURITY_PLACEHOLDERS,
              "placeholderDocs": SECURITY_PLACEHOLDER_DOCS},
             {"event": "ssh_password_login", "name": "SSH 密码登录成功",
@@ -4869,8 +4883,27 @@ class HubRuntime:
                 title = f"【安全事件】{label}"
                 sample_time = "2026-12-28 03:30:00"
                 sample_ip = "203.0.113.10"
+                sample_location = "测试地 · 测试运营商"
                 sample_ua = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0) MicroMessenger/8.0"
-                if event_type == "ssh_bruteforce":
+                if event_type in ("ip_banned", "ip_unbanned"):
+                    sample_source = "后台审计"
+                    sample_actor = "涛"
+                    sample_method = "POST"
+                    sample_path = "/admin/api/ip-ban/ban" if event_type == "ip_banned" else "/admin/api/ip-ban/unban"
+                    sample_status = "200"
+                    sample_result = "成功"
+                    sample_detail = "手动封禁 IP 43.153.27.239，时长 7 天" if event_type == "ip_banned" else "解除 IP 43.153.27.239 的封禁"
+                    sample_count = None
+                elif event_type == "ssh_auto_banned":
+                    sample_source = "/var/log/auth.log"
+                    sample_actor = "security-watch"
+                    sample_method = ""
+                    sample_path = ""
+                    sample_status = ""
+                    sample_result = "已自动封禁"
+                    sample_detail = "命中规则：10 分钟爆破；命中 10 次；封禁时长：7 天"
+                    sample_count = 10
+                elif event_type == "ssh_bruteforce":
                     sample_source = "/var/log/auth.log"
                     sample_actor = "unknown"
                     sample_method = ""
@@ -4921,6 +4954,7 @@ class HubRuntime:
                     f"操作人/用户：{sample_actor}",
                     f"事件：{label}",
                     f"来源 IP：{sample_ip}",
+                    f"IP 归属地：{sample_location}",
                     f"设备/浏览器：{sample_ua}",
                 ]
                 if sample_method or sample_path:
@@ -4938,6 +4972,7 @@ class HubRuntime:
                     "event": event_type,
                     "actor": sample_actor,
                     "ip": sample_ip,
+                    "ipLocation": sample_location,
                     "userAgent": sample_ua,
                     "method": sample_method,
                     "path": sample_path,

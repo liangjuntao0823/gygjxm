@@ -39,6 +39,7 @@ HELP_TEXT = """【公寓管家 · 管理员菜单】
 11 经营：近期收租、租期到期、包租付租提醒（显示最紧急 10 条）
 12 新增电表：新增电表 1-2334上 012348（先查通，再保存到你的电表清单）
    也可：直接查 012348（只查一次，不保存）
+13 IP封禁：封 43.153.27.239（兼容“封IP 43.153.27.239”；解封 43.153.27.239；封禁列表）
 0 测试推送：给自己发一条
 发送「菜单」随时再看。"""
 
@@ -112,6 +113,12 @@ DEFAULT_COMMANDS: list[dict[str, Any]] = [
           ["直接查"], mode="regex_prefix", args_hint="直接查 012348 / 直接查 1-2334上 012348", order=15),
     _item("admin.test_push", "private_admin", "测试推送", "给自己发一条测试消息",
           ["测试推送"], numeric="0", order=16),
+    _item("admin.ip_ban", "private_admin", "封禁 IP", "手动封禁攻击 IP，兼容“封 1.2.3.4”和“封IP 1.2.3.4”",
+          ["封IP", "封"], mode="regex_prefix", args_hint="封 43.153.27.239", numeric="13", order=17),
+    _item("admin.ip_unban", "private_admin", "解封 IP", "解除指定 IP 的封禁",
+          ["解封IP", "解封"], mode="regex_prefix", args_hint="解封 43.153.27.239", order=18),
+    _item("admin.ip_ban_list", "private_admin", "封禁列表", "查看当前生效中的 IP 封禁",
+          ["封禁列表", "封禁IP列表", "黑名单"], order=19),
 
     # 普通用户私聊
     _item("user.menu", "private_user", "菜单", "查看普通用户指令菜单",

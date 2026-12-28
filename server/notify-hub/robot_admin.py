@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import ipaddress
 import re
 import time
 from typing import Any
@@ -23,7 +24,8 @@ _COMMANDISH = re.compile(
     r"^(菜单|帮助|help|指令|概览|状态|summary|房源|查房源|电表|查电表|"
     r"用户|用户列表|推送|通道|待办|待办提醒|我的待办|经营|经营提醒|"
     r"我的数据|我的电表|我的经营|我的绑定|收租|租期|付租|日志|"
-    r"测试推送|麻将|麻将助手|新增电表|绑定电表|直接查)(\s|$)",
+    r"测试推送|麻将|麻将助手|新增电表|绑定电表|直接查|封禁列表|封禁IP列表|黑名单|"
+    r"解封IP|解封|封IP|封)(?:\s|$|\.)",
     re.IGNORECASE,
 )
 _METER_ACCESS_COMMAND = re.compile(
@@ -69,11 +71,13 @@ class RobotAdmin:
     """把 hub、房源后台、电表后台组合成机器人可查询的信息面。"""
 
     def __init__(self, hub: Any, house_admin: Any = None,
-                 meter_admin: Any = None, mahjong: Any = None) -> None:
+                 meter_admin: Any = None, mahjong: Any = None,
+                 ipban: Any = None) -> None:
         self.hub = hub
         self.house = house_admin
         self.meter = meter_admin
         self.mahjong = mahjong
+        self.ipban = ipban
         home = getattr(getattr(hub, "store", None), "home", None)
         self.book = RobotCommandBook(home)
 
@@ -677,6 +681,52 @@ class RobotAdmin:
             return f"已入队，稍后发到当前微信（队列 #{res.get('id')}）。"
         return "测试推送失败：" + str(res.get("message") or res.get("error") or "未知原因")
 
+    @staticmethod
+    def _extract_ip(text: str) -> str:
+        candidates = re.findall(
+            r"(?:\d{1,3}(?:\.\d{1,3}){3}|[0-9a-fA-F]{0,4}(?::[0-9a-fA-F]{0,4}){2,})",
+            str(text or ""),
+        )
+        for candidate in candidates:
+            try:
+                return str(ipaddress.ip_address(candidate))
+            except ValueError:
+                continue
+        return ""
+
+    def _ip_ban_reply(self, binding: dict[str, Any], arg: str, *, unban: bool = False) -> str:
+        if self.ipban is None:
+            return "IP 封禁服务尚未启用，请先更新服务端并重启 meter-watch。"
+        ip = self._extract_ip(arg)
+        if not ip:
+            if unban:
+                return ("请发送「解封 IP」，例如：解封 43.153.27.239。\n"
+                        "封禁列表可查看当前名单。")
+            return ("请发送「封 IP」，例如：封 43.153.27.239。\n"
+                    "兼容写法：封IP 43.153.27.239；封禁列表查看当前名单。")
+        actor = str(binding.get("userName") or binding.get("userToken") or "微信管理员")
+        if unban:
+            result = self.ipban.unban(ip, actor=actor, source="wechat_robot",
+                                      reason="微信机器人指令解封")
+            formatter = getattr(self.ipban, "format_unban_result", None)
+            return formatter(result) if callable(formatter) else str(result.get("message") or result)
+        result = self.ipban.ban(
+            ip,
+            actor=actor,
+            source="wechat_robot",
+            reason="微信机器人指令封禁",
+        )
+        formatter = getattr(self.ipban, "format_ban_result", None)
+        return formatter(result) if callable(formatter) else str(result.get("message") or result)
+
+    def _ip_ban_list_reply(self) -> str:
+        if self.ipban is None:
+            return "IP 封禁服务尚未启用，请先更新服务端并重启 meter-watch。"
+        formatter = getattr(self.ipban, "format_list", None)
+        if callable(formatter):
+            return formatter()
+        return "IP 封禁服务暂不支持列表查询。"
+
     # ---- 入口 ----
     def handle(self, wxid: str, wx_name: str, text: str) -> dict[str, Any]:
         raw = str(text or "").strip()
@@ -745,6 +795,12 @@ class RobotAdmin:
             reply = self._logs()
         elif cid == "admin.test_push":
             reply = self._test_push(binding)
+        elif cid == "admin.ip_ban":
+            reply = self._ip_ban_reply(binding, arg, unban=False)
+        elif cid == "admin.ip_unban":
+            reply = self._ip_ban_reply(binding, arg, unban=True)
+        elif cid == "admin.ip_ban_list":
+            reply = self._ip_ban_list_reply()
         else:
             if not self._commandish(cmd):
                 return {"ok": True, "admin": True, "reply": "", "ignored": True}

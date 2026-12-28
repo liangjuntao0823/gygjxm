@@ -737,6 +737,7 @@
           <div class="admin-tabs" id="users-tabs">
             <button class="admin-tab on" data-users-tab="accounts">用户账号与权限</button>
             <button class="admin-tab" data-users-tab="invites">电表邀请开通</button>
+            <button class="admin-tab" data-users-tab="ipban">IP 封禁</button>
           </div>
           <div id="users-pane-accounts">
             <div class="kpis" id="users-summary"></div>
@@ -746,6 +747,37 @@
             <div class="card meter-invite-frame-card">
               <div class="card-head"><div class="card-title"><b>电表邀请开通</b><span>生成一次性邀请码、交付客户 H5 管理链接，并处理停用、续期和管理链接吊销</span></div><div class="page-actions"><button class="btn ghost sm" onclick="reloadMeterInvite()"><svg class="ico"><use href="#i-refresh"/></svg>刷新列表</button></div></div>
               <div id="meter-invite-mount" class="meter-invite-mount"></div>
+            </div>
+          </div>
+          <div id="users-pane-ipban" class="hidden">
+            <div class="kpis" id="ipban-summary"></div>
+            <div class="ipban-grid">
+              <div class="card">
+                <div class="card-head"><div class="card-title"><b>手动封禁 IP</b><span>写入名单后由 root 防火墙助手自动同步</span></div></div>
+                <div class="form-grid" style="margin-top:12px">
+                  <div class="field"><label>IP 地址</label><input id="ipban-ip" placeholder="例如 43.153.27.239" inputmode="decimal" autocomplete="off"></div>
+                  <div class="field"><label>封禁时长</label><select id="ipban-duration"></select></div>
+                  <div class="field"><label>生效范围</label><select id="ipban-scope"><option value="all">全部端口（推荐）</option><option value="ssh">仅 SSH 22 端口</option></select></div>
+                  <div class="field"><label>封禁原因（可选）</label><input id="ipban-reason" placeholder="例如 SSH 爆破 / 扫描" maxlength="120"></div>
+                </div>
+                <div class="row" style="margin-top:12px"><button class="btn danger" id="ipban-ban-btn">封禁 IP</button><button class="btn ghost" id="ipban-refresh-btn"><svg class="ico"><use href="#i-refresh"/></svg>刷新</button><span class="muted" id="ipban-manual-status"></span></div>
+                <div class="hint-box" style="margin-top:12px">内网地址、服务器本机地址、白名单和当前已建立的 SSH 会话默认受保护；封禁当前运维 IP 前请先确认仍有其他登录方式。</div>
+              </div>
+              <div class="card">
+                <div class="card-head"><div class="card-title"><b>自动封禁规则与白名单</b><span>命中规则后自动封禁，并通过安全事件通知</span></div></div>
+                <label class="chk" style="margin-top:12px"><input type="checkbox" id="ipban-auto-enabled"> 启用 SSH 爆破自动封禁</label>
+                <div class="form-grid" style="margin-top:10px">
+                  <div class="field"><label>默认封禁时长</label><select id="ipban-default-duration"></select></div>
+                  <div class="field"><label>归属地查询</label><label class="chk" style="height:38px"><input type="checkbox" id="ipban-geo-enabled"> 显示 IP 归属地（查询失败不影响封禁）</label></div>
+                </div>
+                <div id="ipban-rules" class="ipban-rules"></div>
+                <div class="field"><label>白名单（每行一个 IP 或 CIDR；内网地址始终保护）</label><textarea id="ipban-whitelist" rows="4" placeholder="例如：&#10;180.184.45.21&#10;10.0.0.0/8"></textarea></div>
+                <div class="row" style="margin-top:10px"><button class="btn primary" id="ipban-save-config-btn">保存规则与白名单</button><button class="btn ghost" id="ipban-reconcile-btn">立即检查防火墙同步</button><span class="muted" id="ipban-config-status"></span></div>
+              </div>
+            </div>
+            <div class="table-card">
+              <div class="table-card-head"><div class="table-card-title"><b>封禁记录</b><span>保留历史记录；到期或解封后防火墙规则自动移除</span></div></div>
+              <div class="table-wrap" style="border:0;border-radius:0"><table id="ipban-table"><thead><tr><th>IP / 归属地</th><th>状态</th><th>来源 / 操作人</th><th>原因 / 规则</th><th>命中</th><th>封禁时间</th><th>到期时间</th><th>防火墙</th><th>操作</th></tr></thead><tbody id="ipban-tbody"></tbody></table></div>
             </div>
           </div>
         </section>

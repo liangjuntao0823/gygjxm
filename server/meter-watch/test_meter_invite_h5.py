@@ -12,6 +12,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "notify-hub"))
 
+import ip_ban  # noqa: E402
 import meter_invite_h5 as mih  # noqa: E402
 import meter_watch as mw  # noqa: E402
 import notify_hub as nh  # noqa: E402
@@ -1138,3 +1139,60 @@ def test_unbound_wecom_meter_commands_use_same_access_reply(env):
     assert mine["reply"] == expected
     assert direct.get("accessRequired") is True
     assert mine.get("accessRequired") is True
+
+
+def test_wecom_admin_ip_ban_command(env, tmp_path):
+    _, hub, svc = env
+    hub.store.save({"users": {
+        "admin-token": {"role": "admin", "wecom": {"userId": "WcAdmin"}},
+    }})
+    svc.ipban = ip_ban.IpBanStore(
+        tmp_path,
+        geo_fetcher=lambda ip: {"ok": True, "location": "测试归属地"},
+        ssh_peers_provider=set,
+        local_ips_provider=set,
+    )
+
+    result = svc.handle_wecom_inbound({
+        "userId": "WcAdmin",
+        "content": "封IP 43.153.27.88",
+        "msgId": "ban-1",
+    })
+    assert result["ok"] is True
+    assert "IP 封禁成功" in result["reply"]
+    assert svc.ipban.overview()["counts"]["active"] == 1
+
+    listed = svc.handle_wecom_inbound({
+        "userId": "WcAdmin",
+        "content": "封禁列表",
+        "msgId": "list-1",
+    })
+    assert "43.153.27.88" in listed["reply"]
+
+    unbanned = svc.handle_wecom_inbound({
+        "userId": "WcAdmin",
+        "content": "解封 43.153.27.88",
+        "msgId": "unban-1",
+    })
+    assert "解除封禁成功" in unbanned["reply"]
+
+
+def test_wecom_non_admin_ip_ban_command_is_ignored(env, tmp_path):
+    _, hub, svc = env
+    hub.store.save({"users": {
+        "user-token": {"role": "user", "wecom": {"userId": "WcUser"}},
+    }})
+    svc.ipban = ip_ban.IpBanStore(
+        tmp_path,
+        geo_fetcher=lambda ip: {"ok": True, "location": "测试归属地"},
+        ssh_peers_provider=set,
+        local_ips_provider=set,
+    )
+
+    result = svc.handle_wecom_inbound({
+        "userId": "WcUser",
+        "content": "封 43.153.27.88",
+        "msgId": "ban-user-1",
+    })
+    assert result.get("ignored") is True
+    assert svc.ipban.overview()["counts"]["active"] == 0

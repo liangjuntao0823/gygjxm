@@ -131,6 +131,11 @@ try:  # 麻将群/私聊查询（同目录）
 except ImportError:
     mjquery = None
 
+try:  # IP 封禁名单与防火墙同步状态（同目录）
+    import ip_ban as ipban_mod
+except ImportError:
+    ipban_mod = None
+
 log = logging.getLogger("meter-watch.api")
 
 BODY_LIMIT = 4 * 1024 * 1024  # b59：待办/经营提醒一次可上报数千条，64KB 会把 500 条就顶成 400 bad_json
@@ -1268,6 +1273,13 @@ def serve(store: mw.Store, engine: mw.Engine) -> int:
     admin_readonly = aread.ReadOnlyConsole(house_store)
     admin_mahjong = amah.MahjongConsole(mahjong)
     admin_robot_commands = arobotcmd.RobotCommandConsole(store.home)
+    ipban = None
+    if ipban_mod is not None:
+        try:
+            ipban = ipban_mod.IpBanStore(store.home)
+        except Exception:
+            mw.log.exception("IP 封禁状态库初始化失败")
+            ipban = None
     if robot is not None:
         robot.mahjong_setter = admin_mahjong.set_group
         robot.mahjong_tester = admin_mahjong.test
@@ -1293,11 +1305,11 @@ def serve(store: mw.Store, engine: mw.Engine) -> int:
                                        files=admin_files,
                                        readonly=admin_readonly, mahjong=admin_mahjong,
                                        robot_commands=admin_robot_commands, hub=hub,
-                                       empty=empty_scanner, robot=robot)
+                                       empty=empty_scanner, robot=robot, ipban=ipban)
     if robot is not None and radmin is not None:
         robot.command_handler = radmin.RobotAdmin(
             hub, house_admin=admin_house, meter_admin=admin_meter,
-            mahjong=mj_admin_query).handle
+            mahjong=mj_admin_query, ipban=ipban).handle
 
     # 房源板块准入优先于推送中心：house_access=False 的用户不接收 house 通知。
     # 同一 notify_user_token 可能有多台设备/租户，任一租户关闭即按关闭处理。

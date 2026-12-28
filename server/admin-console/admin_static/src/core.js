@@ -310,7 +310,10 @@ function activateTab(tab,params={},fromHash=false){
     case 'robotcmd':loadRobotCommands();break;
     case 'sys':loadSys();break;
     case 'files':loadFiles();break;
-    case 'users':loadUsers();break;
+    case 'users':
+      loadUsers();
+      if(!$('users-pane-ipban')?.classList.contains('hidden')&&typeof loadIpBan==='function')loadIpBan();
+      break;
     case 'backup':loadBackup();loadTarget();break;
     case 'config':loadConfig();break;
   }
@@ -330,18 +333,23 @@ function refreshCurrent(){
     case 'robotcmd':loadRobotCommands();break;
     case 'sys':loadSys();break;
     case 'files':loadFiles();break;
-    case 'users':loadUsers();break;
+    case 'users':
+      loadUsers();
+      if(!$('users-pane-ipban')?.classList.contains('hidden')&&typeof loadIpBan==='function')loadIpBan();
+      break;
     case 'backup':loadBackup();break;
     case 'config':loadConfig();break;
   }
 }
 
 function switchUsersTab(name){
-  const key=name==='invites'?'invites':'accounts';
+  const key=['accounts','invites','ipban'].includes(name)?name:'accounts';
   document.querySelectorAll('#users-tabs [data-users-tab]').forEach(b=>b.classList.toggle('on',b.dataset.usersTab===key));
   $('users-pane-accounts')?.classList.toggle('hidden',key!=='accounts');
   $('users-pane-invites')?.classList.toggle('hidden',key!=='invites');
+  $('users-pane-ipban')?.classList.toggle('hidden',key!=='ipban');
   if(key==='invites')loadMeterInvite();
+  if(key==='ipban'&&typeof loadIpBan==='function')loadIpBan();
 }
 document.addEventListener('click',e=>{
   const tab=e.target.closest?.('#users-tabs [data-users-tab]');

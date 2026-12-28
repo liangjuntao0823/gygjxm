@@ -268,6 +268,8 @@ _SECURITY_EVENT_LABELS = {
     "backup_restored": "数据库备份还原",
     "backup_deleted": "数据库备份删除",
     "data_exported": "后台数据导出",
+    "ip_banned": "后台手动封禁 IP",
+    "ip_unbanned": "后台解除 IP 封禁",
     "admin_unauthorized": "未授权访问后台接口",
 }
 
@@ -396,6 +398,8 @@ def _security_event_for(item: dict[str, Any]) -> str:
             return "backup_restored"
         if action == "delete":
             return "backup_deleted"
+    if target == "IP 封禁":
+        return "ip_unbanned" if action == "unban" else "ip_banned"
     if action == "export":
         return "data_exported"
     if action == "unauthorized":
@@ -420,6 +424,13 @@ def _maybe_notify_security(admin: Any, item: dict[str, Any]) -> dict[str, Any]:
     label = _SECURITY_EVENT_LABELS.get(event, event)
     ip = str(item.get("ip") or item.get("remoteAddr") or "未知")
     ua = str(item.get("userAgent") or "未知")
+    ip_location = ""
+    ipban = getattr(admin, "ipban", None)
+    if ipban is not None and ip not in ("", "未知"):
+        try:
+            ip_location = str((ipban.location_for(ip) or {}).get("location") or "")
+        except Exception:
+            ip_location = ""
     request_line = " ".join(x for x in (item.get("method"), item.get("path") or item.get("url")) if x)
     status = item.get("responseStatus") or "—"
     if item.get("responseOk") is True:
@@ -433,6 +444,7 @@ def _maybe_notify_security(admin: Any, item: dict[str, Any]) -> dict[str, Any]:
         f"操作人：{item.get('actor') or '未知'}",
         f"事件：{label}",
         f"来源 IP：{ip}",
+        f"IP 归属地：{ip_location or '未查询'}",
         f"设备/浏览器：{ua[:300]}",
         f"请求：{request_line or '—'}",
         f"结果：{result}（HTTP {status}）",
@@ -453,6 +465,7 @@ def _maybe_notify_security(admin: Any, item: dict[str, Any]) -> dict[str, Any]:
         "kind": "admin_security",
         "actor": str(item.get("actor") or ""),
         "ip": ip,
+        "ipLocation": ip_location,
         "userAgent": ua[:500],
         "method": str(item.get("method") or ""),
         "path": str(item.get("path") or item.get("url") or ""),
@@ -558,6 +571,15 @@ def _audit_write_request(admin: Any, actor: str, method: str, path: str,
         tail = rest[len("readonly/tokens/"):].strip("/")
         action = "delete" if tail.startswith("delete") else "stop"
         target = "只读令牌"
+    elif rest.startswith("ip-ban/"):
+        if rest.endswith("/unban"):
+            action, target = "unban", "IP 封禁"
+        elif rest.endswith("/config"):
+            action, target = "update", "IP 封禁规则/白名单"
+        elif rest.endswith("/reconcile"):
+            action, target = "update", "IP 防火墙同步"
+        else:
+            action, target = "ban", "IP 封禁"
     elif rest == "backup/create":
         action, target = "backup", "数据库备份"
     elif rest.startswith("backup/restore/"):
@@ -1091,6 +1113,73 @@ def route_request(handler: Any, method: str, path: str, admin: Any) -> bool:
     if path == PREFIX + "/api/mahjong/test" and method == "POST":
         res = admin.mahjong.test()
         _send_json(handler, 200 if res.get("ok") else 400, res)
+        return True
+
+    # ---- IP 封禁：后台名单、自动规则、白名单和防火墙同步状态 ----
+    ipban = getattr(admin, "ipban", None)
+    if path == PREFIX + "/api/ip-ban/overview" and method == "GET":
+        if ipban is None:
+            _send_json(handler, 503, {"ok": False, "error": "ipban_unavailable"})
+            return True
+        _send_json(handler, 200, ipban.overview())
+        return True
+    if path == PREFIX + "/api/ip-ban/ban" and method == "POST":
+        if ipban is None:
+            _send_json(handler, 503, {"ok": False, "error": "ipban_unavailable"})
+            return True
+        body = _read_body(handler)
+        try:
+            res = ipban.ban(
+                str(body.get("ip") or ""),
+                actor=username,
+                source="admin",
+                reason=str(body.get("reason") or ""),
+                duration_minutes=body.get("durationMinutes"),
+                scope=str(body.get("scope") or "all"),
+                force=bool(body.get("force")),
+            )
+        except Exception as exc:  # noqa: BLE001 - 后台需要看到可操作错误
+            res = {"ok": False, "error": "ban_failed", "message": str(exc)[:300]}
+        _send_json(handler, 200 if res.get("ok") else 400, res)
+        return True
+    if path == PREFIX + "/api/ip-ban/unban" and method == "POST":
+        if ipban is None:
+            _send_json(handler, 503, {"ok": False, "error": "ipban_unavailable"})
+            return True
+        body = _read_body(handler)
+        res = ipban.unban(
+            str(body.get("ip") or ""),
+            actor=username,
+            source="admin",
+            reason=str(body.get("reason") or ""),
+        )
+        _send_json(handler, 200 if res.get("ok") else 404, res)
+        return True
+    if path == PREFIX + "/api/ip-ban/config" and method == "POST":
+        if ipban is None:
+            _send_json(handler, 503, {"ok": False, "error": "ipban_unavailable"})
+            return True
+        body = _read_body(handler)
+        payload = body.get("config") if isinstance(body.get("config"), dict) else body
+        try:
+            res = ipban.save_config(payload, actor=username)
+        except ValueError as exc:
+            res = {"ok": False, "error": str(exc), "message": "规则或白名单格式不正确"}
+            _send_json(handler, 400, res)
+        except Exception as exc:  # noqa: BLE001
+            _send_json(handler, 400, {"ok": False, "error": "save_failed", "message": str(exc)[:300]})
+        else:
+            _send_json(handler, 200, res)
+        return True
+    if path == PREFIX + "/api/ip-ban/reconcile" and method == "POST":
+        if ipban is None:
+            _send_json(handler, 503, {"ok": False, "error": "ipban_unavailable"})
+            return True
+        try:
+            res = ipban.reconcile_firewall()
+        except Exception as exc:  # noqa: BLE001
+            res = {"ok": False, "error": "reconcile_failed", "message": str(exc)[:300]}
+        _send_json(handler, 200 if res.get("ok", True) else 500, res)
         return True
 
     # ---- 机器人指令（只改触发词与启停，不改功能）----

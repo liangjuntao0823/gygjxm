@@ -1,0 +1,9 @@
+[Unit]
+Description=Watch Gongyu IP ban firewall sync trigger
+
+[Path]
+PathChanged=/opt/meter-watch/ip_ban.sync
+Unit=gongyu-ip-ban.service
+
+[Install]
+WantedBy=multi-user.target
