@@ -636,6 +636,9 @@ class TestAdminPushCustomization(unittest.TestCase):
         system_events = subscriptions["modules"]["system"]["events"]
         for event in nh.SECURITY_SYSTEM_EVENTS:
             self.assertIs(system_events[event]["enabled"], True)
+        for event in ("ip_banned", "ip_unbanned", "ssh_auto_banned"):
+            self.assertIn(event, nh.SECURITY_SYSTEM_EVENTS)
+            self.assertIs(system_events[event]["enabled"], True)
         sample = self.hub._admin_template_sample("system", "admin_login_failed")
         self.assertIn("后台登录失败", sample["title"])
         self.assertIn("203.0.113.10", sample["body"])

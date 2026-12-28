@@ -133,12 +133,17 @@ LOG_SECURITY_EVENTS = (
     "sensitive_file_download",
     "web_scan_detected",
 )
+IP_BAN_SECURITY_EVENTS = (
+    "ip_banned",
+    "ip_unbanned",
+)
 SECURITY_SYSTEM_EVENTS = tuple(
     key for key in SYSTEM_EVENT_DEFAULTS
     if (
         key.startswith(("admin_", "readonly_", "backup_", "data_"))
         and key not in ("admin_custom", "backup_failed", "backup")
     ) or key in LOG_SECURITY_EVENTS
+    or key in IP_BAN_SECURITY_EVENTS
 )
 SECURITY_PLACEHOLDERS = (
     "{title}", "{body}", "{time}", "{actor}", "{ip}", "{ipLocation}", "{userAgent}",
