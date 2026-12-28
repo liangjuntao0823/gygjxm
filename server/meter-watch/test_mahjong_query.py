@@ -23,6 +23,7 @@ class FakeMahjongRoomClient:
         self.leave_error = leave_error
         self.calls = []
         self.create_calls = []
+        self.leave_headers = []
         self._next_code = 628415
 
     def current_password(self):
@@ -47,8 +48,9 @@ class FakeMahjongRoomClient:
         return {"ok": True, "code": code, "token": f"tok-{code}",
                 "seat": 0, "name": name, "isHost": True}
 
-    def leave_room(self, code, token):
+    def leave_room(self, code, token, headers=None):
         self.calls.append(("leave", code, token))
+        self.leave_headers.append(headers or {})
         if self.leave_error is not None:
             error = self.leave_error(code, token) if callable(self.leave_error) else self.leave_error
             raise error
@@ -140,6 +142,7 @@ class MahjongQueryTests(unittest.TestCase):
         self.assertEqual([call[0] for call in client.calls],
                          ["create", "leave", "admin_room"])
         self.assertEqual(client.create_calls, [{"password": "1200", "name": "开房助手"}])
+        self.assertEqual(client.leave_headers, [{"X-Room-Code": "628415"}])
         self.assertTrue((Path(self.tmp.name) / "mahjong-open-rooms.json").exists())
 
     def test_direct_open_reuses_fresh_unstarted_room_and_persists_mapping(self):

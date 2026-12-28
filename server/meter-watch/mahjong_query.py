@@ -138,8 +138,17 @@ class MahjongRoomClient:
         # 不传 rule：机器人不锁定房规，邀请文案明确由首位房主进房后设置。
         return self._request("POST", "/api/create", {"name": name, "password": password})
 
-    def leave_room(self, code: str, token: str) -> dict[str, Any]:
-        return self._request("POST", "/api/leave", {"code": code, "token": token})
+    def leave_room(self, code: str, token: str,
+                   headers: dict[str, str] | None = None) -> dict[str, Any]:
+        # 麻将服务在读取 POST body 前会先用 X-Room-Code/query 定位房间；
+        # 只在 body 里带 code 会被通用前置逻辑判成 401。
+        request_headers = {"X-Room-Code": code}
+        if headers:
+            request_headers.update(headers)
+        return self._request(
+            "POST", "/api/leave", {"code": code, "token": token},
+            headers=request_headers,
+        )
 
     def admin_rooms(self) -> list[dict[str, Any]]:
         if not self.admin_password:
@@ -771,7 +780,8 @@ class MahjongQuery:
         last_error = "退出临时座位失败"
         for attempt in range(3):
             try:
-                data = self.room_client.leave_room(code, token)
+                data = self.room_client.leave_room(
+                    code, token, headers={"X-Room-Code": code})
                 if data.get("ok") is not False and (data.get("released") or data.get("ok")):
                     return True, ""
                 last_error = str(data.get("error") or last_error)
