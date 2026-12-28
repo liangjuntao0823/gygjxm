@@ -1402,11 +1402,13 @@ class MeterLibraryAdminTests(unittest.TestCase):
 
     def test_manual_recharge_and_meter_ledger(self):
         today = time.strftime("%Y-%m-%d %H:%M:%S")
+        ten_days_ago = time.strftime(
+            "%Y-%m-%d %H:%M:%S", time.localtime(time.time() - 10 * 86400))
         r1 = self.mc.manual_recharge({"uid": "012348", "amount": 100,
                                       "orderNo": "MAN-1", "paidAt": today,
                                       "push": False})
         r2 = self.mc.manual_recharge({"uid": "012348", "amount": 200,
-                                      "orderNo": "MAN-2", "paidAt": "2026-12-10 12:00:00",
+                                      "orderNo": "MAN-2", "paidAt": ten_days_ago,
                                       "push": False})
         self.assertTrue(r1["ok"] and r2["ok"])
         self.assertEqual(self.hub.dispatch_calls, [])
@@ -1416,7 +1418,7 @@ class MeterLibraryAdminTests(unittest.TestCase):
         self.assertEqual(ledger["count"], 2)
         self.assertEqual(ledger["amount"], 300)
         self.assertEqual(len(ledger["rows"]), 2)
-        stats = self.mc.recharge_stats(days=31)
+        stats = self.mc.recharge_stats(days=365)
         self.assertEqual(stats["total"]["count"], 2)
         self.assertEqual(stats["total"]["amount"], 300)
         self.assertTrue(any(x["date"] == today[:10] and x["amount"] == 100

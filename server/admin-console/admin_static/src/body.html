@@ -356,13 +356,9 @@
               <span class="chip" id="meter-lib-robot">机器人状态读取中</span>
             </div>
             <div id="meter-lib-date-row" class="row hidden" style="gap:8px;margin:0 0 10px;align-items:center;flex-wrap:wrap">
-              <span class="muted" style="font-size:11px">统计区间</span>
-              <input id="meter-lib-start" type="date" style="height:32px">
-              <span class="muted">至</span>
-              <input id="meter-lib-end" type="date" style="height:32px">
-              <button class="btn ghost sm" id="meter-lib-apply">筛选</button>
-              <button class="btn ghost sm" id="meter-lib-clear">清除</button>
-              <span class="muted" style="font-size:10.5px">最长 1 年，按日期倒序</span>
+              <span class="muted" style="font-size:11px">统计年份</span>
+              <select id="meter-lib-year" style="height:32px;min-width:132px"></select>
+              <span class="muted" style="font-size:10.5px">默认最近 365 天；选择年份查看全年，每月一页</span>
             </div>
             <div id="meter-lib-summary" class="row" style="gap:10px;flex-wrap:wrap;margin-bottom:8px"></div>
             <div class="table-wrap" style="max-height:420px"><table id="meter-lib-table"><thead></thead><tbody><tr><td><div class="loading">读取中…</div></td></tr></tbody></table></div>

@@ -142,7 +142,7 @@ function meterToggle(i){
 }
 
 /* ---- 电表总库 / 充值记录 ---- */
-const METER_LIB={tab:'masters',q:'',statsStart:'',statsEnd:'',page:1,pageCount:0,floorPages:[],currentFloor:null,bindOnly:false,rechargePage:1,rechargePageCount:0,rechargeTotal:0,statsPage:1,statsPageCount:0};
+const METER_LIB={tab:'masters',q:'',statsYear:'',page:1,pageCount:0,floorPages:[],currentFloor:null,bindOnly:false,rechargePage:1,rechargePageCount:0,rechargeTotal:0,statsMonthPage:1};
 async function loadMeterLibrary(){
   try{
     const s=await api('/admin/api/meter/library/summary');
@@ -220,10 +220,34 @@ function meterLibRenderPager(d){
     return;
   }
   if(METER_LIB.tab==='stats'){
-    const pages=Math.max(1,Math.ceil(((METER_LIB.statsData?.daily||[]).length)/100));
-    const page=Math.max(1,Math.min(Number(METER_LIB.statsPage||1),pages));
-    meterLibSetPager(page,pages,`第 ${page} / ${pages} 页 · 每天一行`,false);
+    const months=meterLibStatsMonths();
+    const pages=Math.max(1,months.length);
+    const page=Math.max(1,Math.min(Number(METER_LIB.statsMonthPage||1),pages));
+    const current=months[page-1];
+    meterLibSetPager(page,pages,current
+      ? `${current.label} · 第 ${page} / ${pages} 个月（每月一页）`
+      : `第 1 / 1 个月`,false);
   }
+}
+function meterLibStatsMonths(){
+  const daily=METER_LIB.statsData?.daily||[];
+  const map=new Map();
+  for(const row of daily){
+    const key=String(row.date||'').slice(0,7);
+    if(!/^\d{4}-\d{2}$/.test(key))continue;
+    if(!map.has(key))map.set(key,{key,label:`${key.slice(0,4)}年${Number(key.slice(5,7))}月`,rows:[],count:0,amount:0});
+    const month=map.get(key);
+    month.rows.push(row);
+    month.count+=Number(row.count||0);
+    month.amount+=Number(row.amount||0);
+  }
+  return Array.from(map.values());
+}
+function meterLibStatsCurrentMonth(){
+  const months=meterLibStatsMonths();
+  const page=Math.max(1,Math.min(Number(METER_LIB.statsMonthPage||1),Math.max(1,months.length)));
+  METER_LIB.statsMonthPage=page;
+  return months[page-1]||null;
 }
 async function meterLibLoadRecharges(){
   const params=new URLSearchParams({limit:'100',offset:String((Math.max(1,METER_LIB.rechargePage)-1)*100)});
@@ -244,10 +268,10 @@ async function meterLibGoPage(delta){
     return;
   }
   if(METER_LIB.tab==='stats'){
-    const pages=Math.max(1,Math.ceil(((METER_LIB.statsData?.daily||[]).length)/100));
-    const next=Math.max(1,Math.min(pages,METER_LIB.statsPage+delta));
-    if(next===METER_LIB.statsPage)return;
-    METER_LIB.statsPage=next;
+    const pages=Math.max(1,meterLibStatsMonths().length);
+    const next=Math.max(1,Math.min(pages,METER_LIB.statsMonthPage+delta));
+    if(next===METER_LIB.statsMonthPage)return;
+    METER_LIB.statsMonthPage=next;
     renderMeterLib();
     return;
   }
@@ -273,9 +297,7 @@ function renderMeterLib(){
   $('meter-lib-tabs').querySelectorAll('button').forEach(b=>b.classList.toggle('on',b.dataset.lib===tab));
   $('meter-lib-date-row').classList.toggle('hidden',tab!=='stats');
   if(tab==='stats'){
-    const st=$('meter-lib-start'),en=$('meter-lib-end');
-    if(st&&st.value!==METER_LIB.statsStart)st.value=METER_LIB.statsStart||'';
-    if(en&&en.value!==METER_LIB.statsEnd)en.value=METER_LIB.statsEnd||'';
+    meterLibSyncYearSelect();
   }
   if(tab==='masters'){
     const d=METER_LIB.masterData||{rows:[]};
@@ -292,9 +314,7 @@ function renderMeterLib(){
     return;
   }
   if(tab==='stats'){
-    const st=$('meter-lib-start'),en=$('meter-lib-end');
-    if(st&&st.value!==METER_LIB.statsStart)st.value=METER_LIB.statsStart||'';
-    if(en&&en.value!==METER_LIB.statsEnd)en.value=METER_LIB.statsEnd||'';
+    meterLibSyncYearSelect();
   }
   if(tab==='masters'){
     const d=METER_LIB.masterData||{rows:[]};
@@ -303,20 +323,24 @@ function renderMeterLib(){
     return;
   }
   if(tab==='stats'){
-    const d=METER_LIB.statsData||{daily:[],total:{},today:{},month:{},towers:[]};
+    const d=METER_LIB.statsData||{daily:[],total:{},today:{},month:{},towers:[],filters:{}};
     const money=v=>Number(v||0).toFixed(2).replace(/\.00$/,'');
-    const label=d.filtered?`筛选累计 ${d.filters?.startDate||''} 至 ${d.filters?.endDate||''}`:`近一年累计`;
-    const allRows=d.daily||[];
-    METER_LIB.statsPageCount=Math.max(1,Math.ceil(allRows.length/100));
-    METER_LIB.statsPage=Math.max(1,Math.min(Number(METER_LIB.statsPage||1),METER_LIB.statsPageCount));
-    const daily=allRows.slice((METER_LIB.statsPage-1)*100,METER_LIB.statsPage*100);
+    const range=d.filters||{};
+    const label=d.mode==='year'
+      ? `${range.year||''}年累计（${range.startDate||''} 至 ${range.endDate||''}）`
+      : d.mode==='range'
+        ? `区间累计 ${range.startDate||''} 至 ${range.endDate||''}`
+        : `最近365天累计（${range.startDate||''} 至 ${range.endDate||''}）`;
+    const currentMonth=meterLibStatsCurrentMonth();
+    const daily=currentMonth?.rows||[];
     $('meter-lib-table').querySelector('thead').innerHTML='<tr><th>日期</th><th>充值笔数</th><th>充值金额</th><th>操作</th></tr>';
     $('meter-lib-table').querySelector('tbody').innerHTML=daily.map(r=>`<tr><td><b>${esc(r.date)}</b></td><td>${r.count||0} 笔</td><td><b>${money(r.amount)} 元</b></td><td><button class="row-btn" onclick="meterLibStatsDetail('${esc(r.date)}')">详细记录</button></td></tr>`).join('')||'<tr><td colspan="4"><div class="empty">这个区间还没有真实充值记录</div></td></tr>';
     $('meter-lib-summary').innerHTML=`
       <span class="chip gray">${esc(label)} ${d.total?.count||0} 笔 · ${money(d.total?.amount)} 元</span>
+      <span class="chip blue">${currentMonth?esc(currentMonth.label)+'：'+(currentMonth.count||0)+' 笔 · '+money(currentMonth.amount)+' 元':'暂无月份'}</span>
       <span class="chip gray">今日 ${d.today?.count||0} 笔 · ${money(d.today?.amount)} 元</span>
       <span class="chip gray">本月 ${d.month?.count||0} 笔 · ${money(d.month?.amount)} 元</span>
-      ${d.filtered?`<span class="chip gray">全部累计 ${d.allTotal?.count||0} 笔 · ${money(d.allTotal?.amount)} 元</span>`:''}
+      ${d.mode!=='default'?`<span class="chip gray">全部历史累计参考 ${d.allTotal?.count||0} 笔 · ${money(d.allTotal?.amount)} 元</span>`:''}
       ${(d.towers||[]).map(t=>`<span class="chip gray">${esc(t.tower)} ${t.count||0} 笔 · ${money(t.amount)} 元</span>`).join('')}`;
     meterLibRenderPager(d);
     return;
@@ -347,7 +371,7 @@ async function meterLibSearch(){
       METER_LIB.floorPages=[];METER_LIB.pageCount=0;
       meterLibRenderPager(METER_LIB.masterData);
     }else if(METER_LIB.tab==='stats'){
-      METER_LIB.statsPage=1;
+      METER_LIB.statsMonthPage=1;
       await meterLibStatsLoad();
       return;
     }else{
@@ -380,41 +404,35 @@ async function meterLibOpen(tab){
   }
   renderMeterLib();
 }
-function meterLibStatsPeriod(start,end){
-  const s=String(start||'').trim(),e=String(end||'').trim();
-  if(!s||!e){toast('请同时选择开始日期和结束日期',true);return null}
-  if(s>e){toast('开始日期不能晚于结束日期',true);return null}
-  const ms=new Date(e+'T00:00:00').getTime()-new Date(s+'T00:00:00').getTime();
-  if(!Number.isFinite(ms)||ms<0){toast('日期格式不正确',true);return null}
-  if(Math.round(ms/86400000)+1>366){toast('单次筛选最长 1 年',true);return null}
-  return {start:s,end:e};
+function meterLibSyncYearSelect(){
+  const sel=$('meter-lib-year');
+  if(!sel)return;
+  const current=String(METER_LIB.statsYear||'');
+  const currentYear=String(new Date().getFullYear());
+  const years=[...new Set([
+    ...(METER_LIB.statsData?.years||[]), currentYear, current
+  ].map(y=>String(y||'').trim()).filter(y=>/^\d{4}$/.test(y)))]
+    .sort((a,b)=>b.localeCompare(a));
+  sel.innerHTML='<option value="">最近365天（默认）</option>'
+    +years.map(y=>`<option value="${esc(y)}"${y===current?' selected':''}>${esc(y)}年</option>`).join('');
+  sel.value=current;
 }
 async function meterLibStatsLoad(){
-  METER_LIB.statsPage=1;
+  METER_LIB.statsMonthPage=1;
   const params=new URLSearchParams();
-  if(METER_LIB.statsStart&&METER_LIB.statsEnd){
-    const p=meterLibStatsPeriod(METER_LIB.statsStart,METER_LIB.statsEnd);
-    if(!p)return;
-    params.set('start',p.start);params.set('end',p.end);
-  }else{
-    METER_LIB.statsStart='';METER_LIB.statsEnd='';
-    params.set('days','365');
-  }
+  if(METER_LIB.statsYear)params.set('year',METER_LIB.statsYear);
+  else params.set('days','365');
   try{
     METER_LIB.statsData=await api('/admin/api/meter/library/recharge-stats?'+params.toString());
+    if(METER_LIB.statsYear && METER_LIB.statsData?.mode==='year'){
+      METER_LIB.statsYear=String(METER_LIB.statsData.filters?.year||METER_LIB.statsYear);
+    }
+    meterLibSyncYearSelect();
     renderMeterLib();
   }catch(e){toast('充值统计读取失败：'+e.message,true)}
 }
-function meterLibStatsApply(){
-  const p=meterLibStatsPeriod($('meter-lib-start')?.value,$('meter-lib-end')?.value);
-  if(!p)return;
-  METER_LIB.statsStart=p.start;METER_LIB.statsEnd=p.end;
-  meterLibStatsLoad();
-}
-function meterLibStatsClear(){
-  METER_LIB.statsStart='';METER_LIB.statsEnd='';
-  if($('meter-lib-start'))$('meter-lib-start').value='';
-  if($('meter-lib-end'))$('meter-lib-end').value='';
+function meterLibStatsYearChange(){
+  METER_LIB.statsYear=String($('meter-lib-year')?.value||'');
   meterLibStatsLoad();
 }
 async function meterLibStatsDetail(date){
@@ -658,10 +676,7 @@ $('meter-lib-batch-delete').onclick=meterLibBatchDelete;
 $('meter-lib-config').onclick=meterLibConfig;
 $('meter-lib-prev').onclick=()=>meterLibGoPage(-1);
 $('meter-lib-next').onclick=()=>meterLibGoPage(1);
-$('meter-lib-apply').onclick=meterLibStatsApply;
-$('meter-lib-clear').onclick=meterLibStatsClear;
-$('meter-lib-start').addEventListener('change',()=>{if($('meter-lib-end').value)meterLibStatsApply()});
-$('meter-lib-end').addEventListener('change',()=>{if($('meter-lib-start').value)meterLibStatsApply()});
+$('meter-lib-year').addEventListener('change',meterLibStatsYearChange);
 $('meter-lib-simulate').onclick=meterLibSimulate;
 $('meter-refresh').onclick=loadMeter;
 $('meter-export').onclick=()=>{location.href='/admin/api/meter/export'};

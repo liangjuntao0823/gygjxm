@@ -686,13 +686,13 @@ class MeterConsole:
         return self.library.list_recharges(q=q, status=status,
                                             limit=limit, offset=offset, date=date)
 
-    def recharge_stats(self, days: int = 31, start_date: str = "",
-                       end_date: str = "") -> dict[str, Any]:
+    def recharge_stats(self, days: int = 365, start_date: str = "",
+                       end_date: str = "", year: str = "") -> dict[str, Any]:
         err = self._require_library()
         if err:
             return err
         return self.library.recharge_stats(days=days, start_date=start_date,
-                                           end_date=end_date)
+                                           end_date=end_date, year=year)
 
     def add_library_masters(self, uids: list[str]) -> dict[str, Any]:
         err = self._require_library()

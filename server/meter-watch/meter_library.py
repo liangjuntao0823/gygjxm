@@ -853,16 +853,34 @@ class MeterLibrary:
     _DAY_EXPR = ("(CASE WHEN r.paid_at <> '' THEN substr(r.paid_at,1,10)"
                  " ELSE substr(r.captured_at,1,10) END)")
 
-    def recharge_stats(self, days: int = 31, start_date: str = "",
-                       end_date: str = "") -> dict[str, Any]:
-        """按天汇总真实充值（不含模拟/测试单）；支持最长 1 年日期筛选。"""
-        days = max(1, min(int(days or 31), 366))
+    def recharge_stats(self, days: int = 365, start_date: str = "",
+                       end_date: str = "", year: str = "") -> dict[str, Any]:
+        """按天汇总真实充值（不含模拟/测试单）。
+
+        默认统计最近 365 个自然日；前端可按年份查看全年，也保留 start/end
+        区间参数兼容旧调用。单次区间最长 366 天。
+        """
         day_expr = self._DAY_EXPR
+        today = time.strftime("%Y-%m-%d")
+        month = time.strftime("%Y-%m")
+        year_text = str(year or "").strip()
         start_text = str(start_date or "").strip()
         end_text = str(end_date or "").strip()
-        filtered = bool(start_text or end_text)
+        mode = "default"
         range_days = 0
-        if filtered:
+
+        if year_text:
+            if not (year_text.isdigit() and len(year_text) == 4
+                    and 2000 <= int(year_text) <= 2100):
+                return {"ok": False, "error": "bad_year"}
+            mode = "year"
+            start_text = f"{year_text}-01-01"
+            end_text = f"{year_text}-12-31"
+            st = _parse_day(start_text)
+            en = _parse_day(end_text)
+            range_days = int(round((time.mktime(en) - time.mktime(st)) / 86400)) + 1
+        elif start_text or end_text:
+            mode = "range"
             st = _parse_day(start_text)
             en = _parse_day(end_text)
             if st is None or en is None:
@@ -873,13 +891,18 @@ class MeterLibrary:
             if range_days > 366:
                 return {"ok": False, "error": "date_range_too_large",
                         "message": "单次筛选最长 1 年"}
-            where = f" AND {day_expr} BETWEEN ? AND ?"
-            args = [start_text, end_text]
         else:
-            where = ""
-            args = []
-        today = time.strftime("%Y-%m-%d")
-        month = time.strftime("%Y-%m")
+            try:
+                days = max(1, min(int(days or 365), 366))
+            except (TypeError, ValueError):
+                days = 365
+            start_text = time.strftime(
+                "%Y-%m-%d", time.localtime(time.time() - (days - 1) * 86400))
+            end_text = today
+            range_days = days
+
+        where = f" AND {day_expr} BETWEEN ? AND ?"
+        args = [start_text, end_text]
         with self._conn() as conn:
             all_total_n, all_total_amount = conn.execute(
                 "SELECT COUNT(*), COALESCE(SUM(amount),0) FROM meter_recharge"
@@ -893,23 +916,28 @@ class MeterLibrary:
             month_n, month_amount = conn.execute(
                 f"SELECT COUNT(*), COALESCE(SUM(amount),0) FROM meter_recharge r"
                 f" WHERE r.is_test=0 AND r.source <> 'admin-sim' AND substr({day_expr},1,7)=?", (month,)).fetchone()
-            daily_limit = 366 if filtered or days > 0 else 366
             daily = [dict(r) for r in conn.execute(
                 f"SELECT {day_expr} AS day, COUNT(*) AS count,"
                 f" COALESCE(SUM(r.amount),0) AS amount"
                 f" FROM meter_recharge r WHERE r.is_test=0 AND r.source <> 'admin-sim'{where}"
-                f" GROUP BY {day_expr} ORDER BY day DESC LIMIT ?", args + [daily_limit])]
+                f" GROUP BY {day_expr} ORDER BY day DESC LIMIT 366", args)]
             by_tower = [dict(r) for r in conn.execute(
                 "SELECT substr(uid,1,2) AS code, COUNT(*) AS count,"
                 " COALESCE(SUM(amount),0) AS amount FROM meter_recharge r"
                 f" WHERE r.is_test=0 AND r.source <> 'admin-sim'{where}"
                 " GROUP BY code ORDER BY code", args)]
+            years = [str(r[0] or "") for r in conn.execute(
+                f"SELECT DISTINCT substr({day_expr},1,4) AS y FROM meter_recharge r"
+                " WHERE r.is_test=0 AND r.source <> 'admin-sim'"
+                f" AND {day_expr} <> '' ORDER BY y DESC").fetchall()]
         tower_name = {"01": "1座", "02": "2座"}
         return {
             "ok": True,
-            "filtered": filtered,
-            "filters": {"startDate": start_text, "endDate": end_text,
-                        "days": range_days if filtered else days},
+            "filtered": mode != "default",
+            "mode": mode,
+            "filters": {"mode": mode, "year": year_text,
+                        "startDate": start_text, "endDate": end_text,
+                        "days": range_days},
             "total": {"count": int(total_n or 0), "amount": float(total_amount or 0)},
             "allTotal": {"count": int(all_total_n or 0),
                          "amount": float(all_total_amount or 0)},
@@ -917,6 +945,7 @@ class MeterLibrary:
                       "amount": float(today_amount or 0)},
             "month": {"month": month, "count": int(month_n or 0),
                       "amount": float(month_amount or 0)},
+            "years": years,
             "daily": [{"date": str(r["day"] or ""), "count": int(r["count"] or 0),
                        "amount": float(r["amount"] or 0)} for r in daily],
             "towers": [{"tower": tower_name.get(str(r["code"]), str(r["code"])),

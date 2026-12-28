@@ -7,6 +7,7 @@ from __future__ import annotations
 import os
 import sys
 import tempfile
+import time
 import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -318,6 +319,39 @@ class RechargeStatsFilterTests(unittest.TestCase):
         self.assertEqual([d["date"] for d in r["daily"]], ["2026-12-10", "2026-12-09"])
         self.assertEqual(r["total"], {"count": 3, "amount": 600.0})
         self.assertEqual(r["allTotal"], {"count": 4, "amount": 1000.0})
+
+    def test_year_filter_and_available_years(self):
+        r = self.lib.recharge_stats(year="2026")
+        self.assertTrue(r["ok"])
+        self.assertEqual(r["mode"], "year")
+        self.assertEqual(r["filters"]["startDate"], "2026-01-01")
+        self.assertEqual(r["filters"]["endDate"], "2026-12-31")
+        self.assertEqual(r["total"], {"count": 3, "amount": 600.0})
+        self.assertEqual([d["date"] for d in r["daily"]], ["2026-12-10", "2026-12-09"])
+        self.assertEqual(r["years"], ["2026", "2025"])
+
+        old_year = self.lib.recharge_stats(year="2025")
+        self.assertEqual(old_year["total"], {"count": 1, "amount": 400.0})
+
+        bad = self.lib.recharge_stats(year="202")
+        self.assertFalse(bad["ok"])
+        self.assertEqual(bad["error"], "bad_year")
+
+    def test_default_stats_use_last_365_days(self):
+        old_day = time.strftime(
+            "%Y-%m-%d", time.localtime(time.time() - 400 * 86400))
+        self.lib.report({"uid": "010403", "amount": 500, "orderNo": "OLD-400D",
+                         "paidAt": old_day + " 10:00:00"}, push=False)
+        r = self.lib.recharge_stats()
+        self.assertTrue(r["ok"])
+        self.assertEqual(r["mode"], "default")
+        expected_start = time.strftime(
+            "%Y-%m-%d", time.localtime(time.time() - 364 * 86400))
+        self.assertEqual(r["filters"]["startDate"], expected_start)
+        self.assertEqual(r["filters"]["endDate"], time.strftime("%Y-%m-%d"))
+        self.assertNotIn(old_day, [d["date"] for d in r["daily"]])
+        self.assertGreaterEqual(r["allTotal"]["count"], 5)
+        self.assertLess(r["total"]["count"], r["allTotal"]["count"])
 
     def test_range_too_large(self):
         r = self.lib.recharge_stats(start_date="2025-01-01", end_date="2026-12-12")

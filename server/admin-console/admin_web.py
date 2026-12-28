@@ -930,13 +930,14 @@ def route_request(handler: Any, method: str, path: str, admin: Any) -> bool:
     if path == PREFIX + "/api/meter/library/recharge-stats" and method == "GET":
         q = urllib.parse.parse_qs(urllib.parse.urlparse(handler.path).query)
         try:
-            days = int((q.get("days") or ["31"])[0])
+            days = int((q.get("days") or ["365"])[0])
         except (TypeError, ValueError):
-            days = 31
+            days = 365
         res = admin.meter.recharge_stats(
             days=days,
             start_date=str((q.get("start") or [""])[0]),
-            end_date=str((q.get("end") or [""])[0]))
+            end_date=str((q.get("end") or [""])[0]),
+            year=str((q.get("year") or [""])[0]))
         _send_json(handler, 200 if res.get("ok") else 400, res)
         return True
     if path == PREFIX + "/api/meter/library/masters/add" and method == "POST":
