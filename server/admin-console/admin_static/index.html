@@ -3952,19 +3952,48 @@ function meterLibRenderPager(d){
       : `第 1 / 1 个月`,false);
   }
 }
+function meterLibStatsMonthKeys(){
+  const filters=METER_LIB.statsData?.filters||{};
+  const start=String(filters.startDate||'').slice(0,7);
+  const end=String(filters.endDate||'').slice(0,7);
+  const sm=start.match(/^(\d{4})-(\d{2})$/);
+  const em=end.match(/^(\d{4})-(\d{2})$/);
+  const keys=[];
+  if(sm&&em){
+    let year=Number(sm[1]), month=Number(sm[2]);
+    const endYear=Number(em[1]), endMonth=Number(em[2]);
+    while(year<endYear || (year===endYear && month<=endMonth)){
+      keys.push(`${year}-${String(month).padStart(2,'0')}`);
+      month+=1;
+      if(month>12){month=1;year+=1}
+    }
+  }else{
+    for(const row of (METER_LIB.statsData?.daily||[])){
+      const key=String(row.date||'').slice(0,7);
+      if(/^\d{4}-\d{2}$/.test(key)&&!keys.includes(key))keys.push(key);
+    }
+  }
+  return keys.sort().reverse();
+}
 function meterLibStatsMonths(){
   const daily=METER_LIB.statsData?.daily||[];
-  const map=new Map();
+  const byKey=new Map();
   for(const row of daily){
     const key=String(row.date||'').slice(0,7);
     if(!/^\d{4}-\d{2}$/.test(key))continue;
-    if(!map.has(key))map.set(key,{key,label:`${key.slice(0,4)}年${Number(key.slice(5,7))}月`,rows:[],count:0,amount:0});
-    const month=map.get(key);
-    month.rows.push(row);
-    month.count+=Number(row.count||0);
-    month.amount+=Number(row.amount||0);
+    if(!byKey.has(key))byKey.set(key,[]);
+    byKey.get(key).push(row);
   }
-  return Array.from(map.values());
+  return meterLibStatsMonthKeys().map(key=>{
+    const rows=byKey.get(key)||[];
+    return {
+      key,
+      label:`${key.slice(0,4)}年${Number(key.slice(5,7))}月`,
+      rows,
+      count:rows.reduce((sum,row)=>sum+Number(row.count||0),0),
+      amount:rows.reduce((sum,row)=>sum+Number(row.amount||0),0)
+    };
+  });
 }
 function meterLibStatsCurrentMonth(){
   const months=meterLibStatsMonths();
