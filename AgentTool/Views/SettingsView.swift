@@ -1969,6 +1969,8 @@ struct BillTemplateSettingsView: View {
     @AppStorage("billQRWechatFile") private var billQRWechatFile = ""
     @AppStorage("billFontScale") private var billFontScale = BillTemplateConfig.defaultFontScale
     @AppStorage("billWechatMerchant") private var billWechatMerchant = BillTemplateConfig.defaultWechatMerchant
+    @AppStorage("billContactTitle") private var billContactTitle = BillTemplateConfig.defaultContactTitle
+    @AppStorage("billContactNote") private var billContactNote = BillTemplateConfig.defaultContactNote
 
     @State private var alipayItem: PhotosPickerItem?
     @State private var wechatItem: PhotosPickerItem?
@@ -2027,6 +2029,13 @@ struct BillTemplateSettingsView: View {
                     TextField("微信商户名（留空则使用名片姓名）", text: $billWechatMerchant)
                     Text("更换收款码时会自动识别二维码并裁成正方形，立即生效；点击“清除”恢复内置默认收款码。名片姓名、电话和微信二维码在「名片信息」中维护，账单底部会自动复用。")
                         .font(.footnote)
+                }
+                Section("名片文案") {
+                    TextField("名片标签", text: $billContactTitle, axis: .vertical).lineLimit(1...2)
+                    TextField("名片说明", text: $billContactNote, axis: .vertical).lineLimit(1...3)
+                    Text("姓名、电话和微信二维码自动读取「名片信息」，无需在这里重复填写。")
+                        .font(.caption2)
+                        .foregroundColor(.secondary)
                 }
                 Section("预览") {
                     Button("预览账单效果") { makePreview() }

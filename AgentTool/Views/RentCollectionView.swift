@@ -2101,6 +2101,8 @@ enum BillTemplateConfig {
     static let oldSign = "谢谢  祝 商祺"
     static let defaultFontScale: Double = 1.0
     static let defaultWechatMerchant = ""
+    static let defaultContactTitle = "账单核对 / 看房预约"
+    static let defaultContactNote = "账单金额、水电结算、交租时间有疑问，请与我联系"
 
     static func migrate() {
         let defaults = UserDefaults.standard
@@ -2259,6 +2261,8 @@ struct RentBillShareView: View {
     @AppStorage("billQRWechatFile") private var billQRWechatFile = ""
     @AppStorage("billFontScale") private var billFontScale = BillTemplateConfig.defaultFontScale
     @AppStorage("billWechatMerchant") private var billWechatMerchant = BillTemplateConfig.defaultWechatMerchant
+    @AppStorage("billContactTitle") private var billContactTitle = BillTemplateConfig.defaultContactTitle
+    @AppStorage("billContactNote") private var billContactNote = BillTemplateConfig.defaultContactNote
 
     init(property: Property, rent: RentMonthRecord, utility: UtilitySettlementRecord?, extras: [BillExtraItem]) {
         self.property = property
@@ -2332,17 +2336,13 @@ struct RentBillShareView: View {
         }
 
         ZStack {
-            LinearGradient(
-                colors: [Color(hex: "EDF3F0"), Color(hex: "E7F0EC")],
-                startPoint: .top,
-                endPoint: .bottom
-            )
+            Color(hex: "EDF3F0")
 
             VStack(spacing: 0) {
                 Color.clear.frame(height: 42)
                 heroCard
 
-                VStack(spacing: 12) {
+                VStack(spacing: 6) {
                     if let utility, !utilityLines.isEmpty {
                         utilityCard(utility)
                     }
@@ -2403,6 +2403,7 @@ struct RentBillShareView: View {
             .allowsHitTesting(false)
         }
         .clipShape(RoundedRectangle(cornerRadius: 10.7, style: .continuous))
+        .shadow(color: Color(hex: "084634").opacity(0.18), radius: 10.7, x: 0, y: 5)
         .padding(.horizontal, 18.7)
     }
 
@@ -2595,9 +2596,8 @@ struct RentBillShareView: View {
                 .foregroundColor(.white)
                 .lineLimit(1)
                 .minimumScaleFactor(0.78)
-                .frame(maxWidth: .infinity)
-                .padding(.top, 7.3)
-                .padding(.bottom, 6)
+                .frame(maxWidth: .infinity, minHeight: 30.7)
+                .padding(.horizontal, 4)
 
             VStack(spacing: 4.7) {
                 paymentQRImage(file: file, fallback: fallback)
@@ -2677,10 +2677,11 @@ struct RentBillShareView: View {
                 .shadow(color: Color(hex: "0B6B4F").opacity(0.2), radius: 3.3, x: 0, y: 3.3)
 
             VStack(alignment: .leading, spacing: 2.3) {
-                Text("账单核对 / 看房预约")
+                Text(billContactTitle)
                     .font(billFont(6.3, .black))
                     .foregroundColor(Color(hex: "0B8A61"))
-                    .lineLimit(1)
+                    .lineLimit(2)
+                    .minimumScaleFactor(0.75)
 
                 HStack(alignment: .center, spacing: 4) {
                     Text(name)
@@ -2714,7 +2715,7 @@ struct RentBillShareView: View {
                 .minimumScaleFactor(0.55)
                 .frame(maxWidth: .infinity, alignment: .leading)
 
-                Text("账单金额、水电结算、交租时间有疑问，请与我联系")
+                Text(billContactNote)
                     .font(billFont(7, .medium))
                     .foregroundColor(Color(hex: "68786F"))
                     .fixedSize(horizontal: false, vertical: true)
@@ -2723,7 +2724,8 @@ struct RentBillShareView: View {
 
             contactQRView(qr)
         }
-        .padding(7)
+        .padding(.vertical, 7)
+        .padding(.horizontal, 8.7)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(
             LinearGradient(colors: [Color.white, Color(hex: "F1FAF6")], startPoint: .topLeading, endPoint: .bottomTrailing)
