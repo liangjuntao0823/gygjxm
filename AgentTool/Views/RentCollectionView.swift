@@ -1,6 +1,7 @@
 import SwiftUI
 import SwiftData
 import UniformTypeIdentifiers
+import Vision
 
 struct RentCollectionView: View {
     @Environment(\.modelContext) private var modelContext
@@ -2092,6 +2093,155 @@ struct UtilityPlanRow: View {
     }
 }
 
+// MARK: - 账单模板默认值与一次性迁移
+enum BillTemplateConfig {
+    static let defaultGreeting = "尊敬的【房号】房租客，感谢您选择我司提供的租赁服务！"
+    static let oldGreeting = "尊敬的租客，感谢您选择我司提供的租赁服务！"
+    static let defaultSign = "谢谢 祝商祺"
+    static let oldSign = "谢谢  祝 商祺"
+    static let defaultFontScale: Double = 1.0
+    static let defaultWechatMerchant = ""
+
+    static func migrate() {
+        let defaults = UserDefaults.standard
+        if defaults.string(forKey: "billGreeting") == oldGreeting {
+            defaults.set(defaultGreeting, forKey: "billGreeting")
+        }
+        if defaults.string(forKey: "billSign") == oldSign {
+            defaults.set(defaultSign, forKey: "billSign")
+        }
+        if defaults.object(forKey: "billFontScale") == nil {
+            defaults.set(defaultFontScale, forKey: "billFontScale")
+        }
+        if defaults.object(forKey: "billWechatMerchant") == nil {
+            defaults.set(defaultWechatMerchant, forKey: "billWechatMerchant")
+        }
+    }
+}
+
+// MARK: - 收款码自动识别、裁方与缓存
+enum BillQRImageCropper {
+    static func processed(_ image: UIImage) -> UIImage {
+        let normalized = normalizedImage(image)
+        guard let cgImage = normalized.cgImage else { return normalized }
+
+        let request = VNDetectBarcodesRequest()
+        request.symbologies = [.qr]
+        let handler = VNImageRequestHandler(cgImage: cgImage, orientation: .up, options: [:])
+        do {
+            try handler.perform([request])
+        } catch {
+            return centerSquare(normalized)
+        }
+
+        let observations = (request.results ?? []).compactMap { $0 as? VNBarcodeObservation }
+        guard let best = observations.max(by: { area($0.boundingBox) < area($1.boundingBox) }),
+              let cropped = cropQR(cgImage: cgImage, boundingBox: best.boundingBox) else {
+            return centerSquare(normalized)
+        }
+        return UIImage(cgImage: cropped, scale: normalized.scale, orientation: .up)
+    }
+
+    static func normalizedForStorage(_ image: UIImage, maxPixel: CGFloat = 1200) -> UIImage {
+        let cropped = processed(image)
+        let pixelWidth = CGFloat(cropped.cgImage?.width ?? Int(cropped.size.width * cropped.scale))
+        let pixelHeight = CGFloat(cropped.cgImage?.height ?? Int(cropped.size.height * cropped.scale))
+        let longest = max(pixelWidth, pixelHeight)
+        guard longest > maxPixel, longest > 0 else { return cropped }
+
+        let ratio = maxPixel / longest
+        let newSize = CGSize(width: pixelWidth * ratio, height: pixelHeight * ratio)
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        let renderer = UIGraphicsImageRenderer(size: newSize, format: format)
+        return renderer.image { _ in
+            cropped.draw(in: CGRect(origin: .zero, size: newSize))
+        }
+    }
+
+    private static func normalizedImage(_ image: UIImage) -> UIImage {
+        guard image.size.width > 0, image.size.height > 0 else { return image }
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = image.scale
+        let renderer = UIGraphicsImageRenderer(size: image.size, format: format)
+        return renderer.image { _ in
+            image.draw(in: CGRect(origin: .zero, size: image.size))
+        }
+    }
+
+    private static func area(_ rect: CGRect) -> CGFloat {
+        rect.width * rect.height
+    }
+
+    private static func cropQR(cgImage: CGImage, boundingBox: CGRect) -> CGImage? {
+        let width = CGFloat(cgImage.width)
+        let height = CGFloat(cgImage.height)
+        let qrWidth = boundingBox.width * width
+        let qrHeight = boundingBox.height * height
+        let qrSide = max(qrWidth, qrHeight)
+        guard qrSide > 1 else { return nil }
+
+        let paddedSide = min(max(qrSide * 1.16, qrSide + 24), min(width, height))
+        let side = min(Int(ceil(paddedSide)), cgImage.width, cgImage.height)
+        guard side > 1 else { return nil }
+
+        let centerX = (boundingBox.minX + boundingBox.maxX) / 2 * width
+        let centerY = (1 - (boundingBox.minY + boundingBox.maxY) / 2) * height
+        var x = Int((centerX - CGFloat(side) / 2).rounded())
+        var y = Int((centerY - CGFloat(side) / 2).rounded())
+        x = max(0, min(x, cgImage.width - side))
+        y = max(0, min(y, cgImage.height - side))
+
+        return cgImage.cropping(to: CGRect(x: x, y: y, width: side, height: side))
+    }
+
+    private static func centerSquare(_ image: UIImage) -> UIImage {
+        guard let cgImage = image.cgImage else { return image }
+        let side = min(cgImage.width, cgImage.height)
+        let x = (cgImage.width - side) / 2
+        let y = (cgImage.height - side) / 2
+        guard let cropped = cgImage.cropping(to: CGRect(x: x, y: y, width: side, height: side)) else { return image }
+        return UIImage(cgImage: cropped, scale: image.scale, orientation: .up)
+    }
+}
+
+enum BillQRImageStore {
+    private static let cache = NSCache<NSString, UIImage>()
+
+    static func image(file: String, fallback: String) -> UIImage? {
+        let url = documentsURL(file)
+        let key: String
+        if let url {
+            let attributes = try? FileManager.default.attributesOfItem(atPath: url.path)
+            let modified = (attributes?[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0
+            key = "file:\(file):\(modified)"
+        } else {
+            key = "asset:\(fallback)"
+        }
+
+        let cacheKey = key as NSString
+        if let cached = cache.object(forKey: cacheKey) { return cached }
+
+        let raw: UIImage?
+        if let url, let data = try? Data(contentsOf: url), let image = UIImage(data: data) {
+            raw = image
+        } else {
+            raw = UIImage(named: fallback)
+        }
+        guard let raw else { return nil }
+
+        let processed = BillQRImageCropper.processed(raw)
+        cache.setObject(processed, forKey: cacheKey)
+        return processed
+    }
+
+    static func documentsURL(_ file: String) -> URL? {
+        guard !file.isEmpty else { return nil }
+        return FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent(file)
+    }
+}
+
 struct RentBillShareView: View {
     let property: Property
     let rent: RentMonthRecord
@@ -2100,79 +2250,520 @@ struct RentBillShareView: View {
 
     // 账单模板设置（设置页可修改，实时生效）
     @AppStorage("billFixedTip") private var billFixedTip = "账单由人工录入，系统生成，如金额有误请与我联系！"
-    @AppStorage("billGreeting") private var billGreeting = "尊敬的租客，感谢您选择我司提供的租赁服务！"
+    @AppStorage("billGreeting") private var billGreeting = BillTemplateConfig.defaultGreeting
     @AppStorage("billDuePrefix") private var billDuePrefix = "您"
     @AppStorage("billDueSuffix") private var billDueSuffix = "前需支付房租账单明细如下："
     @AppStorage("billLateFeeTip") private var billLateFeeTip = "（请务必按时交租，逾期交租将按照租房合同约定计算滞纳金：月租金5%/天×天数）"
-    @AppStorage("billSign") private var billSign = "谢谢  祝 商祺"
+    @AppStorage("billSign") private var billSign = BillTemplateConfig.defaultSign
     @AppStorage("billQRAlipayFile") private var billQRAlipayFile = ""
     @AppStorage("billQRWechatFile") private var billQRWechatFile = ""
+    @AppStorage("billFontScale") private var billFontScale = BillTemplateConfig.defaultFontScale
+    @AppStorage("billWechatMerchant") private var billWechatMerchant = BillTemplateConfig.defaultWechatMerchant
 
-    private var issueDateText:String { let f=DateFormatter();f.dateFormat="yyyy年M月d日H时m分";return "出账日期："+f.string(from:Date()) }
-    private var dueText: String { "\(rent.year)年\(rent.month)月\(property.rentDueDay)号" }
+    init(property: Property, rent: RentMonthRecord, utility: UtilitySettlementRecord?, extras: [BillExtraItem]) {
+        self.property = property
+        self.rent = rent
+        self.utility = utility
+        self.extras = extras
+        BillTemplateConfig.migrate()
+    }
+
+    private enum PaymentKind {
+        case alipay
+        case wechat
+    }
+
+    private let green900 = Color(hex: "0B513D")
+    private let ink = Color(hex: "17251F")
+    private let bodyText = Color(hex: "3E4C45")
+    private let red = Color(hex: "D83A2E")
+    private let goldText = Color(hex: "836524")
+
+    private var fontScale: CGFloat {
+        CGFloat(min(1.25, max(0.9, billFontScale)))
+    }
+
+    private func billFont(_ size: CGFloat, _ weight: Font.Weight = .regular) -> Font {
+        .system(size: size * fontScale, weight: weight)
+    }
+
+    private var issueDateText: String {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "yyyy年M月d日H时m分"
+        return "出账日期：" + formatter.string(from: Date())
+    }
+
+    private var dueText: String {
+        "\(rent.year)年\(rent.month)月\(property.rentDueDay)号"
+    }
+
     private var total: Double {
         property.rent + property.prepayment - (utility?.balance ?? 0) + extras.reduce(0) { $0 + $1.amount }
     }
 
+    private var utilityLines: [String] {
+        guard let utility else { return [] }
+        let statement = utility.statement.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !statement.isEmpty {
+            return statement
+                .components(separatedBy: .newlines)
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty }
+        }
+
+        var lines: [String] = []
+        if utility.electricAmount != 0 { lines.append("电费：\(money(utility.electricAmount))元") }
+        if utility.waterAmount != 0 { lines.append("水费：\(money(utility.waterAmount))元") }
+        if utility.balance != 0 { lines.append("预存结余：\(money(utility.balance))元") }
+        return lines
+    }
+
+    private var merchantName: String {
+        let custom = billWechatMerchant.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !custom.isEmpty { return custom }
+        let name = ShareProfileStore.load().name
+        return name.isEmpty ? "微信收款" : name
+    }
+
     var body: some View {
+        let profile = ShareProfileStore.load()
+        let contactQR = QrcodeStore.loadData().flatMap { data in
+            UIImage(data: data).map(BillQRImageCropper.processed)
+        }
+
         ZStack {
-            LinearGradient(colors: [Color(hex: "F0F7F4"), Color(hex: "E8F2EF")], startPoint: .top, endPoint: .bottom)
-            VStack(spacing: 12) {
-                VStack(spacing:3){Text(issueDateText).font(.system(size:15,weight:.bold)).foregroundColor(.black).lineLimit(1);Text(billFixedTip).font(.system(size:10,weight:.bold)).lineLimit(1).minimumScaleFactor(0.7)}.padding(.top,18)
-                if let utility, !utility.statement.isEmpty {
-                    bubble { Text(utility.statement).font(.system(size: 13)).fixedSize(horizontal: false, vertical: true) }
-                } else if let utility, utility.electricAmount != 0 || utility.waterAmount != 0 {
-                    bubble {
-                        VStack(alignment: .leading, spacing: 4) {
-                            if utility.electricAmount != 0 { amountLine("电费", utility.electricAmount) }
-                            if utility.waterAmount != 0 { amountLine("水费", utility.waterAmount) }
-                        }
+            LinearGradient(
+                colors: [Color(hex: "EDF3F0"), Color(hex: "E7F0EC")],
+                startPoint: .top,
+                endPoint: .bottom
+            )
+
+            VStack(spacing: 0) {
+                Color.clear.frame(height: 42)
+                heroCard
+
+                VStack(spacing: 12) {
+                    if let utility, !utilityLines.isEmpty {
+                        utilityCard(utility)
                     }
+                    billCard
+                    paymentGrid
+                    contactCard(profile: profile, qr: contactQR)
                 }
-                bubble {
-                    VStack(alignment: .leading, spacing: 7) {
-                        Text(billGreeting).font(.system(size:13)).lineLimit(nil).fixedSize(horizontal:false,vertical:true)
-                        Text("\(billDuePrefix)\(dueText)\(billDueSuffix)").font(.system(size:13,weight:.semibold)).lineLimit(nil).fixedSize(horizontal:false,vertical:true).padding(.vertical, 4)
-                        amountLine("租金物业费", property.rent)
-                        if property.prepayment != 0 { amountLine("水电预存", property.prepayment) }
-                        if let utility, utility.balance != 0 { amountLine("预存结余", utility.balance) }
-                        else if let utility, (utility.electricAmount != 0 || utility.waterAmount != 0) { amountLine("预存结余", 0) }
-                        ForEach(extras) { amountLine($0.name, $0.amount) }
-                        if property.prepayment != 0 || (utility?.balance ?? 0) != 0 || !extras.isEmpty {
-                            Text(verbatim: "合计：\(Int(total))元").font(.system(size: 17, weight: .bold)).foregroundColor(Color(hex: "DC2626")).padding(.top, 5)
-                        }
-                        Text(billLateFeeTip)
-                            .font(.system(size:13)).foregroundColor(.gray).lineLimit(nil).fixedSize(horizontal:false,vertical:true).padding(.top,5)
-                        Text(billSign).padding(.top, 3)
-                    }
-                }
-                HStack(spacing:8){billQRImage(billQRAlipayFile,"AlipayQR");billQRImage(billQRWechatFile,"WechatQR")}.frame(maxWidth:.infinity).cornerRadius(14).shadow(color:.black.opacity(0.1),radius:6)
+                .padding(.horizontal, 18.7)
+                .padding(.top, 7.3)
+                .padding(.bottom, 15.3)
             }
-            .padding(14)
         }
         .frame(width: 360)
         .fixedSize(horizontal: false, vertical: true)
     }
 
-    private func bubble<Content: View>(@ViewBuilder content: () -> Content) -> some View {
-        content().font(.system(size:13)).frame(maxWidth: .infinity, alignment: .leading).padding(14).background(Color.white).cornerRadius(16)
-            .shadow(color: Color(hex: "099B6C").opacity(0.06), radius: 6)
+    private var heroCard: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text("房租账单")
+                .font(billFont(13.3, .black))
+                .foregroundColor(.white)
+
+            HStack(spacing: 3.7) {
+                Image(systemName: "calendar")
+                    .font(billFont(9.3, .semibold))
+                Text(issueDateText)
+                    .font(billFont(9, .semibold))
+            }
+            .foregroundColor(.white.opacity(0.94))
+
+            Text(billFixedTip)
+                .font(billFont(7.3, .medium))
+                .foregroundColor(.white.opacity(0.86))
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 11.3)
+        .padding(.top, 8.7)
+        .padding(.bottom, 9.3)
+        .background(
+            LinearGradient(
+                colors: [Color(hex: "083F31"), Color(hex: "0D664C"), Color(hex: "11926A")],
+                startPoint: .topLeading,
+                endPoint: .bottomTrailing
+            )
+        )
+        .overlay(alignment: .topTrailing) {
+            ZStack {
+                Circle()
+                    .fill(Color.white.opacity(0.075))
+                    .frame(width: 110, height: 110)
+                    .offset(x: 42, y: -42)
+                Circle()
+                    .stroke(Color.white.opacity(0.10), lineWidth: 0.7)
+                    .frame(width: 44, height: 44)
+                    .offset(x: -20, y: 18)
+            }
+            .allowsHitTesting(false)
+        }
+        .clipShape(RoundedRectangle(cornerRadius: 10.7, style: .continuous))
+        .padding(.horizontal, 18.7)
     }
 
-    private func amountLine(_ title: String, _ value: Double) -> some View {
-        HStack { Text(title + "："); Text(verbatim: "\(Int(value))元").foregroundColor(Color(hex: "DC2626")).fontWeight(.semibold) }
+    private func utilityCard(_ utility: UtilitySettlementRecord) -> some View {
+        VStack(alignment: .leading, spacing: 3.5) {
+            HStack {
+                HStack(spacing: 4) {
+                    RoundedRectangle(cornerRadius: 1.3, style: .continuous)
+                        .fill(LinearGradient(colors: [Color(hex: "12A373"), Color(hex: "0F6B4F")], startPoint: .top, endPoint: .bottom))
+                        .frame(width: 2.7, height: 9.7)
+                    Text("水电结算")
+                        .font(billFont(9, .black))
+                        .foregroundColor(green900)
+                }
+
+                Spacer(minLength: 8)
+
+                Text(utility.isSettled ? "已结算" : "待结算")
+                    .font(billFont(6.3, .black))
+                    .foregroundColor(Color(hex: "087A55"))
+                    .padding(.horizontal, 5)
+                    .padding(.vertical, 2.7)
+                    .background(Capsule().fill(Color(hex: "E1F6ED")))
+                    .overlay(Capsule().stroke(Color(hex: "C7ECDC"), lineWidth: 0.5))
+            }
+
+            ForEach(utilityLines.indices, id: \.self) { index in
+                Text(utilityLines[index])
+                    .font(billFont(8.3, index == 0 ? .black : .semibold))
+                    .foregroundColor(index == 0 ? ink : Color(hex: "33423B"))
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 9.3)
+        .padding(.vertical, 7.3)
+        .background(
+            LinearGradient(colors: [Color(hex: "F4FCF8"), Color(hex: "EDF9F4")], startPoint: .top, endPoint: .bottom)
+        )
+        .overlay(RoundedRectangle(cornerRadius: 9.3, style: .continuous).stroke(Color(hex: "CDEEDE"), lineWidth: 0.5))
+        .clipShape(RoundedRectangle(cornerRadius: 9.3, style: .continuous))
     }
 
-    // 收款码：优先读取用户在设置中更换的图片，未设置时回退到内置默认收款码
-    private func billQRImage(_ file: String, _ fallback: String) -> some View {
-        if let img = loadBillQR(file) { return AnyView(Image(uiImage: img).resizable().scaledToFit()) }
-        return AnyView(Image(fallback).resizable().scaledToFit())
+    private var billCard: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            greetingText
+                .lineSpacing(1.8)
+
+            Text("\(billDuePrefix)\(dueText)\(billDueSuffix)")
+                .font(billFont(9.7, .black))
+                .foregroundColor(ink)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.top, 2.7)
+                .padding(.bottom, 5)
+
+            Rectangle()
+                .fill(Color(hex: "E8F0EC"))
+                .frame(height: 0.6)
+
+            billRow("租金物业费：", property.rent)
+
+            if property.prepayment != 0 {
+                billRow("水电预存：", property.prepayment)
+            }
+
+            if let utility, utility.balance != 0 {
+                billRow("预存结余：", utility.balance)
+            } else if let utility, utility.electricAmount != 0 || utility.waterAmount != 0 {
+                billRow("预存结余：", 0)
+            }
+
+            ForEach(extras) { item in
+                billRow(item.name + "：", item.amount)
+            }
+
+            totalCard
+
+            Text(billLateFeeTip)
+                .font(billFont(7.8, .bold))
+                .foregroundColor(goldText)
+                .lineSpacing(1.4)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.horizontal, 6)
+                .padding(.vertical, 5.7)
+                .background(Color(hex: "FDF7E7"))
+                .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).stroke(Color(hex: "ECD9A9"), lineWidth: 0.5))
+                .padding(.top, 5.7)
+
+            Text(billSign)
+                .font(billFont(9.3, .semibold))
+                .foregroundColor(Color(hex: "26332D"))
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.top, 5)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(9.3)
+        .background(Color.white)
+        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(Color(hex: "E7EFEB"), lineWidth: 0.5))
+        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .shadow(color: Color(hex: "12372B").opacity(0.065), radius: 10.7, x: 0, y: 4.7)
     }
 
-    private func loadBillQR(_ file: String) -> UIImage? {
-        guard !file.isEmpty else { return nil }
-        let url = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0].appendingPathComponent(file)
-        return UIImage(contentsOfFile: url.path)
+    private var greetingText: Text {
+        let room = property.roomNumber.trimmingCharacters(in: .whitespacesAndNewlines)
+        let token = room.isEmpty ? "租客" : room
+        let placeholder = "\u{0001}ROOM\u{0001}"
+        let template = billGreeting
+            .replacingOccurrences(of: "【房号】", with: placeholder)
+            .replacingOccurrences(of: "{房号}", with: placeholder)
+            .replacingOccurrences(of: "【room】", with: placeholder)
+            .replacingOccurrences(of: "{room}", with: placeholder)
+        let parts = template.components(separatedBy: placeholder)
+
+        var result = Text("")
+        for (index, part) in parts.enumerated() {
+            if index > 0 {
+                result = result + Text(token)
+                    .font(billFont(9.7, .black))
+                    .foregroundColor(Color(hex: "0B7A57"))
+            }
+            if !part.isEmpty {
+                result = result + Text(part)
+                    .font(billFont(9.7, .semibold))
+                    .foregroundColor(Color(hex: "1F2B25"))
+            }
+        }
+        return result
+    }
+
+    private func billRow(_ label: String, _ value: Double) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 6) {
+            Text(label)
+                .font(billFont(10, .semibold))
+                .foregroundColor(bodyText)
+                .fixedSize(horizontal: false, vertical: true)
+
+            Text("\(money(value))元")
+                .font(billFont(10.7, .black))
+                .foregroundColor(red)
+                .fixedSize(horizontal: true, vertical: false)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.vertical, 4.3)
+        .overlay(alignment: .bottom) {
+            Rectangle()
+                .fill(Color(hex: "EEF4F1"))
+                .frame(height: 0.4)
+        }
+    }
+
+    private var totalCard: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 6) {
+            Text("合计：")
+                .font(billFont(11.7, .black))
+                .foregroundColor(red)
+            Text("\(money(total))元")
+                .font(billFont(15.3, .black))
+                .foregroundColor(red)
+                .fixedSize(horizontal: true, vertical: false)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 7.3)
+        .padding(.vertical, 5.3)
+        .background(
+            LinearGradient(colors: [Color(hex: "FFF8F6"), Color(hex: "FFF1ED")], startPoint: .leading, endPoint: .trailing)
+        )
+        .overlay(RoundedRectangle(cornerRadius: 6.7, style: .continuous).stroke(Color(hex: "F5D8D2"), lineWidth: 0.5))
+        .padding(.top, 5.3)
+    }
+
+    private var paymentGrid: some View {
+        HStack(alignment: .top, spacing: 7.3) {
+            paymentCard(.alipay)
+            paymentCard(.wechat)
+        }
+    }
+
+    private func paymentCard(_ kind: PaymentKind) -> some View {
+        let isAlipay = kind == .alipay
+        let color = Color(hex: isAlipay ? "1777FF" : "06C15D")
+        let title = isAlipay ? "推荐使用支付宝" : "推荐使用微信支付"
+        let file = isAlipay ? billQRAlipayFile : billQRWechatFile
+        let fallback = isAlipay ? "AlipayQR" : "WechatQR"
+
+        return VStack(spacing: 0) {
+            Text(title)
+                .font(billFont(12.3, .black))
+                .foregroundColor(.white)
+                .lineLimit(1)
+                .minimumScaleFactor(0.78)
+                .frame(maxWidth: .infinity)
+                .padding(.top, 7.3)
+                .padding(.bottom, 6)
+
+            VStack(spacing: 4.7) {
+                paymentQRImage(file: file, fallback: fallback)
+
+                if isAlipay {
+                    Text("打开支付宝[扫一扫]")
+                        .font(billFont(7.7, .heavy))
+                        .foregroundColor(Color(hex: "1777FF"))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.75)
+                } else {
+                    HStack(spacing: 3) {
+                        Text(merchantName)
+                            .font(billFont(7.7, .bold))
+                            .foregroundColor(Color(hex: "374151"))
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.65)
+
+                        Text("经营")
+                            .font(billFont(5.7, .black))
+                            .foregroundColor(.white)
+                            .padding(.horizontal, 4)
+                            .padding(.vertical, 1.2)
+                            .background(Capsule().fill(Color(hex: "06C15D")))
+                    }
+                    .frame(maxWidth: .infinity)
+                }
+            }
+            .padding(.horizontal, 6)
+            .padding(.top, 6.7)
+            .padding(.bottom, 7.3)
+            .frame(maxWidth: .infinity)
+            .background(Color.white)
+            .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+            .padding(.horizontal, 19.5)
+            .padding(.bottom, 7.3)
+        }
+        .frame(maxWidth: .infinity)
+        .background(color)
+        .clipShape(RoundedRectangle(cornerRadius: 8.7, style: .continuous))
+        .shadow(color: color.opacity(0.18), radius: 4.3, x: 0, y: 4.3)
+    }
+
+    private func paymentQRImage(file: String, fallback: String) -> some View {
+        Group {
+            if let image = BillQRImageStore.image(file: file, fallback: fallback) {
+                Image(uiImage: image)
+                    .resizable()
+                    .scaledToFit()
+            } else {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 5, style: .continuous)
+                        .fill(Color(hex: "F3F6F5"))
+                    Image(systemName: "qrcode")
+                        .font(billFont(24, .semibold))
+                        .foregroundColor(Color(hex: "9BB7AC"))
+                }
+            }
+        }
+        .frame(width: 100, height: 100)
+    }
+
+    private func contactCard(profile: (name: String, phone: String), qr: UIImage?) -> some View {
+        let name = profile.name.isEmpty ? "房东" : profile.name
+        let phone = profile.phone
+
+        return HStack(alignment: .center, spacing: 6.7) {
+            Text(String(name.prefix(1)))
+                .font(billFont(11.7, .black))
+                .foregroundColor(.white)
+                .frame(width: 24, height: 24)
+                .background(
+                    Circle().fill(
+                        LinearGradient(colors: [Color(hex: "0B6B4F"), Color(hex: "19B981")], startPoint: .topLeading, endPoint: .bottomTrailing)
+                    )
+                )
+                .shadow(color: Color(hex: "0B6B4F").opacity(0.2), radius: 3.3, x: 0, y: 3.3)
+
+            VStack(alignment: .leading, spacing: 2.3) {
+                Text("账单核对 / 看房预约")
+                    .font(billFont(6.3, .black))
+                    .foregroundColor(Color(hex: "0B8A61"))
+                    .lineLimit(1)
+
+                HStack(alignment: .center, spacing: 4) {
+                    Text(name)
+                        .font(billFont(12.7, .black))
+                        .foregroundColor(Color(hex: "14231D"))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.6)
+
+                    if !phone.isEmpty {
+                        HStack(spacing: 2.3) {
+                            Image(systemName: "phone.fill")
+                                .font(billFont(6.3, .semibold))
+                                .foregroundColor(Color(hex: "0B8A61"))
+                            Text(phone)
+                                .font(billFont(9.7, .black))
+                                .foregroundColor(Color(hex: "17251F"))
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.6)
+                        }
+
+                        Text("微信同号")
+                            .font(billFont(5.7, .black))
+                            .foregroundColor(Color(hex: "087A55"))
+                            .padding(.horizontal, 4)
+                            .padding(.vertical, 1.4)
+                            .background(Capsule().fill(Color(hex: "E3F7EE")))
+                            .overlay(Capsule().stroke(Color(hex: "C9ECDD"), lineWidth: 0.4))
+                    }
+                }
+                .lineLimit(1)
+                .minimumScaleFactor(0.55)
+                .frame(maxWidth: .infinity, alignment: .leading)
+
+                Text("账单金额、水电结算、交租时间有疑问，请与我联系")
+                    .font(billFont(7, .medium))
+                    .foregroundColor(Color(hex: "68786F"))
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+
+            contactQRView(qr)
+        }
+        .padding(7)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            LinearGradient(colors: [Color.white, Color(hex: "F1FAF6")], startPoint: .topLeading, endPoint: .bottomTrailing)
+        )
+        .overlay(RoundedRectangle(cornerRadius: 9.3, style: .continuous).stroke(Color(hex: "CFEADE"), lineWidth: 0.5))
+        .clipShape(RoundedRectangle(cornerRadius: 9.3, style: .continuous))
+    }
+
+    private func contactQRView(_ qr: UIImage?) -> some View {
+        VStack(spacing: 2.3) {
+            ZStack {
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .fill(Color.white)
+                if let qr {
+                    Image(uiImage: qr)
+                        .resizable()
+                        .scaledToFit()
+                        .padding(3)
+                } else {
+                    Image(systemName: "qrcode")
+                        .font(billFont(16, .semibold))
+                        .foregroundColor(Color(hex: "9BB7AC"))
+                }
+            }
+            .frame(width: 51.3, height: 51.3)
+            .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).stroke(Color(hex: "E0ECE7"), lineWidth: 0.5))
+
+            Text(qr == nil ? "未设置" : "扫码加微信")
+                .font(billFont(6, .black))
+                .foregroundColor(Color(hex: "0B7A57"))
+                .lineLimit(1)
+        }
+        .frame(width: 56)
+    }
+
+    private func money(_ value: Double) -> String {
+        if value.rounded() == value {
+            return String(Int(value))
+        }
+        return String(format: "%.2f", value)
     }
 }
 

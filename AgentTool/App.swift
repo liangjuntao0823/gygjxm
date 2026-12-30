@@ -34,6 +34,7 @@ struct AgentToolApp: App {
         // 强制应用内系统控件使用中文
         UserDefaults.standard.set(["zh-Hans", "zh_CN"], forKey: "AppleLanguages")
         UserDefaults.standard.synchronize()
+        BillTemplateConfig.migrate()
         LocalNotificationManager.shared.configure()
         // v2.44：房源动作通知（预热权限状态，权限被关时自动降级为页内光条）
         HouseActionNotifier.shared.prepare()

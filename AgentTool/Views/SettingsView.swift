@@ -1960,13 +1960,15 @@ struct BillTemplateSettingsView: View {
     @Environment(\.modelContext) private var modelContext
 
     @AppStorage("billFixedTip") private var billFixedTip = "账单由人工录入，系统生成，如金额有误请与我联系！"
-    @AppStorage("billGreeting") private var billGreeting = "尊敬的租客，感谢您选择我司提供的租赁服务！"
+    @AppStorage("billGreeting") private var billGreeting = BillTemplateConfig.defaultGreeting
     @AppStorage("billDuePrefix") private var billDuePrefix = "您"
     @AppStorage("billDueSuffix") private var billDueSuffix = "前需支付房租账单明细如下："
     @AppStorage("billLateFeeTip") private var billLateFeeTip = "（请务必按时交租，逾期交租将按照租房合同约定计算滞纳金：月租金5%/天×天数）"
-    @AppStorage("billSign") private var billSign = "谢谢  祝 商祺"
+    @AppStorage("billSign") private var billSign = BillTemplateConfig.defaultSign
     @AppStorage("billQRAlipayFile") private var billQRAlipayFile = ""
     @AppStorage("billQRWechatFile") private var billQRWechatFile = ""
+    @AppStorage("billFontScale") private var billFontScale = BillTemplateConfig.defaultFontScale
+    @AppStorage("billWechatMerchant") private var billWechatMerchant = BillTemplateConfig.defaultWechatMerchant
 
     @State private var alipayItem: PhotosPickerItem?
     @State private var wechatItem: PhotosPickerItem?
@@ -1977,24 +1979,53 @@ struct BillTemplateSettingsView: View {
     @State private var showMsg = ""
     @State private var showAlert = false
 
+    init() {
+        BillTemplateConfig.migrate()
+    }
+
     var body: some View {
         NavigationStack {
             Form {
                 Section("固定文本（生成账单时实时生效）") {
                     TextField("顶部固定提示", text: $billFixedTip, axis: .vertical).lineLimit(1...3)
-                    TextField("问候语", text: $billGreeting, axis: .vertical).lineLimit(1...3)
+                    TextField("问候语", text: $billGreeting, axis: .vertical).lineLimit(1...4)
+                    Text("可用【房号】自动填入当前房号，例如：尊敬的【房号】房租客；也兼容 {房号}。不写占位符时按原文显示。")
+                        .font(.caption2)
+                        .foregroundColor(.secondary)
                     HStack(spacing: 6) {
                         TextField("引导语前段", text: $billDuePrefix)
                         Text("交租日期").font(.footnote).foregroundColor(.gray)
                         TextField("引导语后段", text: $billDueSuffix)
                     }
-                    TextField("滞纳金提示", text: $billLateFeeTip, axis: .vertical).lineLimit(1...3)
+                    TextField("滞纳金提示", text: $billLateFeeTip, axis: .vertical).lineLimit(1...4)
                     TextField("落款", text: $billSign)
                 }
-                Section("收款码") {
-                    qrRow("支付宝收款码", file: $billQRAlipayFile, showPicker: $showAlipayPicker)
-                    qrRow("微信收款码", file: $billQRWechatFile, showPicker: $showWechatPicker)
-                    Text("点击“更换”从相册选择新收款码，立即生效；点击“清除”恢复内置默认收款码。")
+                Section("字体大小") {
+                    HStack {
+                        Text("账单整体字号")
+                        Spacer()
+                        Text("\(Int((billFontScale * 100).rounded()))%")
+                            .font(.footnote)
+                            .foregroundColor(.secondary)
+                    }
+                    Slider(value: $billFontScale, in: 0.9...1.25, step: 0.05)
+                    HStack {
+                        Button("小一号") { billFontScale = 0.95 }
+                        Spacer()
+                        Button("默认") { billFontScale = 1.0 }
+                        Spacer()
+                        Button("大一号") { billFontScale = 1.15 }
+                    }
+                    .font(.footnote)
+                    Text("只调整账单图片里的文字大小；收款码和名片二维码会保持正方形清晰显示。")
+                        .font(.caption2)
+                        .foregroundColor(.secondary)
+                }
+                Section("收款码与名片") {
+                    qrRow("支付宝收款码", file: $billQRAlipayFile, fallback: "AlipayQR", showPicker: $showAlipayPicker)
+                    qrRow("微信收款码", file: $billQRWechatFile, fallback: "WechatQR", showPicker: $showWechatPicker)
+                    TextField("微信商户名（留空则使用名片姓名）", text: $billWechatMerchant)
+                    Text("更换收款码时会自动识别二维码并裁成正方形，立即生效；点击“清除”恢复内置默认收款码。名片姓名、电话和微信二维码在「名片信息」中维护，账单底部会自动复用。")
                         .font(.footnote)
                 }
                 Section("预览") {
@@ -2028,11 +2059,17 @@ struct BillTemplateSettingsView: View {
         }
     }
 
-    private func qrRow(_ title: String, file: Binding<String>, showPicker: Binding<Bool>) -> some View {
+    private func qrRow(_ title: String, file: Binding<String>, fallback: String, showPicker: Binding<Bool>) -> some View {
         HStack {
             Text(title).fontWeight(.semibold)
             Spacer()
-            if let img = loadQR(file.wrappedValue) { Image(uiImage: img).resizable().scaledToFit().frame(width: 42, height: 42).cornerRadius(6) }
+            if let img = BillQRImageStore.image(file: file.wrappedValue, fallback: fallback) {
+                Image(uiImage: img)
+                    .resizable()
+                    .scaledToFit()
+                    .frame(width: 42, height: 42)
+                    .clipShape(RoundedRectangle(cornerRadius: 6))
+            }
             Button("更换") { showPicker.wrappedValue = true }
                 .buttonStyle(.bordered).font(.footnote)
             if !file.wrappedValue.isEmpty {
@@ -2046,31 +2083,45 @@ struct BillTemplateSettingsView: View {
     }
 
     private func qrURL(_ name: String) -> URL? {
-        guard !name.isEmpty else { return nil }
-        return FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0].appendingPathComponent(name)
+        BillQRImageStore.documentsURL(name)
     }
 
-    private func loadQR(_ name: String) -> UIImage? {
-        guard let url = qrURL(name) else { return nil }
-        return UIImage(contentsOfFile: url.path)
-    }
-
-    // 异步加载相册图片并保存到 Documents，完成后在主线程回调文件名
+    // 异步加载相册图片，自动识别/裁方二维码后保存到 Documents，完成后在主线程回调文件名
     private func saveQRAsync(item: PhotosPickerItem?, prefix: String, assign: @escaping (String) -> Void) {
         guard let item else { return }
         Task {
-            if let data = try? await item.loadTransferable(type: Data.self), let img = UIImage(data: data) {
+            do {
+                guard let data = try await item.loadTransferable(type: Data.self),
+                      let rawImage = UIImage(data: data) else {
+                    await MainActor.run {
+                        showMsg = "图片读取失败，请换一张清晰的收款码截图。"
+                        showAlert = true
+                    }
+                    return
+                }
+
+                let processed = BillQRImageCropper.normalizedForStorage(rawImage)
                 let name = "\(prefix)_\(Int(Date().timeIntervalSince1970)).png"
-                let url = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0].appendingPathComponent(name)
-                if let png = img.pngData() {
-                    try? png.write(to: url)
-                    await MainActor.run { assign(name) }
+                guard let url = qrURL(name), let png = processed.pngData() else {
+                    await MainActor.run {
+                        showMsg = "收款码处理失败，请重试。"
+                        showAlert = true
+                    }
+                    return
+                }
+                try png.write(to: url)
+                await MainActor.run { assign(name) }
+            } catch {
+                await MainActor.run {
+                    showMsg = "收款码读取失败，请重试。"
+                    showAlert = true
                 }
             }
         }
     }
 
     private func makePreview() {
+        BillTemplateConfig.migrate()
         let props = (try? modelContext.fetch(FetchDescriptor<Property>())) ?? []
         guard let property = props.first(where: { !$0.isTerminated && !$0.monthlyRentRecords.isEmpty }) else {
             showMsg = "暂无可预览的收租房源，请先在收租板块添加房源并生成收租计划。"
