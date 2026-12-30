@@ -1968,6 +1968,14 @@ struct BillTemplateSettingsView: View {
     @AppStorage("billQRAlipayFile") private var billQRAlipayFile = ""
     @AppStorage("billQRWechatFile") private var billQRWechatFile = ""
     @AppStorage("billFontScale") private var billFontScale = BillTemplateConfig.defaultFontScale
+    @AppStorage(BillFontRegion.header.storageKey) private var headerFontScale = 1.0
+    @AppStorage(BillFontRegion.greeting.storageKey) private var greetingFontScale = 1.0
+    @AppStorage(BillFontRegion.detail.storageKey) private var detailFontScale = 1.0
+    @AppStorage(BillFontRegion.utilityTitle.storageKey) private var utilityTitleFontScale = 1.0
+    @AppStorage(BillFontRegion.utilityDetail.storageKey) private var utilityDetailFontScale = 1.0
+    @AppStorage(BillFontRegion.notice.storageKey) private var noticeFontScale = 1.0
+    @AppStorage(BillFontRegion.payment.storageKey) private var paymentFontScale = 1.0
+    @AppStorage(BillFontRegion.contact.storageKey) private var contactFontScale = 1.0
     @AppStorage("billWechatMerchant") private var billWechatMerchant = BillTemplateConfig.defaultWechatMerchant
     @AppStorage("billContactTitle") private var billContactTitle = BillTemplateConfig.defaultContactTitle
     @AppStorage("billContactNote") private var billContactNote = BillTemplateConfig.defaultContactNote
@@ -2003,23 +2011,38 @@ struct BillTemplateSettingsView: View {
                     TextField("落款", text: $billSign)
                 }
                 Section("字体大小") {
-                    HStack {
-                        Text("账单整体字号")
-                        Spacer()
-                        Text("\(Int((billFontScale * 100).rounded()))%")
-                            .font(.footnote)
-                            .foregroundColor(.secondary)
+                    VStack(alignment: .leading, spacing: 7) {
+                        HStack {
+                            Text("账单整体字号")
+                                .font(.subheadline.weight(.semibold))
+                            Spacer()
+                            Text("\(Int((billFontScale * 100).rounded()))%")
+                                .font(.footnote)
+                                .foregroundColor(.secondary)
+                        }
+                        Slider(value: $billFontScale, in: 0.9...1.25, step: 0.05)
+                        HStack {
+                            Button("小一号") { billFontScale = 0.95 }
+                            Spacer()
+                            Button("默认") { billFontScale = 1.0 }
+                            Spacer()
+                            Button("大一号") { billFontScale = 1.15 }
+                        }
+                        .font(.footnote)
                     }
-                    Slider(value: $billFontScale, in: 0.9...1.25, step: 0.05)
-                    HStack {
-                        Button("小一号") { billFontScale = 0.95 }
-                        Spacer()
-                        Button("默认") { billFontScale = 1.0 }
-                        Spacer()
-                        Button("大一号") { billFontScale = 1.15 }
+
+                    Divider()
+
+                    ForEach(BillFontRegion.allCases) { region in
+                        BillFontScaleRow(region: region, value: regionBinding(for: region))
                     }
-                    .font(.footnote)
-                    Text("只调整账单图片里的文字大小；收款码和名片二维码会保持正方形清晰显示。")
+
+                    Button("全部恢复默认") {
+                        resetFontScales()
+                    }
+                    .foregroundColor(.themeAccent)
+
+                    Text("整体字号是基准，下面每个区域可在基准上单独放大或缩小；收款码和名片二维码图片尺寸不会随文字缩放。")
                         .font(.caption2)
                         .foregroundColor(.secondary)
                 }
@@ -2066,6 +2089,31 @@ struct BillTemplateSettingsView: View {
             }
             .alert("提示", isPresented: $showAlert) { Button("确定", role: .cancel) {} } message: { Text(showMsg) }
         }
+    }
+
+    private func regionBinding(for region: BillFontRegion) -> Binding<Double> {
+        switch region {
+        case .header: return $headerFontScale
+        case .greeting: return $greetingFontScale
+        case .detail: return $detailFontScale
+        case .utilityTitle: return $utilityTitleFontScale
+        case .utilityDetail: return $utilityDetailFontScale
+        case .notice: return $noticeFontScale
+        case .payment: return $paymentFontScale
+        case .contact: return $contactFontScale
+        }
+    }
+
+    private func resetFontScales() {
+        billFontScale = 1.0
+        headerFontScale = 1.0
+        greetingFontScale = 1.0
+        detailFontScale = 1.0
+        utilityTitleFontScale = 1.0
+        utilityDetailFontScale = 1.0
+        noticeFontScale = 1.0
+        paymentFontScale = 1.0
+        contactFontScale = 1.0
     }
 
     private func qrRow(_ title: String, file: Binding<String>, fallback: String, showPicker: Binding<Bool>) -> some View {
@@ -2155,6 +2203,53 @@ struct BillTemplateSettingsView: View {
             showMsg = "账单预览生成失败，请重试。"
             showAlert = true
         }
+    }
+}
+
+struct BillFontScaleRow: View {
+    let region: BillFontRegion
+    @Binding var value: Double
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 8) {
+                Text(region.title)
+                    .font(.subheadline.weight(.semibold))
+                Spacer(minLength: 8)
+                Text("\(Int((value * 100).rounded()))%")
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+                    .monospacedDigit()
+                Button("默认") {
+                    value = 1.0
+                }
+                .font(.caption2)
+                .buttonStyle(.borderless)
+                .disabled(abs(value - 1.0) < 0.001)
+            }
+
+            Text(region.descriptionText)
+                .font(.caption2)
+                .foregroundColor(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+
+            Slider(
+                value: $value,
+                in: BillFontRegion.minScale...BillFontRegion.maxScale,
+                step: 0.05
+            )
+
+            HStack {
+                Text("85%")
+                    .font(.caption2)
+                    .foregroundColor(.secondary)
+                Spacer()
+                Text("130%")
+                    .font(.caption2)
+                    .foregroundColor(.secondary)
+            }
+        }
+        .padding(.vertical, 2)
     }
 }
 

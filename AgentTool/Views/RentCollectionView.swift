@@ -2094,6 +2094,46 @@ struct UtilityPlanRow: View {
 }
 
 // MARK: - 账单模板默认值与一次性迁移
+enum BillFontRegion: String, CaseIterable, Identifiable {
+    case header
+    case greeting
+    case detail
+    case utilityTitle
+    case utilityDetail
+    case notice
+    case payment
+    case contact
+
+    var id: String { rawValue }
+    var storageKey: String { "billFontScale_\(rawValue)" }
+    var title: String {
+        switch self {
+        case .header: return "顶部标题区"
+        case .greeting: return "称呼与交租引导"
+        case .detail: return "账单明细与合计"
+        case .utilityTitle: return "水电结算标题"
+        case .utilityDetail: return "水电结算明细"
+        case .notice: return "滞纳金与落款"
+        case .payment: return "收款码区域文字"
+        case .contact: return "名片信息区域"
+        }
+    }
+    var descriptionText: String {
+        switch self {
+        case .header: return "顶部房号、房租账单标题、出账日期、顶部说明。"
+        case .greeting: return "“尊敬的房号房租客”和交租日期说明。"
+        case .detail: return "租金物业费、预存、附加费、合计金额。"
+        case .utilityTitle: return "“水电结算 / 已结算 / 待结算”标题和状态。"
+        case .utilityDetail: return "房号周期、用电、用水、预存结余等明细文字；仅有水电结算的账单显示。"
+        case .notice: return "浅黄提示条、逾期说明和“谢谢 祝商祺”。"
+        case .payment: return "支付宝/微信标题、扫码提示、商户名和经营标签。"
+        case .contact: return "名片标签、姓名、电话、微信同号、说明和扫码加微信。"
+        }
+    }
+    static let minScale: Double = 0.85
+    static let maxScale: Double = 1.30
+}
+
 enum BillTemplateConfig {
     static let defaultGreeting = "尊敬的【房号】房租客，感谢您选择我司提供的租赁服务！"
     static let oldGreeting = "尊敬的租客，感谢您选择我司提供的租赁服务！"
@@ -2114,6 +2154,9 @@ enum BillTemplateConfig {
         }
         if defaults.object(forKey: "billFontScale") == nil {
             defaults.set(defaultFontScale, forKey: "billFontScale")
+        }
+        for region in BillFontRegion.allCases where defaults.object(forKey: region.storageKey) == nil {
+            defaults.set(1.0, forKey: region.storageKey)
         }
         if defaults.object(forKey: "billWechatMerchant") == nil {
             defaults.set(defaultWechatMerchant, forKey: "billWechatMerchant")
@@ -2260,6 +2303,14 @@ struct RentBillShareView: View {
     @AppStorage("billQRAlipayFile") private var billQRAlipayFile = ""
     @AppStorage("billQRWechatFile") private var billQRWechatFile = ""
     @AppStorage("billFontScale") private var billFontScale = BillTemplateConfig.defaultFontScale
+    @AppStorage(BillFontRegion.header.storageKey) private var headerFontScale = 1.0
+    @AppStorage(BillFontRegion.greeting.storageKey) private var greetingFontScale = 1.0
+    @AppStorage(BillFontRegion.detail.storageKey) private var detailFontScale = 1.0
+    @AppStorage(BillFontRegion.utilityTitle.storageKey) private var utilityTitleFontScale = 1.0
+    @AppStorage(BillFontRegion.utilityDetail.storageKey) private var utilityDetailFontScale = 1.0
+    @AppStorage(BillFontRegion.notice.storageKey) private var noticeFontScale = 1.0
+    @AppStorage(BillFontRegion.payment.storageKey) private var paymentFontScale = 1.0
+    @AppStorage(BillFontRegion.contact.storageKey) private var contactFontScale = 1.0
     @AppStorage("billWechatMerchant") private var billWechatMerchant = BillTemplateConfig.defaultWechatMerchant
     @AppStorage("billContactTitle") private var billContactTitle = BillTemplateConfig.defaultContactTitle
     @AppStorage("billContactNote") private var billContactNote = BillTemplateConfig.defaultContactNote
@@ -2287,8 +2338,26 @@ struct RentBillShareView: View {
         CGFloat(min(1.25, max(0.9, billFontScale)))
     }
 
-    private func billFont(_ size: CGFloat, _ weight: Font.Weight = .regular) -> Font {
-        .system(size: size * fontScale, weight: weight)
+    private var regionScales: [BillFontRegion: CGFloat] {
+        [
+            .header: CGFloat(headerFontScale),
+            .greeting: CGFloat(greetingFontScale),
+            .detail: CGFloat(detailFontScale),
+            .utilityTitle: CGFloat(utilityTitleFontScale),
+            .utilityDetail: CGFloat(utilityDetailFontScale),
+            .notice: CGFloat(noticeFontScale),
+            .payment: CGFloat(paymentFontScale),
+            .contact: CGFloat(contactFontScale)
+        ]
+    }
+
+    private func regionScale(_ region: BillFontRegion) -> CGFloat {
+        let value = regionScales[region] ?? 1.0
+        return CGFloat(min(BillFontRegion.maxScale, max(BillFontRegion.minScale, value)))
+    }
+
+    private func billFont(_ size: CGFloat, _ weight: Font.Weight = .regular, region: BillFontRegion) -> Font {
+        .system(size: size * fontScale * regionScale(region), weight: weight)
     }
 
     private var issueDateText: String {
@@ -2339,7 +2408,7 @@ struct RentBillShareView: View {
             Color(hex: "EDF3F0")
 
             VStack(spacing: 0) {
-                Color.clear.frame(height: 42)
+                Color.clear.frame(height: 21)
                 heroCard
 
                 VStack(spacing: 6) {
@@ -2360,25 +2429,38 @@ struct RentBillShareView: View {
     }
 
     private var heroCard: some View {
-        VStack(alignment: .leading, spacing: 3) {
-            Text("房租账单")
-                .font(billFont(13.3, .black))
-                .foregroundColor(.white)
+        let room = property.roomNumber.trimmingCharacters(in: .whitespacesAndNewlines)
+        return VStack(alignment: .center, spacing: 3) {
+            HStack(alignment: .center, spacing: 8) {
+                if !room.isEmpty {
+                    Text(room)
+                        .font(billFont(14.7, .black, region: .header))
+                        .foregroundColor(.white)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.72)
+                }
+                Text("房租账单")
+                    .font(billFont(14.7, .black, region: .header))
+                    .foregroundColor(.white)
+            }
+            .frame(maxWidth: .infinity)
 
             HStack(spacing: 3.7) {
                 Image(systemName: "calendar")
-                    .font(billFont(9.3, .semibold))
+                    .font(billFont(9.3, .semibold, region: .header))
                 Text(issueDateText)
-                    .font(billFont(9, .semibold))
+                    .font(billFont(9, .semibold, region: .header))
             }
             .foregroundColor(.white.opacity(0.94))
+            .frame(maxWidth: .infinity)
 
             Text(billFixedTip)
-                .font(billFont(7.3, .medium))
+                .font(billFont(7.3, .medium, region: .header))
                 .foregroundColor(.white.opacity(0.86))
+                .multilineTextAlignment(.center)
                 .fixedSize(horizontal: false, vertical: true)
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
+        .frame(maxWidth: .infinity, alignment: .center)
         .padding(.horizontal, 11.3)
         .padding(.top, 8.7)
         .padding(.bottom, 9.3)
@@ -2415,14 +2497,14 @@ struct RentBillShareView: View {
                         .fill(LinearGradient(colors: [Color(hex: "12A373"), Color(hex: "0F6B4F")], startPoint: .top, endPoint: .bottom))
                         .frame(width: 2.7, height: 9.7)
                     Text("水电结算")
-                        .font(billFont(9, .black))
+                        .font(billFont(9, .black, region: .utilityTitle))
                         .foregroundColor(green900)
                 }
 
                 Spacer(minLength: 8)
 
                 Text(utility.isSettled ? "已结算" : "待结算")
-                    .font(billFont(6.3, .black))
+                    .font(billFont(6.3, .black, region: .utilityTitle))
                     .foregroundColor(Color(hex: "087A55"))
                     .padding(.horizontal, 5)
                     .padding(.vertical, 2.7)
@@ -2432,7 +2514,7 @@ struct RentBillShareView: View {
 
             ForEach(utilityLines.indices, id: \.self) { index in
                 Text(utilityLines[index])
-                    .font(billFont(8.3, index == 0 ? .black : .semibold))
+                    .font(billFont(8.3, index == 0 ? .black : .semibold, region: .utilityDetail))
                     .foregroundColor(index == 0 ? ink : Color(hex: "33423B"))
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .fixedSize(horizontal: false, vertical: true)
@@ -2448,42 +2530,57 @@ struct RentBillShareView: View {
         .clipShape(RoundedRectangle(cornerRadius: 9.3, style: .continuous))
     }
 
+    private struct BillLine: Identifiable {
+        let id = UUID()
+        let label: String
+        let value: Double
+    }
+
+    private var billLines: [BillLine] {
+        var lines: [BillLine] = [BillLine(label: "租金物业费：", value: property.rent)]
+
+        if property.prepayment != 0 {
+            lines.append(BillLine(label: "水电预存：", value: property.prepayment))
+        }
+
+        if let utility {
+            if utility.balance != 0 {
+                lines.append(BillLine(label: "预存结余：", value: utility.balance))
+            } else if utility.electricAmount != 0 || utility.waterAmount != 0 {
+                lines.append(BillLine(label: "预存结余：", value: 0))
+            }
+        }
+
+        lines.append(contentsOf: extras.map { BillLine(label: $0.name + "：", value: $0.amount) })
+        return lines
+    }
+
+    private var showsTotalCard: Bool {
+        billLines.count > 1
+    }
+
     private var billCard: some View {
         VStack(alignment: .leading, spacing: 0) {
             greetingText
-                .lineSpacing(1.8)
+                .lineSpacing(2.0)
 
             Text("\(billDuePrefix)\(dueText)\(billDueSuffix)")
-                .font(billFont(9.7, .black))
+                .font(billFont(11, .black, region: .greeting))
                 .foregroundColor(ink)
                 .fixedSize(horizontal: false, vertical: true)
-                .padding(.top, 2.7)
-                .padding(.bottom, 5)
+                .padding(.top, 3.3)
+                .padding(.bottom, 5.3)
 
-            Rectangle()
-                .fill(Color(hex: "E8F0EC"))
-                .frame(height: 0.6)
-
-            billRow("租金物业费：", property.rent)
-
-            if property.prepayment != 0 {
-                billRow("水电预存：", property.prepayment)
+            ForEach(billLines) { line in
+                billRow(line.label, line.value)
             }
 
-            if let utility, utility.balance != 0 {
-                billRow("预存结余：", utility.balance)
-            } else if let utility, utility.electricAmount != 0 || utility.waterAmount != 0 {
-                billRow("预存结余：", 0)
+            if showsTotalCard {
+                totalCard
             }
-
-            ForEach(extras) { item in
-                billRow(item.name + "：", item.amount)
-            }
-
-            totalCard
 
             Text(billLateFeeTip)
-                .font(billFont(7.8, .bold))
+                .font(billFont(7.8, .bold, region: .notice))
                 .foregroundColor(goldText)
                 .lineSpacing(1.4)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -2495,7 +2592,7 @@ struct RentBillShareView: View {
                 .padding(.top, 5.7)
 
             Text(billSign)
-                .font(billFont(9.3, .semibold))
+                .font(billFont(9.3, .semibold, region: .notice))
                 .foregroundColor(Color(hex: "26332D"))
                 .fixedSize(horizontal: false, vertical: true)
                 .padding(.top, 5)
@@ -2523,12 +2620,12 @@ struct RentBillShareView: View {
         for (index, part) in parts.enumerated() {
             if index > 0 {
                 result = result + Text(token)
-                    .font(billFont(9.7, .black))
-                    .foregroundColor(Color(hex: "0B7A57"))
+                    .font(billFont(11, .black, region: .greeting))
+                    .foregroundColor(Color(hex: "1F2B25"))
             }
             if !part.isEmpty {
                 result = result + Text(part)
-                    .font(billFont(9.7, .semibold))
+                    .font(billFont(11, .semibold, region: .greeting))
                     .foregroundColor(Color(hex: "1F2B25"))
             }
         }
@@ -2538,31 +2635,26 @@ struct RentBillShareView: View {
     private func billRow(_ label: String, _ value: Double) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 6) {
             Text(label)
-                .font(billFont(10, .semibold))
+                .font(billFont(10, .semibold, region: .detail))
                 .foregroundColor(bodyText)
                 .fixedSize(horizontal: false, vertical: true)
 
             Text("\(money(value))元")
-                .font(billFont(10.7, .black))
+                .font(billFont(10.7, .black, region: .detail))
                 .foregroundColor(red)
                 .fixedSize(horizontal: true, vertical: false)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.vertical, 4.3)
-        .overlay(alignment: .bottom) {
-            Rectangle()
-                .fill(Color(hex: "EEF4F1"))
-                .frame(height: 0.4)
-        }
+        .padding(.vertical, 2.3)
     }
 
     private var totalCard: some View {
         HStack(alignment: .firstTextBaseline, spacing: 6) {
             Text("合计：")
-                .font(billFont(11.7, .black))
+                .font(billFont(12.7, .black, region: .detail))
                 .foregroundColor(red)
             Text("\(money(total))元")
-                .font(billFont(15.3, .black))
+                .font(billFont(12.7, .black, region: .detail))
                 .foregroundColor(red)
                 .fixedSize(horizontal: true, vertical: false)
         }
@@ -2592,7 +2684,7 @@ struct RentBillShareView: View {
 
         return VStack(spacing: 0) {
             Text(title)
-                .font(billFont(12.3, .black))
+                .font(billFont(12.3, .black, region: .payment))
                 .foregroundColor(.white)
                 .lineLimit(1)
                 .minimumScaleFactor(0.78)
@@ -2604,20 +2696,20 @@ struct RentBillShareView: View {
 
                 if isAlipay {
                     Text("打开支付宝[扫一扫]")
-                        .font(billFont(7.7, .heavy))
+                        .font(billFont(7.7, .heavy, region: .payment))
                         .foregroundColor(Color(hex: "1777FF"))
                         .lineLimit(1)
                         .minimumScaleFactor(0.75)
                 } else {
                     HStack(spacing: 3) {
                         Text(merchantName)
-                            .font(billFont(7.7, .bold))
+                            .font(billFont(7.7, .bold, region: .payment))
                             .foregroundColor(Color(hex: "374151"))
                             .lineLimit(1)
                             .minimumScaleFactor(0.65)
 
                         Text("经营")
-                            .font(billFont(5.7, .black))
+                            .font(billFont(5.7, .black, region: .payment))
                             .foregroundColor(.white)
                             .padding(.horizontal, 4)
                             .padding(.vertical, 1.2)
@@ -2652,7 +2744,7 @@ struct RentBillShareView: View {
                     RoundedRectangle(cornerRadius: 5, style: .continuous)
                         .fill(Color(hex: "F3F6F5"))
                     Image(systemName: "qrcode")
-                        .font(billFont(24, .semibold))
+                        .font(billFont(24, .semibold, region: .payment))
                         .foregroundColor(Color(hex: "9BB7AC"))
                 }
             }
@@ -2666,7 +2758,7 @@ struct RentBillShareView: View {
 
         return HStack(alignment: .center, spacing: 6.7) {
             Text(String(name.prefix(1)))
-                .font(billFont(11.7, .black))
+                .font(billFont(11.7, .black, region: .contact))
                 .foregroundColor(.white)
                 .frame(width: 24, height: 24)
                 .background(
@@ -2678,14 +2770,14 @@ struct RentBillShareView: View {
 
             VStack(alignment: .leading, spacing: 2.3) {
                 Text(billContactTitle)
-                    .font(billFont(6.3, .black))
+                    .font(billFont(7.3, .black, region: .contact))
                     .foregroundColor(Color(hex: "0B8A61"))
                     .lineLimit(2)
                     .minimumScaleFactor(0.75)
 
                 HStack(alignment: .center, spacing: 4) {
                     Text(name)
-                        .font(billFont(12.7, .black))
+                        .font(billFont(14, .black, region: .contact))
                         .foregroundColor(Color(hex: "14231D"))
                         .lineLimit(1)
                         .minimumScaleFactor(0.6)
@@ -2693,17 +2785,17 @@ struct RentBillShareView: View {
                     if !phone.isEmpty {
                         HStack(spacing: 2.3) {
                             Image(systemName: "phone.fill")
-                                .font(billFont(6.3, .semibold))
+                                .font(billFont(7, .semibold, region: .contact))
                                 .foregroundColor(Color(hex: "0B8A61"))
                             Text(phone)
-                                .font(billFont(9.7, .black))
+                                .font(billFont(11, .black, region: .contact))
                                 .foregroundColor(Color(hex: "17251F"))
                                 .lineLimit(1)
                                 .minimumScaleFactor(0.6)
                         }
 
                         Text("微信同号")
-                            .font(billFont(5.7, .black))
+                            .font(billFont(6.3, .black, region: .contact))
                             .foregroundColor(Color(hex: "087A55"))
                             .padding(.horizontal, 4)
                             .padding(.vertical, 1.4)
@@ -2716,7 +2808,7 @@ struct RentBillShareView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
 
                 Text(billContactNote)
-                    .font(billFont(7, .medium))
+                    .font(billFont(8, .medium, region: .contact))
                     .foregroundColor(Color(hex: "68786F"))
                     .fixedSize(horizontal: false, vertical: true)
             }
@@ -2746,7 +2838,7 @@ struct RentBillShareView: View {
                         .padding(3)
                 } else {
                     Image(systemName: "qrcode")
-                        .font(billFont(16, .semibold))
+                        .font(billFont(16, .semibold, region: .contact))
                         .foregroundColor(Color(hex: "9BB7AC"))
                 }
             }
@@ -2754,7 +2846,7 @@ struct RentBillShareView: View {
             .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).stroke(Color(hex: "E0ECE7"), lineWidth: 0.5))
 
             Text(qr == nil ? "未设置" : "扫码加微信")
-                .font(billFont(6, .black))
+                .font(billFont(6.3, .black, region: .contact))
                 .foregroundColor(Color(hex: "0B7A57"))
                 .lineLimit(1)
         }
