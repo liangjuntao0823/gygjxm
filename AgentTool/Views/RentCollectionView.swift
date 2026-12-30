@@ -1015,7 +1015,8 @@ struct PropertyDetailView: View {
             return $0.month < $1.month
         }
         rentRows = sorted.map {
-            RentMonthRowData(id: $0.id, year: $0.year, month: $0.month, amount: $0.amount, isPaid: $0.isPaid)
+            RentMonthRowData(id: $0.id, year: $0.year, month: $0.month, amount: $0.amount,
+                             isPaid: $0.isPaid, paymentSummary: $0.paymentSummary)
         }
     }
 
@@ -1029,7 +1030,8 @@ struct PropertyDetailView: View {
         guard let index = rentRows.firstIndex(where: { $0.id == id }) else { return }
         let old = rentRows[index]
         rentRows[index] = RentMonthRowData(id: old.id, year: old.year, month: old.month,
-                                           amount: amount ?? old.amount, isPaid: isPaid ?? old.isPaid)
+                                           amount: amount ?? old.amount, isPaid: isPaid ?? old.isPaid,
+                                           paymentSummary: old.paymentSummary)
     }
 
     /// 打勾 / 取消打勾：只写这一条的标量字段
@@ -1227,7 +1229,19 @@ struct PropertyDetailView: View {
             }
                         .sheet(isPresented: $showShareSheet) { if let image = shareImage { StableShareView(image: image, onComplete: { showShareSheet = false }) } }
             .sheet(isPresented:$showUtilitySheet){UtilityView(presetProperty:property, onWriteSuccess:{ dataRefreshID = UUID() })}
-            .confirmationDialog("选择账单月份",isPresented:$showBillMonths,titleVisibility:.visible){ForEach(rentRows,id:\.id){r in Button("\(r.year)年\(r.month)月"){if let rec=rentRecord(id:r.id){pendingBill=rec;extraItems=[];extraName="";extraAmount="";showExtraChoice=true}}};Button("取消",role:.cancel){}}
+            .sheet(isPresented: $showBillMonths) {
+                BillMonthPickerView(rows: rentRows) { row in
+                    showBillMonths = false
+                    guard let rec = rentRecord(id: row.id) else { return }
+                    pendingBill = rec
+                    extraItems = []
+                    extraName = ""
+                    extraAmount = ""
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
+                        showExtraChoice = true
+                    }
+                }
+            }
             .confirmationDialog("是否添加附加费用",isPresented:$showExtraChoice,titleVisibility:.visible){Button("有"){extraFormToken=ExtraFormToken()};Button("无"){if let r=pendingBill{makeBill(r)}};Button("取消",role:.cancel){}}
             .sheet(item:$extraFormToken){_ in BillExtraForm(items:$extraItems,name:$extraName,amount:$extraAmount){extraFormToken=nil;DispatchQueue.main.asyncAfter(deadline:.now()+0.2){if let r=pendingBill{makeBill(r)}}}}
             .sheet(isPresented:$showEditProperty){AddPropertyView(property:property)}
@@ -1301,6 +1315,7 @@ struct RentMonthRowData: Identifiable {
     let month: Int
     let amount: Double
     let isPaid: Bool
+    let paymentSummary: String
 }
 
 struct MonthRentRow: View {
@@ -1326,14 +1341,27 @@ struct MonthRentRow: View {
     private var isPaid: Bool { row.isPaid }
 
     var body: some View {
-        HStack {
-            Text(label).foregroundColor(.themeText).frame(width: 135, alignment: .leading).lineLimit(1).minimumScaleFactor(0.6)
-            Spacer()
+        HStack(spacing: 6) {
+            Text(label)
+                .font(.system(size: 15, weight: .medium))
+                .foregroundColor(.themeText)
+                .frame(width: 112, alignment: .leading)
+                .lineLimit(1)
+                .minimumScaleFactor(0.65)
+
+            Text(row.paymentSummary)
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundColor(.themeAccentDark)
+                .lineLimit(1)
+                .minimumScaleFactor(0.7)
+                .frame(maxWidth: .infinity, alignment: .center)
+
             TextField("金额", text: $amountText)
                 .keyboardType(.decimalPad)
                 .multilineTextAlignment(.trailing)
+                .font(.system(size: 15, weight: .medium))
                 .foregroundColor(.themeText)
-                .frame(width: 90)
+                .frame(width: 66)
                 .disabled(isPaid)
                 .opacity(isPaid ? 0.55 : 1)
                 .onChange(of: amountText) { _, _ in
@@ -1341,7 +1369,9 @@ struct MonthRentRow: View {
                     guard value != row.amount else { return }
                     onAmountChange(value)
                 }
-            Text("元").foregroundColor(.themeText3)
+            Text("元")
+                .font(.system(size: 13))
+                .foregroundColor(.themeText3)
             Button {
                 if isPaid {
                     onUncheckRequest()
@@ -1355,6 +1385,56 @@ struct MonthRentRow: View {
             }
             .buttonStyle(.plain)
         }
+    }
+}
+
+// MARK: - 账单月份选择弹窗
+struct BillMonthPickerView: View {
+    let rows: [RentMonthRowData]
+    let onSelect: (RentMonthRowData) -> Void
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(spacing: 12) {
+                    ForEach(rows) { row in
+                        Button {
+                            onSelect(row)
+                        } label: {
+                            HStack(spacing: 10) {
+                                Text("\(row.year)年\(row.month)月")
+                                    .font(.system(size: 17, weight: .semibold))
+                                if row.isPaid {
+                                    Text("（已收）")
+                                        .font(.system(size: 15, weight: .bold))
+                                }
+                                Spacer()
+                                Image(systemName: row.isPaid ? "checkmark.circle.fill" : "circle")
+                                    .font(.system(size: 20))
+                            }
+                            .foregroundColor(row.isPaid ? .themeAccentDark : .themeAccent)
+                            .padding(.horizontal, 18)
+                            .padding(.vertical, 15)
+                            .background(row.isPaid ? Color.themeAccentWeak : Color(hex: "E7E7EA"))
+                            .cornerRadius(16)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("\(row.year)年\(row.month)月\(row.isPaid ? "已收" : "未收")")
+                    }
+                }
+                .padding(16)
+            }
+            .background(Color.themeBg)
+            .navigationTitle("选择账单月份")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("取消") { dismiss() }
+                }
+            }
+        }
+        .presentationDetents([.medium, .large])
     }
 }
 

@@ -50,6 +50,7 @@ struct DashboardView: View {
     @State private var quickCollectReminder: RentReminder?
     /// v1.98：快捷收租保存失败提示（修复"点收保存无效"无任何提示的问题）
     @State private var collectErrorText: String?
+    @State private var billSentErrorText: String?
     @State private var payErrorText: String?
     @State private var quickCollectRent = ""
     // 包租快捷付租
@@ -287,7 +288,8 @@ struct DashboardView: View {
                     isOverdue: isOverdue,
                     overdueDays: overdueDays,
                     needUtility: needUtilitySettlement,
-                    utilitySettled: utilitySettled
+                    utilitySettled: utilitySettled,
+                    billSent: target.isBillSent
                 ))
             }
         }
@@ -397,19 +399,24 @@ struct DashboardView: View {
     // 否则 SwiftData 保存抛异常被 try? 吞掉、界面无提示；②跨月根因：提醒列表显示的是"下一应收期"
     // （1号交租、提前几天就出现 11 月应交），原代码却写当前月（10 月）的记录，10 月已收时被覆盖、
     // 11 月记录根本没写——现按提醒携带的应收期 year/month 写入）
-    private func saveQuickCollect(property: Property, year: Int, month: Int) -> Bool {
+    private func saveQuickCollect(property: Property, year: Int, month: Int, paymentItems: [RentPaymentItem]) -> Bool {
         collectErrorText = nil // 重试时清空上次错误
 
         // 1. 添加/更新应收期（year/month）的月度收租记录
         let rentAmount = Double(quickCollectRent) ?? property.rent
+        let paymentMethod = paymentItems.count > 1 ? "组合" : (paymentItems.first?.method ?? "")
         // 检查该应收期是否已有记录，有则更新，无则新增
         if let existing = property.monthlyRentRecords.first(where: { $0.year == year && $0.month == month }) {
             existing.amount = rentAmount
             existing.isPaid = true
             existing.paidDate = Date()
+            existing.paymentMethod = paymentMethod
+            existing.paymentItems = paymentItems
         } else {
             let record = RentMonthRecord(year: year, month: month, amount: rentAmount, isPaid: true)
             record.paidDate = Date()
+            record.paymentMethod = paymentMethod
+            record.paymentItems = paymentItems
             modelContext.insert(record)
             property.monthlyRentRecords.append(record)
         }
@@ -424,6 +431,26 @@ struct DashboardView: View {
         refreshDashboard()
         quickCollectReminder = nil
         return true
+    }
+
+    /// 工作台“已发账单”圆圈：只写当月收租记录上的标记，不改变 isPaid，也不移除未收租提醒。
+    private func toggleBillSent(for reminder: RentReminder) {
+        billSentErrorText = nil
+        guard let record = reminder.property.monthlyRentRecords.first(where: {
+            $0.year == reminder.year && $0.month == reminder.month
+        }) else {
+            billSentErrorText = "未找到该应收期的收租记录，无法标记"
+            return
+        }
+        record.billSent = !record.isBillSent
+        do {
+            try modelContext.save()
+        } catch {
+            record.billSent = reminder.billSent
+            billSentErrorText = "标记保存失败：\(error.localizedDescription)"
+            return
+        }
+        refreshDashboard()
     }
 
     // 计算距离到期的天数
@@ -720,7 +747,7 @@ struct DashboardView: View {
                 .padding(.horizontal)
 
                 DashboardTodoSection(todos: todos, isCollapsed: $todosCollapsed, completingTodo: $completingTodo, editingTodo: $editingTodo, showAllTodos: $showAllTodos, modelContext: modelContext)
-                DashboardRentSection(reminders: rentReminders, isCollapsed: $rentReminderCollapsed, quickCollectReminder: $quickCollectReminder, quickCollectRent: $quickCollectRent, viewingProperty: $viewingProperty)
+                DashboardRentSection(reminders: rentReminders, isCollapsed: $rentReminderCollapsed, quickCollectReminder: $quickCollectReminder, quickCollectRent: $quickCollectRent, viewingProperty: $viewingProperty, onToggleBillSent: toggleBillSent)
                 DashboardPayoutSection(reminders: payoutReminders, isCollapsed: $payoutReminderCollapsed, quickPayPayout: $quickPayPayout, quickPayAmount: $quickPayAmount, quickPayMonth: $quickPayMonth, quickPayRecordMonth: $quickPayRecordMonth, viewingPayout: $viewingPayout)
                 DashboardExpirySection(properties: stats?.expiringSoon ?? [], isCollapsed: $expiryCollapsed, viewingProperty: $viewingProperty, renewingProperty: $renewingProperty)
 
@@ -857,8 +884,8 @@ struct DashboardView: View {
         .sheet(item: $quickCollectReminder) { reminder in
             QuickCollectSheet(property: reminder.property,
                               year: reminder.year, month: reminder.month,
-                              rentText: $quickCollectRent, errorText: $collectErrorText, onSave: {
-                saveQuickCollect(property: reminder.property, year: reminder.year, month: reminder.month)
+                              rentText: $quickCollectRent, errorText: $collectErrorText, onSave: { items in
+                saveQuickCollect(property: reminder.property, year: reminder.year, month: reminder.month, paymentItems: items)
             })
         }
         // v1.98：快捷收租保存失败提示（失败时弹窗不关闭，修正后可重试）
@@ -866,6 +893,11 @@ struct DashboardView: View {
             Button("好", role: .cancel) { collectErrorText = nil }
         } message: {
             Text(collectErrorText ?? "")
+        }
+        .alert("标记失败", isPresented: Binding(get: { billSentErrorText != nil }, set: { if !$0 { billSentErrorText = nil } })) {
+            Button("好", role: .cancel) { billSentErrorText = nil }
+        } message: {
+            Text(billSentErrorText ?? "")
         }
         .sheet(item: $quickPayPayout) { payout in
             QuickPaySheet(payout: payout, amountText: $quickPayAmount, payMonth: quickPayMonth, recordMonth: quickPayRecordMonth, errorText: $payErrorText, onSave: {
@@ -1031,22 +1063,43 @@ private struct DashboardTodoSection: View {
 private struct DashboardRentSection: View {
     let reminders: [RentReminder]; @Binding var isCollapsed: Bool
     @Binding var quickCollectReminder: RentReminder?; @Binding var quickCollectRent: String; @Binding var viewingProperty: Property?
+    let onToggleBillSent: (RentReminder) -> Void
 
     var body: some View {
         DashboardSectionCard(title: "未收租提醒", subtitle: "\(reminders.count)套", isCollapsed: $isCollapsed) {
             ForEach(reminders) { reminder in
-                HStack(spacing: 10) {
+                HStack(spacing: 8) {
+                    Button {
+                        onToggleBillSent(reminder)
+                    } label: {
+                        Image(systemName: reminder.billSent ? "checkmark.circle.fill" : "circle")
+                            .font(.system(size: 22, weight: .regular))
+                            .foregroundColor(reminder.billSent ? .themeAccent : .themeText3)
+                            .frame(width: 26, height: 36)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(reminder.billSent ? "取消已发账单标记" : "标记账单已发给租客")
+
                     VStack(spacing: 2) { Text("\(reminder.dueDay)").font(.system(size: 18, weight: .bold)); Text("号交租").font(.system(size: 10)) }
-                        .frame(width: 44).padding(.vertical, 6).background(reminder.isOverdue ? Color(hex: "FDF0F0") : Color(hex: "FBF1DE")).cornerRadius(8)
+                        .frame(width: 44).padding(.vertical, 6)
+                        .background(reminder.billSent ? Color(hex: "E2E2E5") : (reminder.isOverdue ? Color(hex: "FDF0F0") : Color(hex: "FBF1DE")))
+                        .cornerRadius(8)
                     VStack(alignment: .leading, spacing: 3) { Text(reminder.roomNumber).font(.system(size: 16, weight: .bold)); Text("房东: \(reminder.landlord)").font(.system(size: 13, weight: .bold)).foregroundColor(.themeText2) }
-                    Spacer()
+                    Spacer(minLength: 4)
                     VStack(alignment: .trailing, spacing: 3) {
                         Text(verbatim: "¥\(Int(reminder.amount))").font(.system(size: 14, weight: .bold))
                         if reminder.needUtility { Text("✅需结算水电").font(.system(size: 11, weight: .semibold)).foregroundColor(.themeAmber) }
                     }
                     Button("收") { quickCollectReminder = reminder; quickCollectRent = String(Int(reminder.amount)) }
                         .font(.system(size: 13, weight: .semibold)).foregroundColor(.white).frame(width: 36, height: 36).background(Circle().fill(Color.themeAccent))
-                }.contentShape(Rectangle()).onTapGesture { viewingProperty = reminder.property }
+                }
+                .padding(.horizontal, 8)
+                .padding(.vertical, 6)
+                .background(reminder.billSent ? Color(hex: "F0F0F2") : Color.clear)
+                .cornerRadius(10)
+                .contentShape(Rectangle())
+                .onTapGesture { viewingProperty = reminder.property }
             }
         }
     }
@@ -1122,6 +1175,7 @@ struct RentReminder: Identifiable {
     let overdueDays: Int
     let needUtility: Bool
     let utilitySettled: Bool
+    let billSent: Bool
 }
 
 // MARK: - 包租房付租提醒模型
@@ -1274,44 +1328,306 @@ struct QuickCollectSheet: View {
     @Binding var rentText: String
     /// v1.98：保存失败原因回显在弹窗内（红字），无论系统 alert 是否被遮挡都可见
     @Binding var errorText: String?
-    /// v1.98：返回 true=保存成功才关闭弹窗；false=保存失败保留弹窗可重试
-    let onSave: () -> Bool
+    /// 返回 true=保存成功才关闭弹窗；false=保存失败保留弹窗可重试
+    let onSave: ([RentPaymentItem]) -> Bool
+
+    private enum PaymentStep { case method, combo }
+    private let paymentMethods = ["微信", "支付宝", "现金"]
+    @State private var showPaymentPicker = false
+    @State private var paymentStep: PaymentStep = .method
+    @State private var selectedMethods: Set<String> = []
+    @State private var comboAmounts: [String: String] = [:]
+    @State private var comboError: String?
+
+    private var rentAmount: Double { Double(rentText) ?? 0 }
+    private var comboTotal: Double {
+        paymentMethods
+            .filter { selectedMethods.contains($0) }
+            .compactMap { Double(comboAmounts[$0] ?? "") }
+            .reduce(0, +)
+    }
+    private var comboTotalMatches: Bool {
+        abs(comboTotal - rentAmount) <= 0.01
+    }
 
     var body: some View {
         NavigationStack {
-            Form {
-                Section("房源信息") {
-                    LabeledContent("房号", value: property.roomNumber)
-                    LabeledContent("房东", value: property.landlord)
-                    LabeledContent("应收期", value: "\(year)年\(month)月")
-                }
-                Section("收租金额") {
-                    TextField("实收租金", text: $rentText)
-                        .keyboardType(.decimalPad)
-                    if let errorText {
-                        Text(errorText)
-                            .font(.system(size: 12, weight: .medium))
-                            .foregroundColor(.red)
+            ZStack {
+                Form {
+                    Section("房源信息") {
+                        LabeledContent("房号", value: property.roomNumber)
+                        LabeledContent("房东", value: property.landlord)
+                        LabeledContent("应收期", value: "\(year)年\(month)月")
+                    }
+                    Section("收租金额") {
+                        TextField("实收租金", text: $rentText)
+                            .keyboardType(.decimalPad)
+                        if let errorText {
+                            Text(errorText)
+                                .font(.system(size: 12, weight: .medium))
+                                .foregroundColor(.red)
+                        }
                     }
                 }
+                .scrollContentBackground(.hidden)
+                .background(Color.themeBg)
+                .labeledContentStyle(DetailLabeledContentStyle())
+
+                if showPaymentPicker {
+                    paymentPickerOverlay
+                }
             }
-            .scrollContentBackground(.hidden)
-            .background(Color.themeBg)
-            .labeledContentStyle(DetailLabeledContentStyle())
             .navigationTitle("快捷收租")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("取消") { dismiss() }
+                        .disabled(showPaymentPicker)
+                }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("保存") {
-                        // v1.98：保存成功才关弹窗；失败保留弹窗（父级弹错误提示）
-                        if onSave() { dismiss() }
-                    }
-                    .foregroundColor(.themeAccent)
+                    Button("保存") { preparePaymentSelection() }
+                        .foregroundColor(.themeAccent)
+                        .disabled(showPaymentPicker)
                 }
             }
+            .onAppear {
+                showPaymentPicker = false
+                paymentStep = .method
+                selectedMethods = []
+                comboAmounts = [:]
+                comboError = nil
+            }
         }
-        .presentationDetents([.height(360)])
+        .presentationDetents([.medium, .large])
+    }
+
+    private var paymentPickerOverlay: some View {
+        ZStack {
+            Color.black.opacity(0.28)
+                .ignoresSafeArea()
+                .onTapGesture {
+                    withAnimation(.easeOut(duration: 0.18)) { showPaymentPicker = false }
+                }
+
+            ScrollView {
+                VStack(spacing: 16) {
+                    if paymentStep == .method {
+                        methodPickerCard
+                    } else {
+                        comboPickerCard
+                    }
+                }
+                .padding(.vertical, 24)
+            }
+            .scrollIndicators(.hidden)
+        }
+        .transition(.opacity)
+    }
+
+    private var methodPickerCard: some View {
+        VStack(spacing: 16) {
+            VStack(spacing: 6) {
+                Text("选择收款方式")
+                    .font(.system(size: 18, weight: .bold))
+                    .foregroundColor(.themeText)
+                Text("\(year)年\(month)月 · 实收 ¥\(RentPaymentFormatter.amountText(rentAmount))")
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundColor(.themeText2)
+            }
+
+            LazyVGrid(columns: [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)], spacing: 12) {
+                paymentMethodButton("微信", color: Color(hex: "07C160")) { chooseSingleMethod("微信") }
+                paymentMethodButton("支付宝", color: Color(hex: "1677FF")) { chooseSingleMethod("支付宝") }
+                paymentMethodButton("现金", color: Color(hex: "E09A2F")) { chooseSingleMethod("现金") }
+                paymentMethodButton("组合", color: .themeAccent) {
+                    paymentStep = .combo
+                    comboError = nil
+                }
+            }
+
+            Button("取消") {
+                withAnimation(.easeOut(duration: 0.18)) { showPaymentPicker = false }
+            }
+            .font(.system(size: 15, weight: .semibold))
+            .foregroundColor(.themeText2)
+            .frame(maxWidth: .infinity)
+            .frame(height: 42)
+        }
+        .padding(20)
+        .background(Color.white)
+        .cornerRadius(20)
+        .padding(.horizontal, 24)
+    }
+
+    private var comboPickerCard: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack {
+                Button {
+                    paymentStep = .method
+                    comboError = nil
+                } label: {
+                    Label("返回", systemImage: "chevron.left")
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundColor(.themeAccent)
+                }
+                .buttonStyle(.plain)
+                Spacer()
+                Text("组合收款")
+                    .font(.system(size: 18, weight: .bold))
+                    .foregroundColor(.themeText)
+                Spacer()
+                Button("取消") {
+                    withAnimation(.easeOut(duration: 0.18)) { showPaymentPicker = false }
+                }
+                .font(.system(size: 14, weight: .semibold))
+                .foregroundColor(.themeText2)
+            }
+
+            ForEach(paymentMethods, id: \.self) { method in
+                let selected = selectedMethods.contains(method)
+                HStack(spacing: 10) {
+                    Button {
+                        toggleMethod(method)
+                    } label: {
+                        Image(systemName: selected ? "checkmark.circle.fill" : "circle")
+                            .font(.system(size: 22))
+                            .foregroundColor(selected ? .themeAccent : .themeText3)
+                    }
+                    .buttonStyle(.plain)
+                    Text(method)
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundColor(.themeText)
+                    Spacer(minLength: 8)
+                    TextField("金额", text: Binding(
+                        get: { comboAmounts[method] ?? "" },
+                        set: {
+                            comboAmounts[method] = $0
+                            comboError = nil
+                        }
+                    ))
+                    .keyboardType(.decimalPad)
+                    .multilineTextAlignment(.trailing)
+                    .frame(width: 88)
+                    .disabled(!selected)
+                    .opacity(selected ? 1 : 0.45)
+                    Text("元")
+                        .font(.system(size: 13))
+                        .foregroundColor(.themeText3)
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 10)
+                .background(selected ? Color.themeAccentWeak : Color(hex: "F3F3F5"))
+                .cornerRadius(12)
+            }
+
+            HStack(spacing: 8) {
+                Text("已填合计")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundColor(.themeText2)
+                Spacer()
+                Text("¥\(RentPaymentFormatter.amountText(comboTotal)) / 应收 ¥\(RentPaymentFormatter.amountText(rentAmount))")
+                    .font(.system(size: 13, weight: .bold))
+                    .foregroundColor(comboTotalMatches ? .themeAccentDark : .themeAmber)
+            }
+
+            if let comboError {
+                Text(comboError)
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundColor(.red)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+
+            Button {
+                confirmComboPayment()
+            } label: {
+                Text("确认组合收款")
+                    .font(.system(size: 16, weight: .bold))
+                    .foregroundColor(.white)
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 46)
+                    .background(Color.themeAccent)
+                    .cornerRadius(14)
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(18)
+        .background(Color.white)
+        .cornerRadius(20)
+        .padding(.horizontal, 20)
+    }
+
+    private func paymentMethodButton(_ title: String, color: Color, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
+                .font(.system(size: 16, weight: .bold))
+                .foregroundColor(.white)
+                .frame(maxWidth: .infinity)
+                .frame(height: 50)
+                .background(color)
+                .cornerRadius(14)
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func preparePaymentSelection() {
+        guard rentAmount > 0 else {
+            errorText = "请输入正确的实收金额"
+            return
+        }
+        errorText = nil
+        comboError = nil
+        paymentStep = .method
+        withAnimation(.easeOut(duration: 0.18)) { showPaymentPicker = true }
+    }
+
+    private func chooseSingleMethod(_ method: String) {
+        completePayment([RentPaymentItem(method: method, amount: rentAmount)])
+    }
+
+    private func toggleMethod(_ method: String) {
+        if selectedMethods.contains(method) {
+            selectedMethods.remove(method)
+            comboAmounts[method] = nil
+        } else {
+            selectedMethods.insert(method)
+            if comboAmounts[method]?.isEmpty ?? true {
+                comboAmounts[method] = rentText
+            }
+        }
+        comboError = nil
+    }
+
+    private func confirmComboPayment() {
+        let chosen = paymentMethods.filter { selectedMethods.contains($0) }
+        guard chosen.count >= 2 else {
+            comboError = "组合收款请至少勾选两种方式"
+            return
+        }
+
+        var items: [RentPaymentItem] = []
+        for method in chosen {
+            guard let text = comboAmounts[method], let value = Double(text), value > 0 else {
+                comboError = "请填写\(method)的收款金额"
+                return
+            }
+            items.append(RentPaymentItem(method: method, amount: value))
+        }
+
+        let sum = items.reduce(0.0) { $0 + $1.amount }
+        guard abs(sum - rentAmount) <= 0.01 else {
+            comboError = "组合金额合计需等于实收金额 \(RentPaymentFormatter.amountText(rentAmount)) 元"
+            return
+        }
+        completePayment(items)
+    }
+
+    private func completePayment(_ items: [RentPaymentItem]) {
+        let succeeded = onSave(items)
+        if succeeded {
+            dismiss()
+        } else {
+            withAnimation(.easeOut(duration: 0.18)) { showPaymentPicker = false }
+        }
     }
 }
 

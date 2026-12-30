@@ -35,6 +35,22 @@ class DataBackupManager {
         dict["backupType"] = type
     }
 
+    private func rentRecordBackupDict(_ record: RentMonthRecord) -> [String: Any] {
+        [
+            "id": record.id.uuidString,
+            "year": record.year,
+            "month": record.month,
+            "amount": record.amount,
+            "isPaid": record.isPaid,
+            "paidDate": record.paidDate.map { isoFormatter.string(from: $0) } as Any,
+            "billSent": record.billSent ?? false,
+            "paymentMethod": record.paymentMethod ?? "",
+            "paymentItems": record.paymentItems.map {
+                ["method": $0.method, "amount": $0.amount]
+            }
+        ]
+    }
+
     private func parseDate(_ str: String?) -> Date? {
         guard let s = str, !s.isEmpty else { return nil }
         if let d = isoFormatter.date(from: s) { return d }
@@ -268,7 +284,7 @@ class DataBackupManager {
                 "isDeleted": prop.isDeleted,
                 "deletedAt": prop.deletedAt.map { isoFormatter.string(from: $0) } as Any,
                 "createdAt": isoFormatter.string(from: prop.createdAt),
-                "monthlyRentRecords": prop.monthlyRentRecords.map { ["id": $0.id.uuidString, "year": $0.year, "month": $0.month, "amount": $0.amount, "isPaid": $0.isPaid, "paidDate": $0.paidDate.map { isoFormatter.string(from: $0) } as Any] },
+                "monthlyRentRecords": prop.monthlyRentRecords.map { rentRecordBackupDict($0) },
                 "quarterlyUtilityRecords": prop.quarterlyUtilityRecords.map { ["id": $0.id.uuidString, "quarter": $0.quarter, "electricAmount": $0.electricAmount, "waterAmount": $0.waterAmount, "isSettled": $0.isSettled] },
                 "utilitySettlementFrequency": prop.utilitySettlementFrequency,
                 "utilitySettlementRecords": prop.utilitySettlementRecords.map { ["id":$0.id.uuidString,"year":$0.year,"period":$0.period,"frequency":$0.frequency,"electricAmount":$0.electricAmount,"waterAmount":$0.waterAmount,"balance":$0.balance,"isSettled":$0.isSettled,"statement":$0.statement,"settledAt":$0.settledAt.map{isoFormatter.string(from:$0)} as Any,"dueDate":$0.dueDate.map{isoFormatter.string(from:$0)} as Any] }
@@ -462,6 +478,15 @@ class DataBackupManager {
                     for m in (p["monthlyRentRecords"] as? [[String: Any]]) ?? [] {
                         let rec = RentMonthRecord(id: UUID(uuidString: strVal(m["id"])) ?? UUID(), year: intVal(m["year"]), month: intVal(m["month"]), amount: dbl(m["amount"]), isPaid: m["isPaid"] as? Bool ?? false)
                         rec.paidDate = parseDate(m["paidDate"] as? String)
+                        rec.billSent = m["billSent"] as? Bool ?? false
+                        let importedPaymentMethod = strVal(m["paymentMethod"])
+                        rec.paymentMethod = importedPaymentMethod.isEmpty ? nil : importedPaymentMethod
+                        if let paymentItems = m["paymentItems"] as? [[String: Any]] {
+                            rec.paymentItems = paymentItems.compactMap { item in
+                                guard let method = item["method"] as? String, !method.isEmpty else { return nil }
+                                return RentPaymentItem(method: method, amount: dbl(item["amount"]))
+                            }
+                        }
                         importContext.insert(rec)
                         prop.monthlyRentRecords.append(rec)
                     }
@@ -578,7 +603,7 @@ class DataBackupManager {
         dict["incomes"] = []
         dict["expenses"] = []
         dict["properties"] = properties.map { prop in
-            ["id":prop.id.uuidString,"roomNumber":prop.roomNumber,"landlord":prop.landlord,"unitType":prop.unitType,"rent":prop.rent,"deposit":prop.deposit,"prepayment":prop.prepayment,"leaseStart":prop.leaseStart,"leaseEnd":prop.leaseEnd,"leaseDuration":prop.leaseDuration,"rentDueDay":prop.rentDueDay,"waterMeterBase":prop.waterMeterBase,"electricMeterBase":prop.electricMeterBase,"propertyType":prop.propertyType,"notes":prop.notes,"isTerminated":prop.isTerminated,"terminationDate":prop.terminationDate.map{isoFormatter.string(from:$0)} as Any,"terminationReason":prop.terminationReason,"depositRefundStatus":prop.depositRefundStatus,"roomDamageStatus":prop.roomDamageStatus,"utilitySettlementStatus":prop.utilitySettlementStatus,"terminationPerson":prop.terminationPerson,"terminationPhone":prop.terminationPhone,"createdAt":isoFormatter.string(from:prop.createdAt),"utilitySettlementFrequency":prop.utilitySettlementFrequency,"monthlyRentRecords":prop.monthlyRentRecords.map{["id":$0.id.uuidString,"year":$0.year,"month":$0.month,"amount":$0.amount,"isPaid":$0.isPaid,"paidDate":$0.paidDate.map{isoFormatter.string(from:$0)} as Any]},"quarterlyUtilityRecords":prop.quarterlyUtilityRecords.map{["id":$0.id.uuidString,"quarter":$0.quarter,"electricAmount":$0.electricAmount,"waterAmount":$0.waterAmount,"isSettled":$0.isSettled]},"utilitySettlementRecords":prop.utilitySettlementRecords.map{["id":$0.id.uuidString,"year":$0.year,"period":$0.period,"frequency":$0.frequency,"electricAmount":$0.electricAmount,"waterAmount":$0.waterAmount,"balance":$0.balance,"isSettled":$0.isSettled,"statement":$0.statement,"settledAt":$0.settledAt.map{isoFormatter.string(from:$0)} as Any,"dueDate":$0.dueDate.map{isoFormatter.string(from:$0)} as Any]}]
+            ["id":prop.id.uuidString,"roomNumber":prop.roomNumber,"landlord":prop.landlord,"unitType":prop.unitType,"rent":prop.rent,"deposit":prop.deposit,"prepayment":prop.prepayment,"leaseStart":prop.leaseStart,"leaseEnd":prop.leaseEnd,"leaseDuration":prop.leaseDuration,"rentDueDay":prop.rentDueDay,"waterMeterBase":prop.waterMeterBase,"electricMeterBase":prop.electricMeterBase,"propertyType":prop.propertyType,"notes":prop.notes,"isTerminated":prop.isTerminated,"terminationDate":prop.terminationDate.map{isoFormatter.string(from:$0)} as Any,"terminationReason":prop.terminationReason,"depositRefundStatus":prop.depositRefundStatus,"roomDamageStatus":prop.roomDamageStatus,"utilitySettlementStatus":prop.utilitySettlementStatus,"terminationPerson":prop.terminationPerson,"terminationPhone":prop.terminationPhone,"createdAt":isoFormatter.string(from:prop.createdAt),"utilitySettlementFrequency":prop.utilitySettlementFrequency,"monthlyRentRecords":prop.monthlyRentRecords.map{rentRecordBackupDict($0)},"quarterlyUtilityRecords":prop.quarterlyUtilityRecords.map{["id":$0.id.uuidString,"quarter":$0.quarter,"electricAmount":$0.electricAmount,"waterAmount":$0.waterAmount,"isSettled":$0.isSettled]},"utilitySettlementRecords":prop.utilitySettlementRecords.map{["id":$0.id.uuidString,"year":$0.year,"period":$0.period,"frequency":$0.frequency,"electricAmount":$0.electricAmount,"waterAmount":$0.waterAmount,"balance":$0.balance,"isSettled":$0.isSettled,"statement":$0.statement,"settledAt":$0.settledAt.map{isoFormatter.string(from:$0)} as Any,"dueDate":$0.dueDate.map{isoFormatter.string(from:$0)} as Any]}]
         }
         dict["todos"] = []
         dict["payouts"] = []

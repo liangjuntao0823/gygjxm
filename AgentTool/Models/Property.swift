@@ -143,6 +143,32 @@ final class Property {
     }
 }
 
+/// 单笔收款方式明细；组合收款时一个月可保存多笔。
+struct RentPaymentItem: Codable, Identifiable, Hashable {
+    var id: UUID = UUID()
+    var method: String
+    var amount: Double
+}
+
+enum RentPaymentFormatter {
+    static func amountText(_ value: Double) -> String {
+        if value == value.rounded() {
+            return String(Int(value))
+        }
+        return String(format: "%.2f", value)
+    }
+
+    static func summary(method: String?, items: [RentPaymentItem]) -> String {
+        if items.count > 1 {
+            return items.map { "\($0.method)\(amountText($0.amount))" }.joined(separator: " ")
+        }
+        if let method, !method.isEmpty {
+            return method
+        }
+        return items.first?.method ?? ""
+    }
+}
+
 @Model
 final class RentMonthRecord {
     var id: UUID
@@ -151,6 +177,12 @@ final class RentMonthRecord {
     var amount: Double
     var isPaid: Bool
     var paidDate: Date?
+    /// 工作台“已发账单”手动标记：只表示账单已生成/发给租客，不等同于已收款。
+    var billSent: Bool? = nil
+    /// 收款方式：微信 / 支付宝 / 现金 / 组合；组合时与 paymentItemsData 同时保存。
+    var paymentMethod: String? = nil
+    /// 组合收款明细 JSON（[RentPaymentItem]）。
+    var paymentItemsData: Data? = nil
 
     init(id: UUID = UUID(), year: Int, month: Int, amount: Double = 0, isPaid: Bool = false) {
         self.id = id
@@ -159,6 +191,24 @@ final class RentMonthRecord {
         self.amount = amount
         self.isPaid = isPaid
         self.paidDate = nil
+    }
+
+    var isBillSent: Bool {
+        billSent ?? false
+    }
+
+    var paymentItems: [RentPaymentItem] {
+        get {
+            guard let data = paymentItemsData else { return [] }
+            return (try? JSONDecoder().decode([RentPaymentItem].self, from: data)) ?? []
+        }
+        set {
+            paymentItemsData = try? JSONEncoder().encode(newValue)
+        }
+    }
+
+    var paymentSummary: String {
+        RentPaymentFormatter.summary(method: paymentMethod, items: paymentItems)
     }
 }
 
