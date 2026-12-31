@@ -45,6 +45,21 @@ try:  # 微信机器人队列（可选；未部署时不影响现有推送）
 except Exception:  # pragma: no cover
     wrobot = None
 
+try:  # 掉线阈值的权威默认值和夹取规则，避免看门狗/后台/状态接口各写一套。
+    from robot_telemetry import (
+        OFFLINE_AFTER_SEC_DEFAULT,
+        normalize_offline_after_sec,
+    )
+except Exception:  # pragma: no cover - 极简部署缺文件时保留兼容兜底
+    OFFLINE_AFTER_SEC_DEFAULT = 60
+
+    def normalize_offline_after_sec(value, default: int = 60) -> int:
+        try:
+            n = int(value)
+        except (TypeError, ValueError):
+            return default
+        return max(60, min(3600, n)) if n > 0 else default
+
 log = logging.getLogger("notify-hub")
 
 MAX_DEVICES_PER_USER = 10
@@ -1092,13 +1107,13 @@ class HubRuntime:
             self.store.save(doc)
 
     def _robot_offline_threshold(self, cfg: dict[str, Any] | None = None) -> int:
-        """掉线阈值（秒），后台可改，安全夹取 120–3600。
+        """掉线阈值（秒），后台可改，统一夹取 60–3600。
 
         取值顺序（每轮动态读，避免拿到启动期的空快照）：
         1. robot_queue.config_store（机器人云端配置中心，与掉线看门狗同源）；
         2. 启动期挂载的 robot_cloud_cfg（兼容旧挂载路径）；
         3. 推送中心 adminPush.robot.offlineAfterSec（旧配置）；
-        4. 全部缺失时兜底 180 秒，与当前后台口径一致。
+        4. 全部缺失时兜底 60 秒。
         """
         cands = []
         # 关键：不能只信 self.robot_cloud_cfg —— 它可能在 config_store 创建之前
@@ -1124,13 +1139,15 @@ class HubRuntime:
         except Exception:
             pass
         for v in cands:
+            if v in (None, ""):
+                continue
             try:
                 n = int(v)
             except (TypeError, ValueError):
                 continue
             if n > 0:
-                return max(120, min(n, 3600))
-        return 180
+                return normalize_offline_after_sec(n)
+        return OFFLINE_AFTER_SEC_DEFAULT
 
     def robot_info(self) -> dict[str, Any]:
         q = getattr(self, "robot_queue", None)
@@ -2481,12 +2498,11 @@ class HubRuntime:
             st = q.stats()
         except Exception as exc:
             return False, str(exc)[:120]
-        # 与 robot_info / 掉线看门狗走同一个动态阈值，不再使用 480 秒硬下限
-        # 和 900 秒兜底（否则后台设 180 时，通道预检仍按 8–15 分钟判在线）。
+        # 与 robot_info / 掉线看门狗走同一个动态阈值，不再保留分钟级硬下限或旧兜底。
         try:
             threshold = self._robot_offline_threshold(cfg)
         except Exception:
-            threshold = 180
+            threshold = OFFLINE_AFTER_SEC_DEFAULT
         if not bool(st.get("tokenConfigured")):
             return False, "robot_token_not_configured"
         age = int(st.get("pullAgeSec", -1))

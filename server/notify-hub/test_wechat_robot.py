@@ -145,6 +145,42 @@ class RobotQueueTest(unittest.TestCase):
         self.assertEqual(st["pending"], 2)
 
 
+class PullDiaryTest(unittest.TestCase):
+    def test_recent_returns_last_ten_ascending_and_skips_bad_lines(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            diary = wr.PullDiary(Path(tmp) / "logs")
+            for i in range(12):
+                diary.append({"ts": f"2026-12-31 14:25:{i:02d}", "gapSec": 3})
+            with diary.root.joinpath("pull-2026-12-31.jsonl").open("a", encoding="utf-8") as fh:
+                fh.write("not-json\n")
+            rows = diary.recent(10)
+            self.assertEqual([r["ts"] for r in rows],
+                             [f"2026-12-31 14:25:{i:02d}" for i in range(2, 12)])
+
+    def test_recent_reads_previous_day_when_today_has_too_few(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "logs"
+            root.mkdir()
+            yesterday = wr.time.strftime(
+                "%Y-%m-%d", wr.time.localtime(wr.time.time() - 86400)
+            )
+            today = wr.time.strftime("%Y-%m-%d")
+            root.joinpath(f"pull-{yesterday}.jsonl").write_text(
+                json.dumps({"ts": "2026-12-30 23:59:58"}) + "\n"
+                + json.dumps({"ts": "2026-12-30 23:59:59"}) + "\n",
+                encoding="utf-8",
+            )
+            root.joinpath(f"pull-{today}.jsonl").write_text(
+                json.dumps({"ts": "2026-12-31 00:00:00"}) + "\n",
+                encoding="utf-8",
+            )
+            rows = wr.PullDiary(root).recent(10)
+            self.assertEqual(
+                [r["ts"] for r in rows],
+                ["2026-12-30 23:59:58", "2026-12-30 23:59:59", "2026-12-31 00:00:00"],
+            )
+
+
 class FakeHandler:
     def __init__(self, path, token="", body=None):
         self.path = path

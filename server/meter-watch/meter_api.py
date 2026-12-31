@@ -89,6 +89,28 @@ except ImportError:
     except ImportError:
         radmin = None
 
+try:  # 机器人掉线阈值的权威口径
+    from robot_telemetry import (
+        OFFLINE_AFTER_SEC_DEFAULT as ROBOT_OFFLINE_DEFAULT_SEC,
+        normalize_offline_after_sec,
+    )
+except ImportError:
+    try:
+        sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "notify-hub"))
+        from robot_telemetry import (
+            OFFLINE_AFTER_SEC_DEFAULT as ROBOT_OFFLINE_DEFAULT_SEC,
+            normalize_offline_after_sec,
+        )
+    except ImportError:
+        ROBOT_OFFLINE_DEFAULT_SEC = 60
+
+        def normalize_offline_after_sec(value, default: int = 60) -> int:
+            try:
+                n = int(value)
+            except (TypeError, ValueError):
+                return default
+            return max(60, min(3600, n)) if n > 0 else default
+
 try:  # 房源板块（house-keeper）：生产同目录导入，本地源码树兜底
     import house_api as ha
     import house_store as hs
@@ -895,6 +917,22 @@ def _robot_fmt_age(sec: Any) -> str:
     return f"{sec // 3600} 小时 {(sec % 3600) // 60} 分"
 
 
+def _robot_fmt_duration(sec: Any) -> str:
+    """掉线/恢复通知使用秒级口径，避免 60 秒被四舍五入成 0 分钟。"""
+    try:
+        sec = max(0, int(float(sec or 0)))
+    except (TypeError, ValueError):
+        return "0 秒"
+    if sec < 60:
+        return f"{sec} 秒"
+    if sec < 3600:
+        minutes, rem = divmod(sec, 60)
+        return f"{minutes} 分 {rem} 秒" if rem else f"{minutes} 分钟"
+    hours, rem = divmod(sec, 3600)
+    minutes, rem = divmod(rem, 60)
+    return f"{hours} 小时 {minutes} 分 {rem} 秒"
+
+
 def _robot_backlog_lines(q: dict) -> list[str]:
     """掉线/恢复通知里的队列积压明细；没有积压时返回空列表，避免刷屏。"""
     if not isinstance(q, dict):
@@ -920,18 +958,17 @@ def _robot_backlog_lines(q: dict) -> list[str]:
     return lines
 
 
-def _robot_offline_watch(hub: Any, robot: Any, interval: int = 10,
+def _robot_offline_watch(hub: Any, robot: Any, interval: int = 3,
                          max_cycles: int = 0) -> None:
     """机器人掉线看门狗：走系统通知订阅主/备，不再依赖旧 alertTouser 开关。
 
-    判定：插件每 3 秒拉一次队列；超过 offlineAfterSec（默认 900 秒，硬下限 480 秒）没拉取算掉线。
+    判定：插件每 3 秒拉一次队列；距离上一次握手超过 offlineAfterSec（默认 60 秒，
+    允许 60–3600 秒）即判定掉线。看门狗每 3 秒采样一次，达到阈值后的下一轮立即通知。
     掉线和恢复都按“系统通知 → 机器人掉线/恢复”的接收人发送；持续掉线最多
     每 30 分钟提醒一次，旧 wecom.offlineAlert/alertTouser 只作为兼容兜底。
     """
     state = {"offline": False, "last_alert": 0.0, "boot": time.time(),
              "last_no_target_log": 0.0, "offline_since": 0.0,
-             # 连续未在线的采样次数：锁屏挂起造成的短间隙不告警。
-             "miss": 0,
              # 告警发送失败时只按短间隔重试，不再和成功一样死等 30 分钟。
              "last_alert_failed": False,
              "last_recovery_alert": 0.0, "recovery_failed": False,
@@ -939,7 +976,7 @@ def _robot_offline_watch(hub: Any, robot: Any, interval: int = 10,
     cycles = 0
     while True:
         cycles += 1
-        time.sleep(max(5, int(interval)))
+        time.sleep(max(1, int(interval)))
         if max_cycles and cycles > max_cycles:
             break
         try:
@@ -957,11 +994,8 @@ def _robot_offline_watch(hub: Any, robot: Any, interval: int = 10,
             except Exception:
                 ttl = 20
             ttl = max(20, min(ttl, 3600))
-            try:
-                offline_sec = int(cfg.get("offlineAfterSec") or 900)
-            except Exception:
-                offline_sec = 900
-            offline_sec = max(120, min(offline_sec, 3600))
+            offline_sec = normalize_offline_after_sec(
+                cfg.get("offlineAfterSec"), ROBOT_OFFLINE_DEFAULT_SEC)
             # 阈值启动或被后台修改后在日志留一条实际生效值，避免再出现
             # “通知文案写 3 分钟、判定却按 15 分钟”的双口径问题。
             if state.get("logged_threshold") != offline_sec:
@@ -995,7 +1029,6 @@ def _robot_offline_watch(hub: Any, robot: Any, interval: int = 10,
             if age < 0 and time.time() - state["boot"] < 180:
                 continue
             if online:
-                state["miss"] = 0
                 # 掉线恢复也要通知一次；只在真的发过掉线告警后触发，避免启动时误报。
                 if state["offline"]:
                     now = time.time()
@@ -1007,10 +1040,7 @@ def _robot_offline_watch(hub: Any, robot: Any, interval: int = 10,
                         state["recovered_at"] = now
                     recovered_at = float(state.get("recovered_at") or now)
                     downtime = max(0, int(recovered_at - float(state.get("offline_since") or recovered_at)))
-                    if downtime < 60:
-                        down_text = "不到 1 分钟"
-                    else:
-                        down_text = f"约 {max(1, downtime // 60)} 分钟"
+                    down_text = _robot_fmt_duration(downtime)
                     last_at = str(q.get("lastPullAt") or "")
                     stamp = time.strftime("%Y-%m-%d %H:%M:%S")
                     backlog = _robot_backlog_lines(q)
@@ -1040,10 +1070,7 @@ def _robot_offline_watch(hub: Any, robot: Any, interval: int = 10,
                                     res.get("error") or res)
                 continue
             now = time.time()
-            # 连续 2 次采样（约 40 秒）都判定未在线才告警，单次抖动不报案。
-            state["miss"] = int(state.get("miss") or 0) + 1
-            if state["miss"] < 2:
-                continue
+            # 阈值已按“距离上一次握手”计算，且默认 60 秒；达到后下一轮采样立即通知。
             if state["offline"]:
                 # 上一条掉线告警发送失败：2 分钟短重试；已成功则维持 30 分钟提醒。
                 gap = 120 if state.get("last_alert_failed") else 1800
@@ -1051,9 +1078,10 @@ def _robot_offline_watch(hub: Any, robot: Any, interval: int = 10,
                     continue
             last_at = str(q.get("lastPullAt") or "")
             if age < 0:
-                age_text = "从未拉取"
+                age_text = f"从未拉取（阈值 {threshold} 秒）"
             else:
-                age_text = f"已 {max(0, age // 60)} 分钟没有拉取（阈值 {max(1, threshold // 60)} 分钟）"
+                age_text = (f"已 {_robot_fmt_duration(age)}没有拉取"
+                            f"（阈值 {threshold} 秒）")
             stamp = time.strftime("%Y-%m-%d %H:%M:%S")
             body_lines = [f"机器人{age_text}。",
                           f"最近拉取：{last_at or '从未拉取'}"]

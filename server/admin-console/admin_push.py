@@ -454,7 +454,7 @@ class PushConsole:
             "delivered": int(rq.get("delivered") or 0),
             "lastPullAt": str(rq.get("lastPullAt") or ""),
             "pullAgeSec": int(rq.get("pullAgeSec") or -1),
-            "offlineAfterSec": int(rq.get("offlineAfterSec") or 180),
+            "offlineAfterSec": int(rq.get("offlineAfterSec") or 60),
         }
         # 四通道通道级板块订阅：后台每个通道页各自勾选，服务端按通道过滤。
         try:
@@ -887,7 +887,7 @@ class PushConsole:
                 "robotOnline": bool(robot.get("online")) if isinstance(robot, dict) else False,
                 "robotEnabled": bool(robot.get("enabled")) if isinstance(robot, dict) else False,
                 "robotLastPullAt": str(robot_queue.get("lastPullAt") or ""),
-                "robotOfflineAfterSec": int(robot_queue.get("offlineAfterSec") or 180),
+                "robotOfflineAfterSec": int(robot_queue.get("offlineAfterSec") or 60),
                 "globalModules": ((self.hub._admin_push(doc).get("channelModules") or {})
                                   .get("wecom") or {}),
             },

@@ -43,6 +43,11 @@ NGINX_ACCESS_LOG = Path("/var/log/nginx/access.log")
 WINDOW_SECONDS = 600
 SSH_FAIL_THRESHOLD = 8
 ADMIN_UNAUTH_THRESHOLD = 10
+# 浏览器旧页面会话过期时，会在同一秒并发拉取多个后台只读接口。
+# 只有同时满足“大量不同 GET 路径 + 同一 UA + 2 秒内集中出现”才降级为审计，不推送。
+ADMIN_SESSION_BURST_MIN_PATHS = 8
+ADMIN_SESSION_BURST_MIN_RATIO = 0.8
+ADMIN_SESSION_BURST_WINDOW_SECONDS = 2
 WEB_SCAN_THRESHOLD = 80
 ALERT_COOLDOWN = 1800
 SENSITIVE_COOLDOWN = 3600
@@ -78,6 +83,7 @@ EVENT_LABELS = {
     "ssh_password_login": "SSH 密码或 root 登录",
     "sensitive_file_download": "敏感文件下载",
     "web_scan_detected": "网站扫描或接口爆破",
+    "admin_session_expired_burst": "后台会话过期并发请求",
 }
 
 
@@ -148,6 +154,66 @@ def _count_window(state: dict[str, Any], bucket: str, key: str, ts: float, secon
     values = _window(state, bucket, key)
     cutoff = ts - seconds
     return len([x for x in values if x >= cutoff])
+
+
+def _remember_admin_unauth(
+    state: dict[str, Any], *, ip: str, ts: float, method: str,
+    path: str, user_agent: str, status: str,
+) -> tuple[int, list[dict[str, Any]]]:
+    """同时保留计数窗口和请求明细，用于区分扫描器与浏览器会话过期并发拉取。"""
+    count = _remember(state, "admin_unauth", ip, ts)
+    details_bucket = state.setdefault("adminUnauthDetails", {})
+    records = details_bucket.setdefault(ip, [])
+    cutoff = ts - WINDOW_SECONDS
+    records = [
+        item for item in records
+        if isinstance(item, dict) and float(item.get("ts") or 0) >= cutoff
+    ]
+    records.append({
+        "ts": float(ts),
+        "method": str(method or "").upper(),
+        "path": str(path or "").split("?", 1)[0],
+        "userAgent": str(user_agent or ""),
+        "status": str(status or ""),
+    })
+    details_bucket[ip] = records
+    return count, records
+
+
+def _looks_like_expired_admin_session(records: list[dict[str, Any]]) -> bool:
+    if len(records) < ADMIN_UNAUTH_THRESHOLD:
+        return False
+
+    # 先找出 2 秒内最集中的一簇；旧的零星 401 不应掩盖本次浏览器并发加载特征。
+    ordered = sorted(records, key=lambda item: float(item.get("ts") or 0))
+    left = 0
+    best_cluster: list[dict[str, Any]] = []
+    for right, item in enumerate(ordered):
+        while float(item.get("ts") or 0) - float(ordered[left].get("ts") or 0) > \
+                ADMIN_SESSION_BURST_WINDOW_SECONDS:
+            left += 1
+        cluster = ordered[left:right + 1]
+        if len(cluster) > len(best_cluster):
+            best_cluster = cluster
+
+    if len(best_cluster) < ADMIN_UNAUTH_THRESHOLD:
+        return False
+
+    get_count = sum(1 for item in best_cluster if item.get("method") == "GET")
+    if get_count / len(best_cluster) < ADMIN_SESSION_BURST_MIN_RATIO:
+        return False
+
+    paths = {str(item.get("path") or "") for item in best_cluster if item.get("path")}
+    if len(paths) < ADMIN_SESSION_BURST_MIN_PATHS:
+        return False
+
+    uas = [str(item.get("userAgent") or "") for item in best_cluster if item.get("userAgent")]
+    if not uas:
+        return False
+    ua_counts: dict[str, int] = {}
+    for ua in uas:
+        ua_counts[ua] = ua_counts.get(ua, 0) + 1
+    return max(ua_counts.values()) / len(best_cluster) >= ADMIN_SESSION_BURST_MIN_RATIO
 
 
 def _remember_ssh_attempt(
@@ -307,16 +373,33 @@ def process_nginx_lines(lines: list[str], state: dict[str, Any], now: float | No
                 ))
 
         if ADMIN_PATH_RE.match(path) and status in ("401", "403"):
-            count = _remember(state, "admin_unauth", ip, ts)
+            count, admin_records = _remember_admin_unauth(
+                state, ip=ip, ts=ts, method=method, path=path,
+                user_agent=ua, status=status,
+            )
             if count >= ADMIN_UNAUTH_THRESHOLD:
-                fp = f"admin_unauth:{ip}"
-                if _should_alert(state, fp, ts, ALERT_COOLDOWN):
-                    events.append(_make_event(
-                        "web_scan_detected", ts=ts, ip=ip, method=method, path=raw_path,
-                        status=status, user_agent=ua, source=source,
-                        detail=f"10 分钟内后台接口未授权/越权请求 {count} 次",
-                        count=count, result="未授权请求",
-                    ))
+                if _looks_like_expired_admin_session(admin_records):
+                    fp = f"admin_session_expired:{ip}"
+                    if _should_alert(state, fp, ts, ALERT_COOLDOWN):
+                        event = _make_event(
+                            "admin_session_expired_burst", ts=ts, ip=ip,
+                            method=method, path=raw_path, status=status,
+                            user_agent=ua, source=source,
+                            detail=("同一浏览器在 2 秒内并发请求多个后台只读接口且均返回 401，"
+                                    "符合旧页面会话过期后的前端轮询/并发加载特征；只记录审计，不按扫描爆破推送"),
+                            count=count, result="会话过期并发请求",
+                        )
+                        event["notify"] = False
+                        events.append(event)
+                else:
+                    fp = f"admin_unauth:{ip}"
+                    if _should_alert(state, fp, ts, ALERT_COOLDOWN):
+                        events.append(_make_event(
+                            "web_scan_detected", ts=ts, ip=ip, method=method, path=raw_path,
+                            status=status, user_agent=ua, source=source,
+                            detail=f"10 分钟内后台接口未授权/越权请求 {count} 次",
+                            count=count, result="未授权请求",
+                        ))
 
         if status in ("403", "404"):
             count = _remember(state, "web_scan", ip, ts)
@@ -552,6 +635,10 @@ def run_once(home: Path = HOME, hub: Any | None = None, now: float | None = None
             write_security_audit(home, event)
         except Exception as exc:  # 审计失败不能影响通知和巡检状态保存
             print(f"write security audit failed: {exc}", file=sys.stderr)
+
+        # 明确标记为“只审计不推送”的事件（例如浏览器会话过期并发请求）仍保留审计。
+        if event.get("notify") is False:
+            continue
 
         body = format_event_body(event)
         label = EVENT_LABELS.get(event["event"], "安全事件")

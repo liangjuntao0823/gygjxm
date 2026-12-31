@@ -24,8 +24,8 @@ _COMMANDISH = re.compile(
     r"^(菜单|帮助|help|指令|概览|状态|summary|房源|查房源|电表|查电表|"
     r"用户|用户列表|推送|通道|待办|待办提醒|我的待办|经营|经营提醒|"
     r"我的数据|我的电表|我的经营|我的绑定|收租|租期|付租|日志|"
-    r"测试推送|麻将|麻将助手|新增电表|绑定电表|直接查|封禁列表|封禁IP列表|黑名单|"
-    r"解封IP|解封|封IP|封)(?:\s|$|\.)",
+    r"测试推送|查在线|在线|握手记录|麻将|麻将助手|新增电表|绑定电表|直接查|"
+    r"封禁列表|封禁IP列表|黑名单|解封IP|解封|封IP|封)(?:\s|$|\.)",
     re.IGNORECASE,
 )
 _METER_ACCESS_COMMAND = re.compile(
@@ -673,6 +673,25 @@ class RobotAdmin:
             return "【日志】没有可读的后台操作日志。"
         return "【日志】最近操作：\n" + "\n".join(rows)
 
+    def _online_check(self) -> str:
+        queue = getattr(self.hub, "robot_queue", None)
+        diary = getattr(queue, "pull_diary", None)
+        rows: list[dict[str, Any]] = []
+        if diary is not None and hasattr(diary, "recent"):
+            try:
+                rows = diary.recent(10) or []
+            except Exception:
+                rows = []
+        lines = ["【查在线】最近10次握手时间（升序）"]
+        times = [str(row.get("ts") or "").strip() for row in rows if isinstance(row, dict)]
+        times = [item for item in times if item]
+        if times:
+            lines.extend(times)
+        else:
+            lines.append("暂无握手记录。")
+        lines.append("查询时间：" + time.strftime("%Y-%m-%d %H:%M:%S"))
+        return "\n".join(lines)
+
     def _test_push(self, binding: dict[str, Any]) -> str:
         token = str(binding.get("userToken") or "")
         res = self.hub.test_robot(title="管理员测试推送",
@@ -818,6 +837,8 @@ class RobotAdmin:
             reply = self._users()
         elif cid == "admin.push":
             reply = self._push()
+        elif cid == "admin.online_check":
+            reply = self._online_check()
         elif cid == "admin.todo":
             reply = self._todos()
         elif cid == "admin.business":

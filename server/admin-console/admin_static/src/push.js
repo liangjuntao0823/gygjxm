@@ -3,6 +3,14 @@
    ============================================================ */
 function modCatalog(){return (STATE.push&&STATE.push.modules)||[]}
 function modName(k){const m=modCatalog().find(x=>x.key===k);return m?m.name:k}
+function formatRobotSec(sec){
+  const n=Math.max(0,Number(sec)||0);
+  if(n<60)return `${n} 秒`;
+  const m=Math.floor(n/60),s=n%60;
+  if(n<3600)return s?`${m} 分 ${s} 秒`:`${m} 分钟`;
+  const h=Math.floor(n/3600),rm=n%3600,mm=Math.floor(rm/60),ss=rm%60;
+  return `${h} 小时 ${mm} 分 ${ss} 秒`;
+}
 function chkBoxes(prefix,values,disabledKeys=[]){
   return modCatalog().map(m=>{
     const off=disabledKeys.includes(m.key);
@@ -195,7 +203,7 @@ async function loadRobot(){
     <span class="tag ${q.pending?'a':'g'}">待拉 ${q.pending||0} 条</span>
     <span class="tag gray">累计 ${q.total||0} · 已送达 ${q.delivered||0}</span>
     <span class="muted">${q.lastPullAt?'最近拉取：'+esc(q.lastPullAt)+'（'+ageText+'）'+(q.lastPullIp?' · '+esc(q.lastPullIp):''):'还没有插件拉取过'}</span></div>
-    <div class="subtitle" style="margin-top:6px">房源动态只进上方播报群；电表、经营、待办、系统通知直接私聊给用户绑定的微信。超过 ${Math.max(1,Math.floor(Number(q.offlineAfterSec||900)/60))} 分钟没拉取判掉线。</div>`;
+    <div class="subtitle" style="margin-top:6px">房源动态只进上方播报群；电表、经营、待办、系统通知直接私聊给用户绑定的微信。超过 ${formatRobotSec(q.offlineAfterSec||60)}没有握手判掉线。</div>`;
 
 }
 function renderRobotUsers(users){
@@ -270,7 +278,7 @@ async function loadCloudConfig(){
     const d=await api('/admin/api/robot/cloud-config');
     if(!d||!d.ok)throw new Error((d&&d.error)||'读取失败');
     rcSet('rc-poll',d.pollIntervalSec);
-    rcSet('rc-offline-min',Math.round(Number(d.offlineAfterSec||900)/60));
+    rcSet('rc-offline-sec',Number(d.offlineAfterSec||60));
     rcSet('rc-fallback-sec',d.unclaimedFallbackSec);
     const net=d.network||{};
     rcSet('rc-net-timeout',net.timeoutSec);
@@ -302,9 +310,17 @@ async function loadCloudConfig(){
 }
 async function saveCloudConfig(){
   const msg=$('rc-msg');if(msg)msg.textContent='保存中…';
+  const offlineSec=Number($('rc-offline-sec').value);
+  if(!Number.isFinite(offlineSec)||offlineSec<60||offlineSec>3600){
+    if(msg)msg.textContent='保存失败：掉线阈值必须是 60-3600 秒';
+    toast('掉线阈值必须是 60-3600 秒',true);
+    return;
+  }
+  const saveBtn=$('rc-cloud-save');
+  if(saveBtn)saveBtn.disabled=true;
   const body={config:{
     pollIntervalSec:Number($('rc-poll').value),
-    offlineAfterSec:Math.round(Number($('rc-offline-min').value||15)*60),
+    offlineAfterSec:Math.round(offlineSec),
     unclaimedFallbackSec:Number($('rc-fallback-sec').value||20),
     network:{
       timeoutSec:Number($('rc-net-timeout').value),
@@ -334,6 +350,7 @@ async function saveCloudConfig(){
       toast('机器人云端配置已保存');loadCloudConfig();
     }else if(msg){msg.textContent='保存失败：'+((d&&d.error)||'未知错误');}
   }catch(e){if(msg)msg.textContent='保存失败：'+(e.message||e);}
+  finally{if(saveBtn)saveBtn.disabled=false;}
 }
 function rlLevelTag(lv){const m={error:'r',warn:'a',info:'g',debug:'gray'};return '<span class="tag '+(m[lv]||'gray')+'">'+esc(lv||'info')+'</span>';}
 const RL_EVENT_NAMES={

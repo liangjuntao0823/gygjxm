@@ -35,13 +35,13 @@ class DummyHub:
         return {"wecom": {"offlineAlert": False, "alertTouser": ""}}
 
     def wecom_admin_alert(self, title, body, event="robot_offline"):
-        self.alerts.append((title, event))
+        self.alerts.append((title, event, body))
         return {"ok": True, "route": "subscription"}
 
 
 def _robot_config():
     return SimpleNamespace(config_store=SimpleNamespace(data=lambda: {
-        "offlineAfterSec": 180,
+        "offlineAfterSec": 60,
         "unclaimedFallbackSec": 20,
     }))
 
@@ -52,7 +52,7 @@ def _info(online, age):
         "online": online,
         "queue": {"tokenConfigured": True, "pullAgeSec": age,
                   "pending": 2, "lastPullAt": "2026-12-10 13:00:00",
-                  "offlineAfterSec": 180},
+                  "offlineAfterSec": 60},
     }
 
 
@@ -63,6 +63,15 @@ class TestRobotOfflineWatch(unittest.TestCase):
             _robot_offline_watch(hub, _robot_config(), interval=1, max_cycles=2)
         self.assertEqual(len(hub.alerts), 1)
         self.assertEqual(hub.alerts[0][1], "robot_offline")
+
+    def test_first_sample_after_60_second_threshold_alerts_immediately(self):
+        hub = DummyHub([_info(False, 61)])
+        with mock.patch("meter_api.time.sleep", return_value=None):
+            _robot_offline_watch(hub, _robot_config(), interval=3, max_cycles=1)
+        self.assertEqual(len(hub.alerts), 1)
+        self.assertEqual(hub.alerts[0][1], "robot_offline")
+        self.assertIn("阈值 60 秒", hub.alerts[0][2])
+        self.assertIn("1 分 1 秒", hub.alerts[0][2])
 
     def test_offline_then_online_sends_recovery(self):
         hub = DummyHub([_info(False, 600), _info(False, 600), _info(True, 1)])

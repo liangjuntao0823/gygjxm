@@ -26,9 +26,18 @@ class FakeBindings:
         return {"wxid": self.wxid, "userToken": self.token, "wxName": "涛"}
 
 
+class FakePullDiary:
+    def __init__(self, rows: list[dict]) -> None:
+        self.rows = rows
+
+    def recent(self, limit: int = 10):
+        return self.rows[-limit:]
+
+
 class FakeQueue:
     def __init__(self, wxid: str, token: str) -> None:
         self.bindings = FakeBindings(wxid, token)
+        self.pull_diary = FakePullDiary([])
 
 
 class FakeStore:
@@ -180,6 +189,28 @@ class RobotAdminTest(unittest.TestCase):
         self.assertIn("麻将（附加功能）", HELP_TEXT)
         res = self.admin.handle(self.hub.wxid, "涛", "菜单")
         self.assertEqual(res["reply"], HELP_TEXT)
+
+    def test_online_check_returns_last_ten_ascending_with_query_time_last(self):
+        rows = [
+            {"ts": f"2026-12-31 13:50:{sec:02d}"} for sec in range(12)
+        ]
+        self.hub.robot_queue.pull_diary = FakePullDiary(rows)
+        res = self.admin.handle(self.hub.wxid, "涛", "查在线")
+        self.assertEqual(res["command"], "admin.online_check")
+        lines = res["reply"].splitlines()
+        self.assertEqual(lines[0], "【查在线】最近10次握手时间（升序）")
+        self.assertEqual(lines[1:11], [f"2026-12-31 13:50:{sec:02d}" for sec in range(2, 12)])
+        self.assertTrue(lines[-1].startswith("查询时间："))
+        self.assertEqual(len(lines), 12)
+        self.assertNotIn("13:50:00", res["reply"])
+        self.assertNotIn("13:50:01", res["reply"])
+        self.assertNotIn("ip", res["reply"].lower())
+
+    def test_online_check_numeric_14_and_empty_diary(self):
+        res = self.admin.handle(self.hub.wxid, "涛", "14")
+        self.assertEqual(res["command"], "admin.online_check")
+        self.assertIn("暂无握手记录", res["reply"])
+        self.assertTrue(res["reply"].splitlines()[-1].startswith("查询时间："))
 
     def test_todo_uses_reminders_and_shows_due_state(self):
         res = self.admin.handle(self.hub.wxid, "涛", "待办")

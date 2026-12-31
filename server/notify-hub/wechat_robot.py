@@ -123,6 +123,50 @@ class PullDiary:
                 return
             self._cleanup(now)
 
+    @staticmethod
+    def _read_tail(path: Path, max_bytes: int = 262144) -> list[dict[str, Any]]:
+        try:
+            size = path.stat().st_size
+            with path.open("rb") as fh:
+                if size > max_bytes:
+                    fh.seek(size - max_bytes)
+                    fh.readline()  # 丢弃可能被截断的第一行
+                raw = fh.read().decode("utf-8", "replace")
+        except FileNotFoundError:
+            return []
+        except Exception:
+            log.exception("读取握手流水失败：%s", path)
+            return []
+
+        rows: list[dict[str, Any]] = []
+        for line in raw.splitlines():
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                item = json.loads(line)
+            except (json.JSONDecodeError, ValueError):
+                continue
+            if isinstance(item, dict) and str(item.get("ts") or "").strip():
+                rows.append(item)
+        return rows
+
+    def recent(self, limit: int = 10) -> list[dict[str, Any]]:
+        """返回最近 N 次握手，按时间升序；跨天时最多向前找 3 个自然日。"""
+        limit = max(1, min(int(limit or 10), 50))
+        rows: list[dict[str, Any]] = []
+        with self._lock:
+            for day_offset in range(3):
+                day = time.strftime(
+                    "%Y-%m-%d",
+                    time.localtime(time.time() - day_offset * 86400),
+                )
+                rows.extend(self._read_tail(self.root / f"pull-{day}.jsonl"))
+                if len(rows) >= limit:
+                    break
+        rows.sort(key=lambda item: str(item.get("ts") or ""))
+        return rows[-limit:]
+
 
 class RobotQueue:
     """线程安全的 JSON 队列；默认保留全部终态记录，显式配置 max_items 时才裁剪。"""

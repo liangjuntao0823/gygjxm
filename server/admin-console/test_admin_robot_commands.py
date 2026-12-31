@@ -5,9 +5,16 @@
 from __future__ import annotations
 
 import json
+import sys
 import tempfile
 import unittest
 from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+sys.path.insert(0, str(HERE.parent / "house-keeper"))
+sys.path.insert(0, str(HERE.parent / "meter-watch"))
+sys.path.insert(0, str(HERE.parent / "notify-hub"))
 
 import admin_auth as aauth
 import admin_robot_commands as arc

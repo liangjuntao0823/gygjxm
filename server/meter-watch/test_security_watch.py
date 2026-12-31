@@ -83,6 +83,50 @@ class SecurityWatchTests(unittest.TestCase):
         self.assertEqual(events[0]["event"], "web_scan_detected")
         self.assertIn("后台接口", events[0]["detail"])
 
+    def test_nginx_expired_browser_session_fanout_is_audit_only(self):
+        state = sw.default_state()
+        paths = [
+            "/admin/api/meter/tenants",
+            "/admin/api/meter/code",
+            "/admin/api/push/overview",
+            "/admin/api/house/houses?limit=1",
+            "/admin/api/sys/overview",
+            "/admin/api/share-stats?days=7",
+            "/admin/api/push/reminders?module=todo",
+            "/admin/api/sys/services",
+            "/admin/api/push/settings",
+            "/admin/api/push/reminders?module=business",
+            "/admin/api/push/deliveries?undelivered=1&limit=50",
+            "/admin/api/sys/audit",
+            "/admin/api/push/overview",
+            "/admin/api/meter/tenants",
+        ]
+        ua = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+              "(KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36 Edg/159.0.0.0")
+        lines = [
+            f'203.0.113.12 - - [{self.nginx_ts}] "GET {path} HTTP/1.1" '
+            f'401 12 "-" "{ua}"'
+            for path in paths
+        ]
+        events = sw.process_nginx_lines(lines, state, self.now)
+        self.assertEqual(len(events), 1)
+        self.assertEqual(events[0]["event"], "admin_session_expired_burst")
+        self.assertFalse(events[0].get("notify", True))
+        self.assertIn("会话过期", events[0]["detail"])
+
+        # 巡检仍写审计，但不调用推送中心。
+        self.nginx.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        hub = FakeHub()
+        run_events = sw.run_once(
+            self.home, hub=hub, now=self.now,
+            sources={"auth": self.auth, "nginx": self.nginx},
+        )
+        self.assertEqual(run_events[0]["event"], "admin_session_expired_burst")
+        self.assertEqual(hub.calls, [])
+        audit_rows = sw.asym.SystemBoard(self.home / "admin_audit.json").audit_log()
+        self.assertTrue(any(row.get("event") == "admin_session_expired_burst"
+                            for row in audit_rows))
+
     def test_format_event_body_is_readable_and_keeps_technical_fields(self):
         ua = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
               "(KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36 Edg/159.0.0.0")

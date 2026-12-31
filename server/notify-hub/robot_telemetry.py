@@ -18,11 +18,16 @@ import time
 from pathlib import Path
 from typing import Any
 
+# 机器人掉线判定的唯一权威范围：距离上一次 /api/robot/pull 握手超过该秒数即掉线。
+OFFLINE_AFTER_SEC_DEFAULT = 60
+OFFLINE_AFTER_SEC_MIN = 60
+OFFLINE_AFTER_SEC_MAX = 3600
+
 # 设备端默认配置。旧插件不识别的字段会忽略；0.5.10+ 才真正消费。
 DEFAULT_DEVICE_CONFIG: dict[str, Any] = {
     "pollIntervalSec": 3,
-    # 多少秒没来拉队列算机器人掉线（后台可改，120–3600）
-    "offlineAfterSec": 900,
+    # 多少秒没来拉队列算机器人掉线（后台可改，60–3600）
+    "offlineAfterSec": OFFLINE_AFTER_SEC_DEFAULT,
     # 消息入队后多少秒没人领/没发出去就撤销并转备选通道（后台可改，10–3600）
     "unclaimedFallbackSec": 20,
     # 发送失败渐进退避（秒）：15s -> 60s -> 300s。
@@ -134,6 +139,18 @@ def _as_int(v: Any, lo: int, hi: int, default: int) -> int:
     except (TypeError, ValueError):
         return default
     return max(lo, min(hi, n))
+
+
+def normalize_offline_after_sec(value: Any,
+                                 default: int = OFFLINE_AFTER_SEC_DEFAULT) -> int:
+    """所有服务端展示、看门狗和在线状态共用的秒级掉线阈值归一化。"""
+    try:
+        n = int(value)
+    except (TypeError, ValueError):
+        return default
+    if n <= 0:
+        return default
+    return max(OFFLINE_AFTER_SEC_MIN, min(OFFLINE_AFTER_SEC_MAX, n))
 
 
 class RobotConfigStore:
@@ -253,7 +270,7 @@ class RobotConfigStore:
 
         schema = {
             "pollIntervalSec": ("int", 2, 60),
-            "offlineAfterSec": ("int", 120, 3600),
+            "offlineAfterSec": ("int", OFFLINE_AFTER_SEC_MIN, OFFLINE_AFTER_SEC_MAX),
             "unclaimedFallbackSec": ("int", 10, 3600),
             "backoffSec": "backoff",
             "network": {

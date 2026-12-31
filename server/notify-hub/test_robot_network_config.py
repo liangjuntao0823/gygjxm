@@ -6,11 +6,21 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from robot_telemetry import DEFAULT_DEVICE_CONFIG, RobotConfigStore
+from robot_telemetry import (
+    DEFAULT_DEVICE_CONFIG,
+    OFFLINE_AFTER_SEC_DEFAULT,
+    RobotConfigStore,
+    normalize_offline_after_sec,
+)
 
 
 class RobotNetworkConfigTest(unittest.TestCase):
     def test_production_defaults_are_second_based(self):
+        self.assertEqual(DEFAULT_DEVICE_CONFIG["offlineAfterSec"], OFFLINE_AFTER_SEC_DEFAULT)
+        self.assertEqual(OFFLINE_AFTER_SEC_DEFAULT, 60)
+        self.assertEqual(normalize_offline_after_sec(10), 60)
+        self.assertEqual(normalize_offline_after_sec(300), 300)
+        self.assertEqual(normalize_offline_after_sec(99999), 3600)
         self.assertEqual(DEFAULT_DEVICE_CONFIG["unclaimedFallbackSec"], 20)
         net = DEFAULT_DEVICE_CONFIG["network"]
         self.assertEqual(net["timeoutSec"], 12)
@@ -39,14 +49,25 @@ class RobotNetworkConfigTest(unittest.TestCase):
             self.assertFalse(data["network"]["networkChangeKick"])
             self.assertEqual(data["network"]["outageAlertSec"], 300)
 
+    def test_offline_threshold_accepts_60_seconds_and_clamps_old_values(self):
+        clean, ignored = RobotConfigStore._validate({"offlineAfterSec": 60})
+        self.assertEqual(clean["offlineAfterSec"], 60)
+        self.assertEqual(ignored, [])
+
+        clean, _ = RobotConfigStore._validate({"offlineAfterSec": 10})
+        self.assertEqual(clean["offlineAfterSec"], 60)
+
     def test_invalid_network_values_are_rejected_or_clamped(self):
         clean, ignored = RobotConfigStore._validate({
+            "offlineAfterSec": "bad",
             "network": {
                 "timeoutSec": "bad",
                 "pullBackoffSec": [9, 3, 1],
                 "outageFailCount": 999,
             }
         })
+        self.assertNotIn("offlineAfterSec", clean)
+        self.assertIn("offlineAfterSec", ignored)
         self.assertNotIn("timeoutSec", clean["network"])
         self.assertNotIn("pullBackoffSec", clean["network"])
         self.assertEqual(clean["network"]["outageFailCount"], 30)
