@@ -168,6 +168,30 @@ class PullDiary:
         return rows[-limit:]
 
 
+def format_online_check(diary: Any = None, limit: int = 10) -> str:
+    """「查在线」指令统一文案：最近 N 次握手时间升序，末行为查询时间。
+
+    个人微信机器人（robot_admin）与企业微信插件（meter_invite_h5）共用，
+    保证两端口径一致；只输出握手时间，不输出 IP、wxid、群 ID 等信息。
+    """
+    rows: list[dict[str, Any]] = []
+    if diary is not None and hasattr(diary, "recent"):
+        try:
+            rows = diary.recent(limit) or []
+        except Exception:
+            rows = []
+    lines = ["【查在线】最近10次握手时间（升序）"]
+    times = [str(row.get("ts") or "").strip()
+             for row in rows if isinstance(row, dict)]
+    times = [item for item in times if item]
+    if times:
+        lines.extend(times)
+    else:
+        lines.append("暂无握手记录。")
+    lines.append("查询时间：" + time.strftime("%Y-%m-%d %H:%M:%S"))
+    return "\n".join(lines)
+
+
 class RobotQueue:
     """线程安全的 JSON 队列；默认保留全部终态记录，显式配置 max_items 时才裁剪。"""
 

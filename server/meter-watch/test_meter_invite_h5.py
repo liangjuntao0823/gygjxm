@@ -1196,3 +1196,105 @@ def test_wecom_non_admin_ip_ban_command_is_ignored(env, tmp_path):
     })
     assert result.get("ignored") is True
     assert svc.ipban.overview()["counts"]["active"] == 0
+
+
+class _FakePullDiary:
+    def __init__(self, rows):
+        self._rows = list(rows)
+        self.calls = 0
+
+    def recent(self, limit=10):
+        self.calls += 1
+        return list(self._rows[-int(limit):])
+
+
+def _bind_wecom_admin(hub, user_id="WcAdmin", role="admin"):
+    hub.store.save({"users": {
+        "admin-token": {"role": role, "wecom": {"userId": user_id}},
+    }})
+
+
+def test_wecom_admin_online_check_returns_last_ten_ascending(env):
+    _, hub, svc = env
+    _bind_wecom_admin(hub)
+    rows = [{"ts": f"2026-12-31 15:46:{sec:02d}"} for sec in range(12)]
+    diary = _FakePullDiary(rows)
+    hub.robot_queue = SimpleNamespace(pull_diary=diary)
+
+    result = svc.handle_wecom_inbound({
+        "userId": "WcAdmin",
+        "content": "查在线",
+        "msgId": "oc-1",
+    })
+    assert result["ok"] is True
+    assert result["command"] == "online_check"
+    lines = result["reply"].splitlines()
+    assert lines[0] == "【查在线】最近10次握手时间（升序）"
+    assert lines[1:11] == [f"2026-12-31 15:46:{sec:02d}" for sec in range(2, 12)]
+    assert lines[-1].startswith("查询时间：")
+    assert diary.calls == 1
+    # 回复不得携带 IP / wxid / 群 ID 等隐私字段
+    assert "ip" not in result["reply"].lower()
+
+    alias = svc.handle_wecom_inbound({
+        "userId": "WcAdmin",
+        "content": "握手记录",
+        "msgId": "oc-2",
+    })
+    assert alias["ok"] is True
+    assert alias["command"] == "online_check"
+    assert "2026-12-31 15:46:02" in alias["reply"]
+
+
+def test_wecom_admin_online_check_empty_diary(env):
+    _, hub, svc = env
+    _bind_wecom_admin(hub)
+    # 未挂载 robot_queue / pull_diary（如服务刚重启且尚无握手）也要友好回复
+    result = svc.handle_wecom_inbound({
+        "userId": "WcAdmin",
+        "content": "在线",
+        "msgId": "oc-empty",
+    })
+    assert result["ok"] is True
+    assert result["command"] == "online_check"
+    assert "暂无握手记录" in result["reply"]
+    assert result["reply"].splitlines()[-1].startswith("查询时间：")
+
+
+def test_wecom_non_admin_online_check_is_ignored_without_reading_diary(env):
+    _, hub, svc = env
+    _bind_wecom_admin(hub, user_id="WcUser", role="user")
+
+    class _BoomDiary:
+        def recent(self, limit=10):
+            raise AssertionError("非管理员不得读取握手流水")
+
+    hub.robot_queue = SimpleNamespace(pull_diary=_BoomDiary())
+    result = svc.handle_wecom_inbound({
+        "userId": "WcUser",
+        "content": "查在线",
+        "msgId": "oc-u",
+    })
+    assert result.get("ignored") is True
+    assert result.get("reply") == ""
+
+
+def test_wecom_online_check_can_be_disabled_in_command_store(env):
+    _, hub, svc = env
+    _bind_wecom_admin(hub)
+    svc.wecom_commands.save({"commands": {
+        "online_check": {"enabled": False,
+                         "aliases": ["查在线", "在线", "握手记录"]},
+    }})
+    result = svc.handle_wecom_inbound({
+        "userId": "WcAdmin",
+        "content": "查在线",
+        "msgId": "oc-off",
+    })
+    assert result.get("ignored") is True
+    assert "【查在线】" not in result.get("reply", "")
+    # 后台指令配置里仍能看到该指令定义，只是默认停用态可由配置关闭
+    row = next(c for c in svc.wecom_commands.overview()["commands"]
+               if c["id"] == "online_check")
+    assert row["enabled"] is False
+    assert row["defaultAliases"] == ["查在线", "在线", "握手记录"]

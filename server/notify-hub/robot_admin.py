@@ -19,6 +19,14 @@ except ImportError:  # 本地按 notify-hub 目录跑测试时，从仓库 serve
     sys.path.insert(0, str(_Path(__file__).resolve().parents[1]))
     from robot_commands import HELP_TEXT, HELP_USER_TEXT, RobotCommandBook
 
+try:
+    import wechat_robot as wrobot
+except ImportError:  # 兼容按文件路径加载、未把 notify-hub 放入 sys.path 的场景
+    import sys as _sys
+    from pathlib import Path as _Path
+    _sys.path.insert(0, str(_Path(__file__).resolve().parent))
+    import wechat_robot as wrobot
+
 
 _COMMANDISH = re.compile(
     r"^(菜单|帮助|help|指令|概览|状态|summary|房源|查房源|电表|查电表|"
@@ -676,21 +684,8 @@ class RobotAdmin:
     def _online_check(self) -> str:
         queue = getattr(self.hub, "robot_queue", None)
         diary = getattr(queue, "pull_diary", None)
-        rows: list[dict[str, Any]] = []
-        if diary is not None and hasattr(diary, "recent"):
-            try:
-                rows = diary.recent(10) or []
-            except Exception:
-                rows = []
-        lines = ["【查在线】最近10次握手时间（升序）"]
-        times = [str(row.get("ts") or "").strip() for row in rows if isinstance(row, dict)]
-        times = [item for item in times if item]
-        if times:
-            lines.extend(times)
-        else:
-            lines.append("暂无握手记录。")
-        lines.append("查询时间：" + time.strftime("%Y-%m-%d %H:%M:%S"))
-        return "\n".join(lines)
+        # 与企业微信插件共用同一文案/排序口径（wechat_robot.format_online_check）
+        return wrobot.format_online_check(diary, 10)
 
     def _test_push(self, binding: dict[str, Any]) -> str:
         token = str(binding.get("userToken") or "")

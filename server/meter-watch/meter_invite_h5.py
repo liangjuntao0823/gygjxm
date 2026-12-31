@@ -1072,6 +1072,12 @@ WECOM_COMMAND_DEFS: list[dict[str, Any]] = [
         "mode": "exact", "defaultAliases": ["封禁列表", "封禁IP列表", "黑名单"],
         "argsHint": "封禁列表",
     },
+    {
+        "id": "online_check", "title": "查在线握手记录（管理员）", "scene": "机器人运维",
+        "description": "仅后台管理员企业微信可用，返回微信机器人最近 10 次握手时间（升序，精确到秒），末行为查询时间；非管理员发送不回复。",
+        "mode": "exact", "defaultAliases": ["查在线", "在线", "握手记录"],
+        "argsHint": "查在线",
+    },
 ]
 
 
@@ -1658,6 +1664,38 @@ class InviteService:
         formatter = getattr(self.ipban, "format_ban_result", None)
         reply = formatter(result) if callable(formatter) else str(result.get("message") or result)
         return {"ok": True, "reply": reply, "admin": True, "command": "ip_ban"}
+
+    def handle_wecom_online_check(self, user_id: str, content: str) -> dict[str, Any] | None:
+        """管理员企微会话查询微信机器人最近握手时间；非管理员静默忽略。"""
+        if not self.wecom_commands.match_exact(content, "online_check"):
+            return None
+
+        _token, admin_user = self._wecom_admin_user(user_id)
+        if not admin_user:
+            # 非管理员不回应运维指令，避免暴露指令存在性；继续走普通消息流程。
+            return {"ok": True, "reply": "", "ignored": True, "admin": False}
+
+        queue = getattr(getattr(self.hub, "robot_queue", None), "pull_diary", None)
+        try:
+            # 与个人微信机器人共用同一份文案/排序实现（notify-hub/wechat_robot.py）
+            import wechat_robot as wrobot
+            reply = wrobot.format_online_check(queue, 10)
+        except Exception:
+            # 跨目录加载异常时的本地兜底，保证管理员仍能拿到握手时间。
+            rows: list[dict[str, Any]] = []
+            if queue is not None and hasattr(queue, "recent"):
+                try:
+                    rows = queue.recent(10) or []
+                except Exception:
+                    rows = []
+            times = [str(row.get("ts") or "").strip()
+                     for row in rows if isinstance(row, dict)]
+            times = [item for item in times if item]
+            lines = ["【查在线】最近10次握手时间（升序）"]
+            lines.extend(times if times else ["暂无握手记录。"])
+            lines.append("查询时间：" + time.strftime("%Y-%m-%d %H:%M:%S"))
+            reply = "\n".join(lines)
+        return {"ok": True, "reply": reply, "admin": True, "command": "online_check"}
 
     def query_meter_for_wecom(self, user_id: str, content: str) -> dict[str, Any] | None:
         """企微会话内直接查询单表；返回 None 表示不是直查指令。"""
@@ -2251,6 +2289,10 @@ class InviteService:
         ip_command = self.handle_wecom_ip_command(user_id, content)
         if ip_command is not None:
             return ip_command
+
+        online_command = self.handle_wecom_online_check(user_id, content)
+        if online_command is not None:
+            return online_command
 
         bind_enabled = self.wecom_commands.enabled("bind")
         code = InviteStore.parse_bind_message(content) if bind_enabled else None
