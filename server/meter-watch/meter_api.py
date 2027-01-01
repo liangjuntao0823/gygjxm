@@ -324,8 +324,10 @@ class CloudHandler(BaseHTTPRequestHandler):
         if path == "/api/meter/health":
             tenants = self.ctx.store.load_tenants()
             enabled = sum(1 for t in tenants.values() if isinstance(t, dict) and t.get("enabled"))
+            server_version = getattr(asym, "SERVER_VERSION", "")
             self._send({"ok": True, "service": "meter-watch", "time": mw.iso_now(),
-                        "tenants": len(tenants), "enabled": enabled})
+                        "tenants": len(tenants), "enabled": enabled,
+                        "serverVersion": server_version})
             return
         if path == "/api/meter/config":
             auth = self._require_auth()

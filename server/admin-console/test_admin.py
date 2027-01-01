@@ -622,6 +622,32 @@ class SystemBoardTests(unittest.TestCase):
             after_reboot = again.update_traffic(50_000, 80_000, "2027-01")
             self.assertEqual(after_reboot["usedOutBytes"], 80_000)
 
+    def test_release_info_current_and_backfill(self) -> None:
+        info = asym.release_info()
+        self.assertEqual(info["version"], asym.SERVER_VERSION)
+        self.assertTrue(str(info["version"]).startswith("v"))
+        self.assertTrue(info["releasedAt"])
+        releases = info["releases"]
+        self.assertTrue(releases)
+        current = [r for r in releases if r.get("current")]
+        self.assertEqual(len(current), 1)
+        self.assertEqual(current[0]["version"], asym.SERVER_VERSION)
+        backfill = [r for r in releases if r.get("backfilled")]
+        self.assertTrue(any(r.get("date") == "2026-12-31" for r in backfill))
+        for item in releases:
+            self.assertTrue(item.get("date"))
+            self.assertTrue(item.get("title"))
+            self.assertTrue(item.get("changes"))
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "overview 采样依赖 /proc")
+    def test_overview_includes_release(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            board = asym.SystemBoard(audit_path=Path(tmp) / "audit.json",
+                                     traffic_path=Path(tmp) / "traffic.json")
+            overview = board.overview()
+            self.assertEqual(overview["release"]["version"], asym.SERVER_VERSION)
+            self.assertTrue(overview["release"]["releases"])
+
 
 class AdminAuditTests(unittest.TestCase):
     def test_audit_survives_reload(self) -> None:

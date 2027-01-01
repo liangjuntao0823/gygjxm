@@ -703,6 +703,10 @@
         <section class="panel" id="panel-sys">
           <div class="panel-head"><div><h1>服务器与文件</h1><p>CPU、内存、流量、服务进程与后台操作日志；文件管理只读查看</p></div><div class="page-actions"><button class="btn ghost" onclick="activateTab('files')"><svg class="ico"><use href="#i-folder"/></svg>文件管理</button><button class="btn ghost" id="sys-refresh"><svg class="ico"><use href="#i-refresh"/></svg>刷新</button></div></div>
           <div class="kpis" id="sys-stats"></div>
+          <div class="card" id="sys-release-card" style="margin-top:14px">
+            <div class="card-head"><div class="card-title"><b>版本与发布记录</b><span>服务端程序版本（后端）与后台网页版本相互独立；后端每次发布在此登记，健康探针 /api/meter/health 同步返回服务端版本</span></div><div class="page-actions"><span class="tag gray" id="sys-web-version">后台网页 v__ADMIN_VERSION__</span></div></div>
+            <div id="sys-release" style="margin-top:12px"></div>
+          </div>
           <div class="card"><div class="card-head"><div class="card-title"><b>服务进程</b><span>meter-watch、麻将、推送中继、看家系统与 Nginx 8443 入口运行状态</span></div></div><div class="table-wrap" style="margin-top:10px"><table id="sys-svc"><thead><tr><th>服务</th><th>状态</th><th>子状态</th><th>PID</th><th>内存</th><th>操作</th></tr></thead><tbody></tbody></table></div></div>
           <div class="card">
             <div class="card-head"><div class="card-title"><b>设备与机器人接入</b><span>公寓管家 App 新设备首次绑定用 · 机器人微信绑定用 · 读写权限 · 24 小时自动轮换</span></div></div>

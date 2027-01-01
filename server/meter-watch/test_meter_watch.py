@@ -684,6 +684,7 @@ class TestApiFlow(unittest.TestCase):
         code, obj = self._req("GET", "/api/meter/health")
         self.assertEqual(code, 200)
         self.assertTrue(obj["ok"])
+        self.assertTrue(str(obj.get("serverVersion") or "").startswith("v"), obj)
 
         code, _ = self._req("GET", "/api/meter/config")
         self.assertEqual(code, 401)

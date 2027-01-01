@@ -766,6 +766,7 @@ async function loadSys(){
       <div class="kpi"><div class="kpi-top"><span class="kpi-label">内存</span><span class="kpi-icon green"><svg class="ico"><use href="#i-database"/></svg></span></div><div class="kpi-value"><b>${ov.memPercent??0}</b><small>%</small></div><div class="kpi-sub"><span>${fmtMB(ov.memUsed)} / ${fmtMB(ov.memTotal)}</span></div><div class="kpi-foot"><i class="green" style="width:${Math.min(100,ov.memPercent||0)}%"></i></div></div>
       <div class="kpi"><div class="kpi-top"><span class="kpi-label">磁盘</span><span class="kpi-icon amber"><svg class="ico"><use href="#i-server"/></svg></span></div><div class="kpi-value"><b>${ov.diskPercent??0}</b><small>%</small></div><div class="kpi-sub"><span>${fmtGB(ov.diskUsed)} / ${fmtGB(ov.diskTotal)}</span></div><div class="kpi-foot"><i class="amber" style="width:${Math.min(100,ov.diskPercent||0)}%"></i></div></div>
       <div class="kpi"><div class="kpi-top"><span class="kpi-label">剩余流量</span><span class="kpi-icon ${leftCls}"><svg class="ico"><use href="#i-gauge"/></svg></span></div><div class="kpi-value"><b>${hasTraffic?left.v:'—'}</b><small>${hasTraffic?left.u:''}</small></div><div class="kpi-sub"><span>${hasTraffic?`剩余 ${leftPct.toFixed(1)}% · 套餐 ${quota.v}${quota.u}`:'流量额度未配置'}</span></div><div class="kpi-foot"><i class="${leftCls}" style="width:${leftPct}%"></i></div></div>`;
+    try{renderServerRelease(ov.release);}catch(e){}
     $('sys-svc').querySelector('tbody').innerHTML=(s.services||[]).map(x=>`
       <tr><td>${esc(x.display)}<div class="subtitle">${esc(x.desc||'')}</div></td>
       <td><span class="tag ${x.active==='active'?'g':'r'}">${{active:'运行中',inactive:'已停止',dead:'已停止',failed:'异常',unknown:'未知'}[x.active]||x.active}</span></td>
@@ -876,6 +877,31 @@ function renderAudit(){
       <td class="nowrap"><span class="tag ${resultCls}">${esc(x.responseStatus||'—')} · ${resultText}</span>${x.durationMs?`<div class="subtitle">${esc(x.durationMs)} ms</div>`:''}</td>
     </tr>`;
   }).join('')||'<tr><td colspan="9"><div class="empty">没有匹配的日志</div></td></tr>';
+}
+function renderServerRelease(rel){
+  const box=$('sys-release');
+  if(!box)return;
+  try{
+    if(!rel||!rel.version){box.innerHTML='<div class="empty">版本信息暂不可用（后端可能尚未更新到含版本号的版本）</div>';return;}
+    const rows=(rel.releases||[]).map(r=>{
+      const tags=[r.current?'<span class="tag g">当前</span>':'',r.backfilled?'<span class="tag gray">历史补登</span>':''].join(' ');
+      const changes=(r.changes||[]).map(c=>`<li>${esc(c)}</li>`).join('');
+      return `<tr>
+        <td class="nowrap">${esc(r.date||'—')}</td>
+        <td class="nowrap"><b>${esc(r.version||'—')}</b> ${tags}</td>
+        <td><code>${esc(r.commit||'—')}</code></td>
+        <td><b>${esc(r.title||'')}</b>${changes?`<ul style="margin:6px 0 0;padding-left:18px;line-height:1.7">${changes}</ul>`:''}</td>
+      </tr>`;
+    }).join('');
+    box.innerHTML=`
+      <div class="row" style="gap:10px;flex-wrap:wrap;align-items:center;margin-bottom:12px">
+        <span class="tag g" style="font-size:13px;padding:4px 12px">服务端 ${esc(rel.version)}</span>
+        <span class="muted tiny">发布日期 ${esc(rel.releasedAt||'—')}</span>
+        <span class="muted tiny">健康探针 <code>/api/meter/health</code> 返回 <code>serverVersion</code></span>
+      </div>
+      <div class="table-wrap"><table><thead><tr><th style="width:104px">日期</th><th style="width:118px">版本</th><th style="width:168px">对应提交</th><th>更新内容</th></tr></thead><tbody>${rows||'<tr><td colspan="4"><div class="empty">暂无发布记录</div></td></tr>'}</tbody></table></div>
+      <div class="muted tiny" style="margin-top:8px">2026-12-31 之前的后端变更未逐条回溯；自 v1.0 起每次后端发布在此登记。</div>`;
+  }catch(e){box.innerHTML='<div class="empty">版本信息渲染失败</div>';}
 }
 async function sysCtrl(unit,action){
   const label={start:'启动',restart:'重启',stop:'停止'}[action]||action;

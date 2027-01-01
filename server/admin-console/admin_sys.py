@@ -162,6 +162,56 @@ TRAFFIC_FILE = "admin_traffic.json"
 MONTHLY_TRAFFIC_QUOTA_BYTES = 300_000_000_000  # 300GB/月（出网流量）
 BOOT_SEED_WINDOW_SEC = 24 * 3600
 
+# ---------------------------------------------------------------------------
+# 服务端版本与发布记录（后端运行时统一版本号）
+# 与后台网页版本 ADMIN_VERSION（build_admin.py）相互独立：后者只随前端构建递增。
+# 每次部署 meter-watch / notify-hub 等后端运行时：
+#   1) 递增 SERVER_VERSION（常规 +0.1，紧急热修 +0.0.1）并更新 SERVER_RELEASED_AT；
+#   2) 在 SERVER_RELEASES 顶部追加一条（日期 / 版本 / 对应提交 / 摘要）；
+#   3) 走本地测试 → commit+push → 备份部署 → 冒烟，严禁先部署后补提交。
+# /api/meter/health 返回 serverVersion；后台「系统 → 服务器与文件」读 overview.release。
+# ---------------------------------------------------------------------------
+SERVER_VERSION = "v1.0"
+SERVER_RELEASED_AT = "2027-01-01"
+SERVER_RELEASES: list[dict[str, Any]] = [
+    {
+        "version": "v1.0",
+        "date": "2027-01-01",
+        "commit": "566e286",
+        "current": True,
+        "backfilled": False,
+        "title": "麻将群新增抢答谜语与战绩称号，抽签改为每人每天一签；撤回引发闪退的@补丁",
+        "changes": [
+            "群内新增「猜谜语」抢答：出题不提前泄露提示，猜中累计按自然日清零",
+            "新增战绩搞笑称号",
+            "「抽签」改为每人每天一签，当天重复抽签复用同一支签",
+            "撤回当日傍晚的群回复强制@发起人补丁（1271f78）：该补丁触发微信插件 0.5.19 真@发送路径闪退，已由 566e286 精确撤回，线上恢复稳定版",
+        ],
+    },
+    {
+        "version": "历史补登",
+        "date": "2026-12-31",
+        "commit": "4e85423 / 28ec633",
+        "current": False,
+        "backfilled": True,
+        "title": "机器人掉线阈值与误报修复、管理员「查在线」指令、后台推送状态展示",
+        "changes": [
+            "修复机器人掉线判定阈值与误报，掉线/恢复通知与后台推送状态展示优化（4e85423）",
+            "微信机器人与企业微信插件新增管理员「查在线」，返回最近握手时间（4e85423、28ec633）",
+            "安全巡检与推送中继同步更新（4e85423）",
+        ],
+    },
+]
+
+
+def release_info() -> dict[str, Any]:
+    """服务端版本与发布记录（纯内存常量，供 health 与后台看板共用）。"""
+    return {
+        "version": SERVER_VERSION,
+        "releasedAt": SERVER_RELEASED_AT,
+        "releases": [dict(item) for item in SERVER_RELEASES],
+    }
+
 
 def _read_lines(path: str) -> list[str]:
     try:
@@ -731,6 +781,7 @@ class SystemBoard:
             "diskFree": disk.free,
             "diskPercent": round(disk.used / disk.total * 100, 1) if disk.total else 0.0,
             "traffic": traffic,
+            "release": release_info(),
         }
 
     @staticmethod
