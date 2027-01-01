@@ -77,16 +77,16 @@ _rng = random.SystemRandom()
 _last_index = -1
 
 
-def draw_fortune() -> dict[str, str | int]:
-    """随机返回一签；进程内尽量避免连续两签完全相同。"""
-    global _last_index
+def format_fortune(one_based_index: int) -> dict[str, str | int]:
+    """按 1-based 编号重建签文（每日一签复用原签时使用）；越界自动收敛到合法范围。"""
     count = len(FORTUNES)
-    index = _rng.randrange(count) if count else 0
-    if count > 1:
-        while index == _last_index:
-            index = _rng.randrange(count)
-    _last_index = index
-
+    if count <= 0:
+        return {"index": 0, "title": "", "poem": "", "meaning": "", "reply": ""}
+    try:
+        index = int(one_based_index) - 1
+    except (TypeError, ValueError):
+        index = 0
+    index = max(0, min(index, count - 1))
     title, poem, meaning = FORTUNES[index]
     return {
         "index": index + 1,
@@ -99,3 +99,15 @@ def draw_fortune() -> dict[str, str | int]:
             f"解签：{meaning}"
         ),
     }
+
+
+def draw_fortune() -> dict[str, str | int]:
+    """随机返回一签；进程内尽量避免连续两签完全相同。"""
+    global _last_index
+    count = len(FORTUNES)
+    index = _rng.randrange(count) if count else 0
+    if count > 1:
+        while index == _last_index:
+            index = _rng.randrange(count)
+    _last_index = index
+    return format_fortune(index + 1)

@@ -32,9 +32,26 @@ if str(_CURRENT_DIR) not in sys.path:
     sys.path.insert(0, str(_CURRENT_DIR))
 
 try:
-    from mahjong_fortunes import draw_fortune
+    from mahjong_fortunes import draw_fortune, format_fortune
 except ImportError:  # 兼容从 server/ 根目录按包路径启动
-    from meter_watch.mahjong_fortunes import draw_fortune
+    from meter_watch.mahjong_fortunes import draw_fortune, format_fortune
+
+try:
+    from mahjong_riddles import (
+        judge as judge_riddle,
+        random_praise,
+        draw_riddle,
+        compact_text,
+        normalize_answer,
+    )
+except ImportError:  # 兼容从 server/ 根目录按包路径启动
+    from meter_watch.mahjong_riddles import (
+        judge as judge_riddle,
+        random_praise,
+        draw_riddle,
+        compact_text,
+        normalize_answer,
+    )
 
 
 DIRECT_OPEN_ROOM_ID = "group.direct_open_room"
@@ -44,6 +61,11 @@ DEFAULT_MAHJONG_API_BASE = "http://127.0.0.1:8878"
 DEFAULT_MAHJONG_PUBLIC_BASE = "https://114.132.200.210:8878"
 DEFAULT_MAHJONG_ADMIN_PASSWORD_FILE = "/opt/jianli-majiang/admin.password"
 _MAHJONG_TZ = timezone(timedelta(hours=8))
+
+# 抢答谜语玩法参数
+RIDDLE_TTL_SEC = 180          # 一道谜语 3 分钟未答出自动揭晓
+RIDDLE_WRONG_HINT = 3         # 全群累计答错 3 次自动给提示
+RIDDLE_WRONG_COOLDOWN_SEC = 15  # 同一人答错后 15 秒内静默，防刷屏
 
 
 class MahjongRoomError(RuntimeError):
@@ -395,6 +417,8 @@ class MahjongQuery:
         state_home = Path(command_home) if command_home else Path(ledger_dir)
         self.open_room_state_path = Path(state_path) if state_path else (
             state_home / "mahjong_open_rooms.json")
+        # 娱乐玩法状态（每日一签、抢答谜语、当日猜中榜），与开房状态分开存、原子写。
+        self.fun_state_path = state_home / "mahjong_fun_state.json"
         self.room_client = room_client or MahjongRoomClient()
         self._sleep = sleep or time.sleep
         self._state_lock = threading.RLock()
@@ -741,6 +765,360 @@ class MahjongQuery:
                 out[group_id] = record
         return out
 
+    # ------------------------------------------------------------------
+    # 娱乐玩法：每日一签 / 搞笑称号 / 抢答谜语（状态独立存 mahjong_fun_state.json）
+    # ------------------------------------------------------------------
+    @staticmethod
+    def _default_fun_state() -> dict[str, Any]:
+        return {"version": 1, "fortunes": {}, "riddles": {}, "riddleScores": {}}
+
+    def _load_fun_state(self) -> dict[str, Any]:
+        with self._state_lock:
+            try:
+                obj = json.loads(self.fun_state_path.read_text(encoding="utf-8"))
+            except FileNotFoundError:
+                return self._default_fun_state()
+            except (OSError, json.JSONDecodeError, ValueError):
+                return self._default_fun_state()
+            if not isinstance(obj, dict):
+                return self._default_fun_state()
+            out = self._default_fun_state()
+            for key in ("fortunes", "riddles", "riddleScores"):
+                if isinstance(obj.get(key), dict):
+                    out[key] = obj[key]
+            return out
+
+    def _save_fun_state(self, state: dict[str, Any]) -> None:
+        with self._state_lock:
+            self.fun_state_path.parent.mkdir(parents=True, exist_ok=True)
+            fd, tmp_name = tempfile.mkstemp(
+                prefix=f".{self.fun_state_path.name}.", suffix=".tmp",
+                dir=str(self.fun_state_path.parent),
+            )
+            try:
+                with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                    json.dump(state, fh, ensure_ascii=False, indent=2)
+                os.replace(tmp_name, self.fun_state_path)
+            except Exception:
+                try:
+                    os.unlink(tmp_name)
+                except OSError:
+                    pass
+                raise
+
+    @staticmethod
+    def _fun_scope(group_id: str) -> str:
+        g = str(group_id or "").strip()
+        return g if g.endswith("@chatroom") else "_private_"
+
+    @staticmethod
+    def _fun_sender(sender_id: str, sender_name: str) -> str:
+        return (str(sender_id or "").strip()
+                or str(sender_name or "").strip() or "anon")
+
+    @staticmethod
+    def _fun_today() -> str:
+        # 与 _day_records 的“今日”口径保持一致：服务器本地自然日，避免两套日期。
+        return time.strftime("%Y-%m-%d", time.localtime())
+
+    # ---------------- 每日一签（每人每天一支，重复抽签复用原签） ----------------
+    FORTUNE_REUSED_HINT = "今天的签已经抽过啦，每天一支、明天自动刷新～"
+
+    def _fortune_daily(self, group_id: str, sender_id: str, sender_name: str) -> dict[str, Any]:
+        scope = self._fun_scope(group_id)
+        skey = self._fun_sender(sender_id, sender_name)
+        fkey = f"{scope}|{skey}"
+        today = self._fun_today()
+        with self._state_lock:
+            state = self._load_fun_state()
+            fortunes = state.setdefault("fortunes", {})
+            rec = fortunes.get(fkey)
+            reused = False
+            idx = 0
+            if isinstance(rec, dict) and str(rec.get("date") or "") == today:
+                idx = _num(rec.get("index"), 0)
+                if idx >= 1:
+                    reused = True
+            if not reused:
+                drawn = draw_fortune()
+                idx = int(drawn.get("index") or 0)
+                fortunes[fkey] = {"date": today, "index": idx}
+                # 顺手清掉非今天的旧记录，避免状态文件无限增长。
+                for old_key in [k for k, v in fortunes.items()
+                                if not (isinstance(v, dict)
+                                        and str(v.get("date") or "") == today)]:
+                    fortunes.pop(old_key, None)
+                self._save_fun_state(state)
+        fortune = format_fortune(idx)
+        reply = str(fortune.get("reply") or "")
+        if reused:
+            reply = f"{self.FORTUNE_REUSED_HINT}\n{reply}"
+        return {
+            "ok": True,
+            "reply": reply,
+            "command": "group.fortune",
+            "fortuneIndex": fortune.get("index"),
+            "fortuneReused": reused,
+            "mentionWxid": sender_id if sender_name and sender_id else "",
+            "mentionName": sender_name,
+        }
+
+    # ---------------- 战绩搞笑称号（只用已核实字段：总分/胡牌局数/番型/场数） ----------------
+    def _day_player_stats(self, day_offset: int = 0) -> dict[str, Any]:
+        records = self._day_records(day_offset)
+        players: dict[str, dict[str, Any]] = {}
+        top_fan = {"mult": -1.0, "fanName": "", "winnerName": ""}
+        for rec in records:
+            data = rec.get("data") if isinstance(rec.get("data"), dict) else rec
+            hist = data.get("history") if isinstance(data.get("history"), list) else []
+            names = _names(data)
+            scores = _scores(data, hist)
+            wins, fans = _stats(data)
+            for i in range(4):
+                name = names[i]
+                if name == "—":
+                    continue
+                player = players.setdefault(
+                    name, {"score": 0, "wins": 0, "games": 0, "fan": 0.0})
+                player["score"] += scores[i]
+                player["wins"] += wins[i]
+                player["games"] += 1
+                player["fan"] += float(fans[i] or 0)
+            for h in hist:
+                if not isinstance(h, dict):
+                    continue
+                fan_name = str(h.get("fanName") or "").strip()
+                mult = _num(h.get("mult") or 0)
+                if fan_name and float(mult) >= top_fan["mult"]:
+                    top_fan = {
+                        "mult": float(mult),
+                        "fanName": fan_name,
+                        "winnerName": str(h.get("winnerName") or "").strip(),
+                    }
+        return {"records": records, "players": players, "topFan": top_fan}
+
+    def _today_titles(self) -> str:
+        stats = self._day_player_stats(0)
+        players = stats["players"]
+        top = stats["topFan"]
+        today = time.strftime("%m-%d")
+        if not stats["records"] or not players:
+            return f"【今日搞笑称号 · {today}】\n今天还没有战绩，先开一局打打看～"
+
+        by_score = sorted(players.items(),
+                           key=lambda kv: (kv[1]["score"], kv[1]["wins"]), reverse=True)
+        by_wins = sorted(players.items(), key=lambda kv: kv[1]["wins"], reverse=True)
+        by_games = sorted(players.items(), key=lambda kv: kv[1]["games"], reverse=True)
+        titles: dict[str, list[str]] = {name: [] for name in players}
+
+        champion, cp = by_score[0]
+        if cp["score"] > 0:
+            titles[champion].append(f"🏆 今日财神（{_signed(cp['score'])}分）")
+        else:
+            titles[champion].append(f"🛡️ 保本大师（{_signed(cp['score'])}分，全场最稳）")
+
+        win_name, wp = by_wins[0]
+        if wp["wins"] > 0:
+            titles[win_name].append(f"🤖 胡牌机器（{wp['wins']}局）")
+
+        if top["fanName"]:
+            fan_who = top["winnerName"] if top["winnerName"] in players else champion
+            mult_text = f"{_fan_text(top['mult'])}番" if top["mult"] > 0 else ""
+            fan_label = top["fanName"] + (f" {mult_text}" if mult_text else "")
+            titles[fan_who].append(f"🌟 番王（{fan_label}）")
+
+        game_name, gp = by_games[0]
+        if gp["games"] >= 2:
+            titles[game_name].append(f"🔥 劳模（参与{gp['games']}场）")
+
+        lines = [f"【今日搞笑称号 · {today}】"]
+        for name, _player in by_score:
+            if titles.get(name):
+                lines.append(f"{name}：" + "、".join(titles[name]))
+        lines.append("🀄️ 纯属娱乐，输赢看淡，明天再战～")
+        return "\n".join(lines)
+
+    # ---------------- 抢答谜语状态机 ----------------
+    def _riddle_create(self, state: dict[str, Any], scope: str,
+                       sender_id: str, sender_name: str,
+                       exclude_rid: int | None = None) -> str | None:
+        item = draw_riddle(exclude_rid=exclude_rid)
+        if not item:
+            return None
+        now_ms = int(time.time() * 1000)
+        pending = {
+            "rid": item["rid"],
+            "q": item["q"],
+            "answer": item["answer"],
+            "aliases": list(item.get("aliases") or []),
+            "hint": item.get("hint") or "",
+            "explain": item.get("explain") or "",
+            "expiresAt": now_ms + RIDDLE_TTL_SEC * 1000,
+            "askedBy": sender_id or "",
+            "askedByName": sender_name or "",
+            "wrong": 0,
+            "hintGiven": False,
+            "lastWrong": {},
+        }
+        state.setdefault("riddles", {})[scope] = pending
+        return (
+            "🀄️ 猜谜语时间到！\n"
+            f"【谜面】{item['q']}\n"
+            f"💡 提示：{item.get('hint') or ''}\n"
+            "直接 @机器人 发答案抢答；卡住发「谜语提示」，放弃发「谜语谜底」，"
+            f"换一题发「换一题」。{RIDDLE_TTL_SEC // 60} 分钟内有效。"
+        )
+
+    @staticmethod
+    def _riddle_reveal_text(pending: dict[str, Any], expired: bool) -> str:
+        prefix = "⏰ 时间到，谜底是" if expired else "🀄️ 谜底是"
+        return (
+            f"{prefix}「{pending.get('answer')}」。{pending.get('explain') or ''}\n"
+            "本局结束，发「猜谜语」再来一题～"
+        )
+
+    def _riddle_start(self, group_id: str, sender_id: str, sender_name: str) -> dict[str, Any]:
+        scope = self._fun_scope(group_id)
+        with self._state_lock:
+            state = self._load_fun_state()
+            old = state.get("riddles", {}).get(scope)
+            exclude = _num(old.get("rid"), 0) if isinstance(old, dict) else None
+            reply = self._riddle_create(state, scope, sender_id, sender_name, exclude)
+            if reply is None:
+                return {"ok": True, "reply": "谜语题库还没准备好，稍后再试～",
+                        "command": "group.riddle"}
+            self._save_fun_state(state)
+        return {"ok": True, "reply": reply, "command": "group.riddle"}
+
+    def _riddle_hint(self, group_id: str, sender_id: str, sender_name: str) -> dict[str, Any]:
+        scope = self._fun_scope(group_id)
+        now_ms = int(time.time() * 1000)
+        with self._state_lock:
+            state = self._load_fun_state()
+            pending = state.get("riddles", {}).get(scope)
+            if not isinstance(pending, dict) or _num(pending.get("expiresAt"), 0) < now_ms:
+                if isinstance(pending, dict):
+                    state["riddles"].pop(scope, None)
+                    self._save_fun_state(state)
+                reply = "现在没有进行中的谜语，发「猜谜语」我出题～"
+            else:
+                pending["hintGiven"] = True
+                self._save_fun_state(state)
+                reply = (f"💡 提示：{pending.get('hint') or '再想想，答案是麻将里常见的牌名或术语。'}\n"
+                         "继续 @机器人 发答案；发「谜语谜底」直接揭晓。")
+        return {"ok": True, "reply": reply, "command": "group.riddle_hint"}
+
+    def _riddle_reveal(self, group_id: str, sender_id: str, sender_name: str) -> dict[str, Any]:
+        scope = self._fun_scope(group_id)
+        now_ms = int(time.time() * 1000)
+        with self._state_lock:
+            state = self._load_fun_state()
+            pending = state.get("riddles", {}).get(scope)
+            if not isinstance(pending, dict):
+                reply = "现在没有进行中的谜语，发「猜谜语」我出题～"
+            else:
+                expired = _num(pending.get("expiresAt"), 0) < now_ms
+                state["riddles"].pop(scope, None)
+                self._save_fun_state(state)
+                reply = self._riddle_reveal_text(pending, expired)
+        return {"ok": True, "reply": reply, "command": "group.riddle_reveal"}
+
+    def _riddle_try_answer(self, raw: str, group_id: str,
+                           sender_id: str, sender_name: str) -> dict[str, Any] | None:
+        """非指令文本的抢答入口；没有进行中的谜语时返回 None，维持原静默 ignored。"""
+        if not self._group_allowed(group_id):
+            return None
+        scope = self._fun_scope(group_id)
+        now_ms = int(time.time() * 1000)
+        compact = compact_text(raw)
+        if not compact:
+            return None
+        with self._state_lock:
+            state = self._load_fun_state()
+            riddles = state.setdefault("riddles", {})
+            pending = riddles.get(scope)
+            if not isinstance(pending, dict):
+                return None
+
+            # 懒过期：超时直接揭晓并清局。
+            if _num(pending.get("expiresAt"), 0) < now_ms:
+                riddles.pop(scope, None)
+                self._save_fun_state(state)
+                return {"ok": True, "command": "group.riddle_reveal",
+                        "reply": self._riddle_reveal_text(pending, True)}
+
+            # 控制词：换一题（在当前 state 上重建，避免重复读盘覆盖）。
+            if any(k in compact for k in
+                   ("换一题", "再来一题", "下一题", "换一个", "换道题", "换题")):
+                old_rid = _num(pending.get("rid"), 0)
+                reply = self._riddle_create(state, scope, sender_id, sender_name, old_rid)
+                self._save_fun_state(state)
+                return {"ok": True, "command": "group.riddle", "reply": reply or ""}
+
+            # 控制词：要提示（精确集合 + 结尾兜底，避免误伤“答案是…”）。
+            if (compact in ("提示", "提示一下", "给个提示", "要提示",
+                            "谜语提示", "猜谜提示", "hint")
+                    or compact.endswith("提示")):
+                pending["hintGiven"] = True
+                self._save_fun_state(state)
+                return {"ok": True, "command": "group.riddle_hint",
+                        "reply": (f"💡 提示：{pending.get('hint') or '再想想～'}\n"
+                                 "继续 @机器人 发答案；发「谜语谜底」直接揭晓。")}
+
+            # 控制词：揭晓/放弃（必须是完整词，“答案东风”这类走判题）。
+            if compact in ("谜底", "答案", "公布谜底", "公布答案", "揭晓谜底",
+                           "揭晓答案", "放弃", "不猜了", "放弃猜谜", "放弃谜语", "揭晓"):
+                riddles.pop(scope, None)
+                self._save_fun_state(state)
+                return {"ok": True, "command": "group.riddle_reveal",
+                        "reply": self._riddle_reveal_text(pending, False)}
+
+            # 判答案：剥掉“答案是/我猜是”等引导词后再比对。
+            core = normalize_answer(raw)
+            if not core:
+                return None
+            if judge_riddle(pending, core):
+                sk = self._fun_sender(sender_id, sender_name)
+                scores = state.setdefault("riddleScores", {}).setdefault(scope, {})
+                entry = scores.get(sk)
+                if not isinstance(entry, dict):
+                    entry = {"name": sender_name or "牌友", "correct": 0}
+                entry["correct"] = _num(entry.get("correct"), 0) + 1
+                if sender_name:
+                    entry["name"] = sender_name
+                scores[sk] = entry
+                riddles.pop(scope, None)
+                self._save_fun_state(state)
+                praise = random_praise()
+                return {
+                    "ok": True,
+                    "command": "group.riddle",
+                    "riddleCorrect": True,
+                    "reply": (
+                        f"🎉 恭喜猜中！谜底是「{pending.get('answer')}」。"
+                        f"{pending.get('explain') or ''}\n"
+                        f"{praise}（你今天已猜中 {entry['correct']} 题）"
+                    ),
+                }
+
+            # 答错：同一人冷却期内静默，防止连刷；全群累计答错 3 次自动提示。
+            sk = self._fun_sender(sender_id, sender_name)
+            last_wrong = pending.setdefault("lastWrong", {})
+            now_s = now_ms // 1000
+            if now_s - _num(last_wrong.get(sk), 0) < RIDDLE_WRONG_COOLDOWN_SEC:
+                return None
+            last_wrong[sk] = now_s
+            pending["wrong"] = _num(pending.get("wrong"), 0) + 1
+            if pending["wrong"] >= RIDDLE_WRONG_HINT and not pending.get("hintGiven"):
+                pending["hintGiven"] = True
+                self._save_fun_state(state)
+                return {"ok": True, "command": "group.riddle",
+                        "reply": (f"差一点点～给个提示：{pending.get('hint') or '再想想'}\n"
+                                 "继续 @机器人 发答案，或发「谜语谜底」揭晓。")}
+            self._save_fun_state(state)
+            return {"ok": True, "command": "group.riddle",
+                    "reply": "不对哦，再想想～ 卡住发「谜语提示」，放弃发「谜语谜底」。"}
+
     def _direct_invite_text(self, code: str) -> str:
         invite_url = f"{self.room_client.public_base}/?join={code}&net=server"
         return (
@@ -984,6 +1362,12 @@ class MahjongQuery:
 
         hit = self.book.resolve("group", raw)
         if not hit:
+            # 抢答谜语：仅当本群有未结束的谜语时接管普通文本（答案 / 裸“提示”“谜底”）；
+            # 没有进行中的谜语必须维持静默 ignored，不打扰正常群聊。
+            riddle_result = self._riddle_try_answer(
+                raw, group_id, sender_id, sender_name)
+            if riddle_result is not None:
+                return riddle_result
             return {"ok": True, "reply": "", "ignored": True}
         cid, arg = hit
 
@@ -1007,19 +1391,22 @@ class MahjongQuery:
             # 已配置麻将群时，抽签只在该群响应；未配置时保留可测试性。
             if not self._group_allowed(group_id):
                 return {"ok": True, "reply": "", "ignored": True}
-            fortune = draw_fortune()
-            reply = str(fortune["reply"])
-            if sender_name:
-                first_line, rest = reply.split("\n", 1)
-                reply = f"@{sender_name} {first_line}\n{rest}"
-            return {
-                "ok": True,
-                "reply": reply,
-                "command": cid,
-                "fortuneIndex": fortune["index"],
-                "mentionWxid": sender_id if sender_name and sender_id else "",
-                "mentionName": sender_name,
-            }
+            # 每人每天一支，重复抽签复用当天原签；@ 由 answer() 外层统一添加。
+            return self._fortune_daily(group_id, sender_id, sender_name)
+        if cid == "group.titles":
+            return {"ok": True, "reply": self._today_titles(), "command": cid}
+        if cid == "group.riddle":
+            if not self._group_allowed(group_id):
+                return {"ok": True, "reply": "", "ignored": True}
+            return self._riddle_start(group_id, sender_id, sender_name)
+        if cid == "group.riddle_hint":
+            if not self._group_allowed(group_id):
+                return {"ok": True, "reply": "", "ignored": True}
+            return self._riddle_hint(group_id, sender_id, sender_name)
+        if cid == "group.riddle_reveal":
+            if not self._group_allowed(group_id):
+                return {"ok": True, "reply": "", "ignored": True}
+            return self._riddle_reveal(group_id, sender_id, sender_name)
         if cid == "group.today_overview":
             return {"ok": True, "reply": self._admin_overview(include_watcher=False),
                     "command": cid}
