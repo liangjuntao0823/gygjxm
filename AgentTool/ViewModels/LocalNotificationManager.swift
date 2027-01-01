@@ -141,7 +141,7 @@ final class LocalNotificationManager: NSObject, UNUserNotificationCenterDelegate
         switch p.paymentMethod { case "季付": interval=3; case "半年付": interval=6; case "年付": interval=12; default: interval=1 }
         var due = p.leaseStartDate, index = 0
         while due <= p.leaseEndDate {
-            let recordMonth: Int = p.paymentMethod == "季付" ? (index+1)*3 : p.paymentMethod == "半年付" ? (index+1)*6 : p.paymentMethod == "年付" ? 12 : index+1
+            let recordMonth = PayoutSchedule.recordMonth(for: p.paymentMethod, index: index)
             let paid = p.monthlyPayouts.first(where: { $0.month == recordMonth })?.isPaid ?? false
             if !paid && due >= Calendar.current.date(byAdding: .day, value: -30, to: day)! { return due }
             index += 1; due = cal.date(byAdding: .month, value: interval, to: due) ?? p.leaseEndDate.addingTimeInterval(1)
@@ -280,13 +280,7 @@ enum BusinessReminderPlanner {
         var due = p.leaseStartDate
         var index = 0
         while due <= p.leaseEndDate {
-            let recordMonth: Int
-            switch p.paymentMethod {
-            case "季付": recordMonth = (index + 1) * 3
-            case "半年付": recordMonth = (index + 1) * 6
-            case "年付": recordMonth = 12
-            default: recordMonth = index + 1
-            }
+            let recordMonth = PayoutSchedule.recordMonth(for: p.paymentMethod, index: index)
             let paid = p.monthlyPayouts.first(where: { $0.month == recordMonth })?.isPaid ?? false
             if !paid && due >= cal.date(byAdding: .day, value: -30, to: day)! { return due }
             index += 1

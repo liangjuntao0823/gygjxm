@@ -286,6 +286,198 @@ let listed = outstanding(caseE, upTo: 2026, 11)
 expect(listed == [TestRecord(year: 2026, month: 10, isPaid: false)], "9.9 欠租清单只统计计划内的 2026-10，漏列计划外 11 月")
 
 // ============================================================================
+// 10. 包租付租期次统一口径（PayoutSchedule 等价实现，b102 小组件排序修复）
+//     规则：真实付款月按「起租月 + 期序×每期月数」滚动（季付不固定 3/6/9/12）；
+//     monthlyPayouts.month 是内部期编号（季付 3/6/9/12…），不是真实自然月；
+//     旧版误写的错月记录（如季付合同出现 month=10）是孤儿，不参与期数/排序。
+//     以下全部为虚构数据。
+// ============================================================================
+struct CorePayoutRecord {
+    let method: String
+    let start: Date
+    let dueDay: Int
+    let monthlyRent: Double
+    let freeDays: Int
+    let paidMonths: Set<Int>
+    let amounts: [Int: Double]
+    let orphanMonths: [Int]
+}
+
+struct CorePeriod: Equatable {
+    let index: Int
+    let recordMonth: Int
+    let displayMonth: Int
+    let due: Date
+    let amount: Double
+    let paid: Bool
+    let overdue: Bool
+    let daysDiff: Int
+}
+
+enum CoreSchedule {
+    static func periodMonths(_ m: String) -> Int { m == "季付" ? 3 : (m == "半年付" ? 6 : (m == "年付" ? 12 : 1)) }
+    static func periodCount(_ m: String) -> Int { m == "季付" ? 4 : (m == "半年付" ? 2 : (m == "年付" ? 1 : 12)) }
+    static func recordMonth(_ m: String, _ i: Int) -> Int { (i + 1) * periodMonths(m) }
+    static func legalMonths(_ m: String) -> Set<Int> { Set((0..<periodCount(m)).map { recordMonth(m, $0) }) }
+    static func displayMonth(startMonth sm: Int, index i: Int, pm: Int) -> Int { ((sm - 1 + i * pm) % 12) + 1 }
+
+    static func dueDate(start: Date, dueDay: Int, index i: Int, pm: Int, cal: Calendar) -> Date {
+        let c = cal.dateComponents([.year, .month, .day], from: start)
+        let sy = c.year!, sm = c.month!, sd = c.day!
+        let month = displayMonth(startMonth: sm, index: i, pm: pm)
+        let year = sy + (sm - 1 + i * pm) / 12
+        let monthStart = cal.date(from: DateComponents(year: year, month: month, day: 1))!
+        let maxDay = cal.range(of: .day, in: .month, for: monthStart)!.count
+        let day = min(max(1, dueDay > 0 ? dueDay : sd), maxDay)
+        return cal.date(from: DateComponents(year: year, month: month, day: day))!
+    }
+
+    static func plannedAmount(rent: Double, freeDays: Int, method: String, index i: Int) -> Double {
+        let count = periodCount(method), pm = 12 / count
+        let totalDays = pm * 30, daily = rent / 30.0
+        var rem = freeDays
+        for k in 0..<count {
+            let free = min(rem, totalDays)
+            if k == i { return daily * Double(totalDays - free) }
+            rem -= free
+        }
+        return 0
+    }
+
+    static func periods(_ r: CorePayoutRecord, now: Date, cal: Calendar) -> [CorePeriod] {
+        let count = periodCount(r.method), pm = periodMonths(r.method)
+        let sm = cal.component(.month, from: r.start)
+        return (0..<count).map { i in
+            let rm = recordMonth(r.method, i)
+            let paid = r.paidMonths.contains(rm)
+            let due = dueDate(start: r.start, dueDay: r.dueDay, index: i, pm: pm, cal: cal)
+            let amount = (r.amounts[rm] ?? 0) > 0
+                ? r.amounts[rm]!
+                : plannedAmount(rent: r.monthlyRent, freeDays: r.freeDays, method: r.method, index: i)
+            let overdue = due < now
+            let daysDiff = abs(cal.dateComponents([.day], from: now, to: due).day ?? 0)
+            return CorePeriod(index: i, recordMonth: rm,
+                              displayMonth: displayMonth(startMonth: sm, index: i, pm: pm),
+                              due: due, amount: amount, paid: paid,
+                              overdue: overdue, daysDiff: daysDiff)
+        }
+    }
+
+    static func nextUnpaid(_ r: CorePayoutRecord, now: Date, cal: Calendar) -> CorePeriod? {
+        periods(r, now: now, cal: cal).first { !$0.paid }
+    }
+
+    static func orphanMonths(in r: CorePayoutRecord) -> [Int] {
+        let legal = legalMonths(r.method)
+        return r.orphanMonths.filter { !legal.contains($0) }.sorted()
+    }
+
+    static func urgencySorted(_ items: [CorePeriod]) -> [CorePeriod] {
+        items.sorted { a, b in
+            if a.overdue != b.overdue { return a.overdue && !b.overdue }
+            if a.overdue && b.overdue { return a.daysDiff > b.daysDiff }
+            return a.daysDiff < b.daysDiff
+        }
+    }
+}
+
+var coreCal = Calendar(identifier: .gregorian)
+coreCal.timeZone = TimeZone(identifier: "UTC")!
+func coreDate(_ y: Int, _ m: Int, _ d: Int) -> Date {
+    coreCal.date(from: DateComponents(year: y, month: m, day: d))!
+}
+func ymd(_ d: Date) -> (Int, Int, Int) {
+    let c = coreCal.dateComponents([.year, .month, .day], from: d)
+    return (c.year!, c.month!, c.day!)
+}
+func makePayout(method: String = "季付", start: Date, dueDay: Int = 1, rent: Double = 1000,
+                free: Int = 45, paid: Set<Int> = [], amounts: [Int: Double] = [:],
+                orphans: [Int] = []) -> CorePayoutRecord {
+    CorePayoutRecord(method: method, start: start, dueDay: dueDay, monthlyRent: rent,
+                     freeDays: free, paidMonths: paid, amounts: amounts, orphanMonths: orphans)
+}
+let coreNow = coreDate(2027, 1, 1)
+
+// 10.1 内部期编号集合
+expect(CoreSchedule.legalMonths("季付") == [3, 6, 9, 12], "10.1a 季付内部编号 3/6/9/12")
+expect(CoreSchedule.legalMonths("半年付") == [6, 12], "10.1b 半年付内部编号 6/12")
+expect(CoreSchedule.legalMonths("年付") == [12], "10.1c 年付内部编号 12")
+expect(CoreSchedule.legalMonths("月付") == Set(1...12), "10.1d 月付内部编号 1..12")
+
+// 10.2 孤儿记录识别：季付合同出现 month=10 即异常，合法 month=6 不算
+let orphanCase = makePayout(start: coreDate(2026, 7, 1), paid: [3, 6], orphans: [10])
+expect(CoreSchedule.orphanMonths(in: orphanCase) == [10], "10.2 季付 month=10 识别为孤儿")
+expect(CoreSchedule.orphanMonths(in: makePayout(start: coreDate(2026, 7, 1), paid: [3, 6])).isEmpty,
+       "10.2b 正常记录无孤儿")
+
+// 10.3 7 月起租季付：真实付款日滚动 7/1、10/1、次年 1/1、4/1（不是固定 3/6/9/12）
+let julQuarter = makePayout(start: coreDate(2026, 7, 1))
+let julDates = CoreSchedule.periods(julQuarter, now: coreNow, cal: coreCal).map { ymd($0.due) }
+expect(julDates == [(2026, 7, 1), (2026, 10, 1), (2027, 1, 1), (2027, 4, 1)],
+       "10.3 7月起租季付付款日按起租月滚动并精确跨年")
+
+// 10.4 2 月起租季付：2/5/8/11
+let febQuarter = makePayout(start: coreDate(2026, 2, 1))
+let febDates = CoreSchedule.periods(febQuarter, now: coreNow, cal: coreCal).map { ymd($0.due) }
+expect(febDates == [(2026, 2, 1), (2026, 5, 1), (2026, 8, 1), (2026, 11, 1)],
+       "10.4 2月起租季付付款月为 2/5/8/11")
+
+// 10.5 月付 5/10 起租，第 9 期（i=8）落到次年 1/10，内部编号 9
+let mayMonthly = makePayout(method: "月付", start: coreDate(2026, 5, 10), dueDay: 10, free: 45,
+                           paid: Set(1...8))
+if let p9 = CoreSchedule.nextUnpaid(mayMonthly, now: coreNow, cal: coreCal) {
+    expect(ymd(p9.due) == (2027, 1, 10) && p9.displayMonth == 1 && p9.recordMonth == 9,
+           "10.5 月付5/10起租第9期=2027-01-10（内部编号9）")
+} else {
+    expect(false, "10.5 应存在第9期未付")
+}
+
+// 10.6 免租期 45 天摊抵：首期 1500，之后每期 3000（月租 1000、季付）
+let julAmounts = CoreSchedule.periods(julQuarter, now: coreNow, cal: coreCal).map { $0.amount }
+expect(zip(julAmounts, [1500.0, 3000.0, 3000.0, 3000.0]).allSatisfy { abs($0 - $1) < 0.01 },
+       "10.6 免租45天摊抵金额 1500/3000/3000/3000")
+
+// 10.7 金额优先取实际登记（>0），否则才用计划金额
+let recorded = makePayout(start: coreDate(2026, 7, 1), paid: [3], amounts: [6: 3050])
+if let p = CoreSchedule.nextUnpaid(recorded, now: coreNow, cal: coreCal) {
+    expect(p.recordMonth == 6 && abs(p.amount - 3050) < 0.01, "10.7 未付期有登记金额时优先 3050")
+} else {
+    expect(false, "10.7 应找到第2期")
+}
+
+// 10.8 回归主用例：已付合法期 3、6，另有 month=10 孤儿；下期必须是 2027-01-01（编号9/3000），
+//     不能把孤儿当成第 3 笔已付而错推到 2027-04-01
+let bugCase = makePayout(start: coreDate(2026, 7, 1), paid: [3, 6], orphans: [10])
+if let next = CoreSchedule.nextUnpaid(bugCase, now: coreNow, cal: coreCal) {
+    expect(next.recordMonth == 9 && ymd(next.due) == (2027, 1, 1) && abs(next.amount - 3000) < 0.01,
+           "10.8 孤儿 month=10 不影响下期：仍为 2027-01-01 / 编号9 / 3000")
+} else {
+    expect(false, "10.8 应存在未付期")
+}
+
+// 10.9 交租日 31 号在 2 月收敛到月末（2027 平年 28 天）
+let endMonth = makePayout(method: "月付", start: coreDate(2026, 12, 31), dueDay: 31, free: 0)
+let endDates = CoreSchedule.periods(endMonth, now: coreNow, cal: coreCal).prefix(3).map { ymd($0.due) }
+expect(Array(endDates) == [(2026, 12, 31), (2027, 1, 31), (2027, 2, 28)],
+       "10.9 31号交租在2月收敛到28号且不漂移")
+
+// 10.10 逾期优先：12/1（逾期31天）> 12/20（逾期12天）> 1/10（未来9天）
+let overdueA = makePayout(method: "月付", start: coreDate(2026, 9, 1), dueDay: 1, free: 0, paid: [1, 2, 3])
+let overdueC = makePayout(method: "月付", start: coreDate(2026, 8, 20), dueDay: 20, free: 0, paid: [1, 2, 3, 4])
+let futureB = makePayout(method: "月付", start: coreDate(2026, 5, 10), dueDay: 10, free: 45, paid: Set(1...8))
+let picked = CoreSchedule.urgencySorted([
+    CoreSchedule.nextUnpaid(futureB, now: coreNow, cal: coreCal)!,
+    CoreSchedule.nextUnpaid(overdueA, now: coreNow, cal: coreCal)!,
+    CoreSchedule.nextUnpaid(overdueC, now: coreNow, cal: coreCal)!,
+]).map { ymd($0.due) }
+expect(picked == [(2026, 12, 1), (2026, 12, 20), (2027, 1, 10)],
+       "10.10 逾期优先且逾期越久越靠前，未逾期按临近排序")
+
+// 10.11 全部合法期付清 → 无下期
+let allPaid = makePayout(start: coreDate(2026, 7, 1), paid: [3, 6, 9, 12])
+expect(CoreSchedule.nextUnpaid(allPaid, now: coreNow, cal: coreCal) == nil, "10.11 四期付清后无下期")
+
+// ============================================================================
 // 汇总
 // ============================================================================
 if failed == 0 {

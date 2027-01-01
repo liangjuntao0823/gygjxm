@@ -16,57 +16,13 @@ struct PayoutView: View {
     @State private var showRefreshTip = false
     @State private var refreshVersion = 0
 
-    // 计算下次付租信息
-    // 根据付款方式获取每期对应的月份（用于关联monthlyPayouts，与详情页一致）
-    private func periodMonth(for payout: PayoutRecord, index: Int) -> Int {
-        switch payout.paymentMethod {
-        case "季付": return (index + 1) * 3
-        case "半年付": return (index + 1) * 6
-        case "年付": return 12
-        default: return index + 1
-        }
-    }
-
+    // 下次付租信息：统一走 PayoutSchedule（按起租月滚动、精确跨年、逾期优先、金额优先实际登记）
     private func nextPayoutInfo(for payout: PayoutRecord) -> (month: Int, day: Int, amount: Double, isOverdue: Bool, daysDiff: Int) {
-        let calendar = Calendar.current
-        let now = Date()
-
-        let startDate = payout.leaseStartDate
-        let startMonth = calendar.component(.month, from: startDate)
-        let startDay = calendar.component(.day, from: startDate)
-        let periodCount = payout.paymentMethod == "月付" ? 12 : payout.paymentMethod == "季付" ? 4 : payout.paymentMethod == "半年付" ? 2 : 1
-        let periodMonths = 12 / periodCount
-
-        // 找到下一个未付的期
-        for i in 0..<periodCount {
-            // 查找记录用固定期数月（与详情页periodMonth一致）
-            let recordMonth = periodMonth(for: payout, index: i)
-            // 显示用实际付款月（考虑起租月）
-            var displayMonth = startMonth + i * periodMonths
-            if displayMonth > 12 { displayMonth = ((displayMonth - 1) % 12) + 1 }
-
-            let record = payout.monthlyPayouts.first(where: { $0.month == recordMonth })
-            if record == nil || !record!.isPaid {
-                // 金额：优先用记录中的金额（如果>0），否则用默认的月租×期数月数
-                let defaultAmount = (payout.monthlyRent ?? 0) * Double(periodMonths)
-                let amount = (record?.amount ?? 0) > 0 ? record!.amount : defaultAmount
-
-                // 计算付款日期（用于判断逾期和天数差）
-                var dateComps = DateComponents()
-                dateComps.year = calendar.component(.year, from: startDate) + (startMonth + i * periodMonths - 1) / 12
-                dateComps.month = displayMonth
-                dateComps.day = startDay
-                let payDate = calendar.date(from: dateComps) ?? startDate
-
-                // 使用日历准确计算天数差
-                let isOverdue = payDate < now
-                let rawDays = calendar.dateComponents([.day], from: now, to: payDate).day ?? 0
-                let daysDiff = abs(rawDays)
-
-                return (displayMonth, startDay, amount, isOverdue, daysDiff)
-            }
+        guard let p = PayoutSchedule.nextUnpaid(for: payout) else {
+            return (0, 0, 0, false, 999)
         }
-        return (0, 0, 0, false, 999)
+        let day = Calendar.current.component(.day, from: p.dueDate)
+        return (p.displayMonth, day, p.amount, p.isOverdue, p.daysDiff)
     }
 
     // 预计算排序信息
@@ -394,9 +350,9 @@ struct PayoutView: View {
 struct PayoutRow: View {
     let payout: PayoutRecord
 
-    // 合法期数月份集合（过滤历史快捷付租可能写入的错月记录，保证已付统计准确）
+    // 合法内部期编号集合（过滤历史快捷付租可能写入的错月孤儿记录，保证已付统计准确）
     private var validMonths: Set<Int> {
-        Set((0..<periodCount).map { periodMonth(for: $0) })
+        PayoutSchedule.legalRecordMonths(for: payout.paymentMethod)
     }
 
     private var paidCount: Int {
@@ -411,52 +367,19 @@ struct PayoutRow: View {
         payout.monthlyUtilityRecords.filter { $0.isSettled }.reduce(0) { $0 + $1.waterAmount + $1.electricAmount }
     }
 
-    // 根据付款方式计算付款期数
+    // 计划期数（统一口径）
     private var periodCount: Int {
-        switch payout.paymentMethod {
-        case "季付": return 4
-        case "半年付": return 2
-        case "年付": return 1
-        default: return 12
-        }
+        PayoutSchedule.periodCount(for: payout.paymentMethod)
     }
 
-    // 根据付款方式获取每期对应的月份
-    private func periodMonth(for index: Int) -> Int {
-        switch payout.paymentMethod {
-        case "季付": return (index + 1) * 3
-        case "半年付": return (index + 1) * 6
-        case "年付": return 12
-        default: return index + 1
-        }
-    }
-
-    // 下次打租信息（根据起租月日计算付款日期）
+    // 下次打租信息：统一走 PayoutSchedule（起租月滚动、跨年、31 号收敛、金额优先实际登记）
     private var nextPayout: (month: Int, day: Int, amount: Double)? {
-        let calendar = Calendar.current
-        let startMonth = calendar.component(.month, from: payout.leaseStartDate)
-        let startDay = calendar.component(.day, from: payout.leaseStartDate)
-        let periodMonths = 12 / periodCount
-
-        for i in 0..<periodCount {
-            let month = periodMonth(for: i)
-            // 计算该期的付款月份：起租月 + i*periodMonths
-            var payMonth = startMonth + i * periodMonths
-            if payMonth > 12 { payMonth = payMonth % 12 }
-            if payMonth == 0 { payMonth = 12 }
-
-            if let record = payout.monthlyPayouts.first(where: { $0.month == month }), !record.isPaid {
-                return (payMonth, startDay, record.amount)
-            } else if payout.monthlyPayouts.first(where: { $0.month == month }) == nil {
-                // 没有记录说明还未付，计算默认金额
-                let defaultAmount = calculatePeriodAmount(for: i)
-                return (payMonth, startDay, defaultAmount)
-            }
-        }
-        return nil
+        guard let p = PayoutSchedule.nextUnpaid(for: payout) else { return nil }
+        let day = Calendar.current.component(.day, from: p.dueDate)
+        return (p.displayMonth, day, p.amount)
     }
 
-    // 计算所有期的金额（免租期可跨越多期）
+    // 计算所有期的金额（免租期可跨越多期，用于卡片“年租”展示）
     private var allPeriodAmounts: [Double] {
         let monthlyRent = (payout.monthlyRent ?? 0) > 0 ? (payout.monthlyRent ?? 0) : payout.annualRent / 12.0
         var remainingFreeDays = payout.rentFreeDays
@@ -472,16 +395,6 @@ struct PayoutRow: View {
             remainingFreeDays -= freeDays
         }
         return amounts
-    }
-
-    // 根据免租期计算每期金额
-    private func calculatePeriodAmount(for index: Int) -> Double {
-        let amounts = allPeriodAmounts
-        if index < amounts.count {
-            return amounts[index]
-        }
-        let monthlyRent = (payout.monthlyRent ?? 0) > 0 ? (payout.monthlyRent ?? 0) : payout.annualRent / 12.0
-        return monthlyRent * Double(12 / periodCount)
     }
 
     var body: some View {
@@ -654,6 +567,7 @@ struct PayoutDetailView: View {
     @State private var editingRecordID: UUID?
     @State private var tempEditDate = Date()
     @State private var showDateWheel = false
+    @State private var pendingDeleteOrphan: PayoutMonthRecord?
 
     private var dateFormatter: DateFormatter {
         let f = DateFormatter()
@@ -697,6 +611,27 @@ struct PayoutDetailView: View {
         payout.monthlyUtilityRecords = newUtilityRecords
         oldUtilityRecords.forEach { modelContext.delete($0) }
         try? modelContext.save()
+        onSave()
+    }
+
+    // b102：旧版快捷付租按真实自然月误写的游离记录（不属于当前付款方式任何一期）
+    private var orphanRecords: [PayoutMonthRecord] {
+        PayoutSchedule.orphanRecords(in: payout)
+    }
+
+    // 仅删除异常标签记录；调用前由弹窗二次确认。正常期记录不受影响。
+    private func deleteOrphan(_ record: PayoutMonthRecord) {
+        payout.monthlyPayouts.removeAll { $0.id == record.id }
+        modelContext.delete(record)
+        do {
+            try modelContext.save()
+            BackupLogStore.log(category: "包租", action: "清理异常付款记录", result: "成功",
+                               detail: "房号\(payout.roomNumber) 标签\(record.month)月 \(Int(record.amount))元")
+        } catch {
+            BackupLogStore.log(category: "包租", action: "清理异常付款记录", result: "失败",
+                               detail: error.localizedDescription)
+        }
+        NotificationCenter.default.post(name: .dashboardDataChanged, object: nil)
         onSave()
     }
 
@@ -794,6 +729,48 @@ struct PayoutDetailView: View {
                         let month = periodMonth(for: idx)
                         let amount = calculatePeriodAmount(for: idx)
                         MonthPayoutRow(payout: payout, month: month, label: periodLabel(for: idx), defaultAmount: amount)
+                    }
+                }
+
+                if !orphanRecords.isEmpty {
+                    Section {
+                        ForEach(orphanRecords, id: \.id) { rec in
+                            HStack(spacing: 10) {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text("月份标签 \(rec.month)月 · \(Int(rec.amount))元")
+                                        .font(.subheadline)
+                                        .foregroundColor(.themeText)
+                                    if let paidDate = rec.paidDate {
+                                        Text("登记于 \(dateFormatter.string(from: paidDate))")
+                                            .font(.caption2)
+                                            .foregroundColor(.secondary)
+                                    }
+                                }
+                                Spacer()
+                                Button(role: .destructive) {
+                                    pendingDeleteOrphan = rec
+                                } label: {
+                                    Image(systemName: "trash")
+                                        .font(.system(size: 15))
+                                }
+                                .buttonStyle(.borderless)
+                            }
+                        }
+                    } header: {
+                        Text("异常付款记录（\(orphanRecords.count)）")
+                    } footer: {
+                        Text("这些记录的月份标签不属于「\(payout.paymentMethod)」计划的任何一期，多为旧版快捷付租按自然月误写，不会计入已付次数与金额。若确认没有实际收款，可点右侧删除；删除前会再次确认。")
+                    }
+                    .alert("删除这条异常付款记录？",
+                           isPresented: Binding(
+                               get: { pendingDeleteOrphan != nil },
+                               set: { if !$0 { pendingDeleteOrphan = nil } }
+                           ),
+                           presenting: pendingDeleteOrphan) { rec in
+                        Button("删除", role: .destructive) { deleteOrphan(rec) }
+                        Button("取消", role: .cancel) { pendingDeleteOrphan = nil }
+                    } message: { rec in
+                        Text("将删除「\(payout.roomNumber)」标签 \(rec.month)月、\(Int(rec.amount))元的付款记录，删除后不可恢复（可从云端备份找回）。请先确认该笔未实际收款。")
                     }
                 }
 

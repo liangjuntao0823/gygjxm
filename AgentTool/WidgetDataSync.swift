@@ -125,59 +125,25 @@ enum WidgetDataSync {
         let miscOutSum = miscOut.reduce(0.0) { $0 + $1.amount }
         let netIncome = commission + miscInSum - miscOutSum
 
-        // 5. 最近包租应付：按起租月+付款方式+已付期数直接计算下一期（不依赖月计划记录是否存在）
+        // 5. 最近包租应付：与包租列表/工作台共用 PayoutSchedule
+        //    （按起租月滚动真实付款日、精确跨年、逾期优先；旧版误写的错月孤儿记录自动忽略）
         let payoutReq = FetchDescriptor<PayoutRecord>(predicate: #Predicate { !$0.isDeleted })
         let payouts = (try? modelContext.fetch(payoutReq)) ?? []
         var payoutRoom = "—"
         var payoutDate = "--/--"
         var payoutAmount = 0.0
-        var nearest: (room: String, date: Date, amount: Double)?
-        for pr in payouts {
-            // 期数与每期月数
-            let periodCount: Int
-            switch pr.paymentMethod {
-            case "季付": periodCount = 4
-            case "半年付": periodCount = 2
-            case "年付": periodCount = 1
-            default: periodCount = 12
-            }
-            let periodMonths = 12 / periodCount
-            let paidCount = pr.monthlyPayouts.filter { $0.isPaid }.count
-            let nextIndex = paidCount
-            guard nextIndex < periodCount else { continue } // 本期已全部付完
-            // 实际付款月：起租月 + 期数偏移（回绕 1-12），日取起租日
-            let startMonth = cal.component(.month, from: pr.leaseStartDate)
-            let startDay = max(1, min(31, pr.rentDueDay))
-            var payMonth = startMonth + nextIndex * periodMonths
-            if payMonth > 12 { payMonth = ((payMonth - 1) % 12) + 1 }
-            // 金额（含免租期摊抵，与打租计划一致）
-            let monthlyRent = (pr.monthlyRent ?? 0) > 0 ? (pr.monthlyRent ?? 0) : pr.annualRent / 12.0
-            var remainingFreeDays = pr.rentFreeDays
-            let dailyRent = monthlyRent / 30.0
-            var amount: Double = 0
-            for i in 0..<periodCount {
-                let totalDays = periodMonths * 30
-                let freeDays = min(remainingFreeDays, totalDays)
-                let payableDays = totalDays - freeDays
-                if i == nextIndex { amount = dailyRent * Double(payableDays) }
-                remainingFreeDays -= freeDays
-            }
-            // 年份：当年该期若已过本月1日，顺延到下一年
-            var comps = DateComponents(year: year, month: payMonth, day: startDay)
-            if let d = cal.date(from: comps), d < monthStart {
-                comps.year = year + 1
-            }
-            guard let d = cal.date(from: comps) else { continue }
-            if let nn = nearest {
-                if d < nn.date { nearest = (pr.roomNumber, d, amount) }
-            } else {
-                nearest = (pr.roomNumber, d, amount)
-            }
+        let candidates: [(room: String, period: PayoutPeriod)] = payouts.compactMap { pr in
+            guard let p = PayoutSchedule.nextUnpaid(for: pr, now: now, calendar: cal) else { return nil }
+            return (pr.roomNumber, p)
         }
-        if let nn = nearest {
-            payoutRoom = nn.room
-            payoutDate = String(format: "%02d/%02d", cal.component(.month, from: nn.date), cal.component(.day, from: nn.date))
-            payoutAmount = nn.amount
+        let sortedCandidates = PayoutSchedule.urgencySort(candidates) { $0.period }
+        if let pick = sortedCandidates.first {
+            let p = pick.period
+            let m = cal.component(.month, from: p.dueDate)
+            let d = cal.component(.day, from: p.dueDate)
+            payoutRoom = pick.room
+            payoutDate = String(format: "%02d/%02d", m, d)
+            payoutAmount = p.amount
         }
 
         // 6. 本月剩余百分比

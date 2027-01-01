@@ -310,17 +310,7 @@ struct DashboardView: View {
         }
     }
 
-    // 根据付款方式获取每期对应的月份（用于关联monthlyPayouts，与详情页一致）
-    private func periodMonth(for payout: PayoutRecord, index: Int) -> Int {
-        switch payout.paymentMethod {
-        case "季付": return (index + 1) * 3
-        case "半年付": return (index + 1) * 6
-        case "年付": return 12
-        default: return index + 1
-        }
-    }
-
-    // 包租房付租提醒：离付租日3天内或已逾期的
+    // 包租房付租提醒：离付租日 7 天内或已逾期的（期次/日期/金额统一走 PayoutSchedule）
     private func loadPayoutReminders() -> [PayoutReminder] {
         let calendar = Calendar.current
         let now = Date()
@@ -330,60 +320,23 @@ struct DashboardView: View {
         guard let payouts = try? modelContext.fetch(descriptor) else { return [] }
 
         for payout in payouts {
-            let startDate = payout.leaseStartDate
-            let startMonth = calendar.component(.month, from: startDate)
-            let startDay = calendar.component(.day, from: startDate)
-            let periodCount = payout.paymentMethod == "月付" ? 12 : payout.paymentMethod == "季付" ? 4 : payout.paymentMethod == "半年付" ? 2 : 1
-            let periodMonths = 12 / periodCount
+            // 统一口径：第一条未付期（按起租月滚动的真实付款日、精确跨年、31 号收敛、金额优先实际登记）
+            guard let p = PayoutSchedule.nextUnpaid(for: payout, now: now, calendar: calendar) else { continue }
 
-            // 找到下一个未付的期
-            for i in 0..<periodCount {
-                // 查找记录用固定期数月（与详情页periodMonth一致）
-                let recordMonth = periodMonth(for: payout, index: i)
-                // 显示用实际付款月（考虑起租月）
-                var displayMonth = startMonth + i * periodMonths
-                if displayMonth > 12 { displayMonth = ((displayMonth - 1) % 12) + 1 }
-
-                let record = payout.monthlyPayouts.first(where: { $0.month == recordMonth })
-                if record == nil || !record!.isPaid {
-                    // v2.19：金额优先用记录中的金额，否则直接取付租计划该期应付（已按免租期扣减）
-                    let amount = (record?.amount ?? 0) > 0 ? record!.amount : payout.plannedAmount(forPeriodIndex: i)
-
-                    // 计算付款日期（用于判断逾期和天数差）
-                    var dateComps = DateComponents()
-                    dateComps.year = calendar.component(.year, from: startDate) + (startMonth + i * periodMonths - 1) / 12
-                    dateComps.month = displayMonth
-                    // v2.19：付款日 31 号遇到 30 天的月份同样收敛到当月最后一天
-                    var monthFirstComps = DateComponents()
-                    monthFirstComps.year = dateComps.year
-                    monthFirstComps.month = displayMonth
-                    monthFirstComps.day = 1
-                    let monthFirst = calendar.date(from: monthFirstComps) ?? startDate
-                    let daysInMonth = calendar.range(of: .day, in: .month, for: monthFirst)?.count ?? 31
-                    dateComps.day = min(max(startDay, 1), daysInMonth)
-                    let payDate = calendar.date(from: dateComps) ?? startDate
-
-                    // 使用日历准确计算天数差
-                    let isOverdue = payDate < now
-                    let rawDays = calendar.dateComponents([.day], from: now, to: payDate).day ?? 0
-                    let daysDiff = abs(rawDays)
-
-                    // 显示条件：逾期 或 3天内到期
-                    if isOverdue || rawDays <= 7 {
-                        reminders.append(PayoutReminder(
-                            payout: payout,
-                            roomNumber: payout.roomNumber,
-                            paymentMethod: payout.paymentMethod,
-                            amount: amount,
-                            payMonth: displayMonth,
-                            recordMonth: recordMonth,
-                            payDay: startDay,
-                            isOverdue: isOverdue,
-                            daysDiff: daysDiff
-                        ))
-                    }
-                    break
-                }
+            // 显示条件：已逾期，或 7 天内到期（逾期时 daysDiff 为逾期天数，天然满足）
+            if p.isOverdue || p.daysDiff <= 7 {
+                let payDay = calendar.component(.day, from: p.dueDate)
+                reminders.append(PayoutReminder(
+                    payout: payout,
+                    roomNumber: payout.roomNumber,
+                    paymentMethod: payout.paymentMethod,
+                    amount: p.amount,
+                    payMonth: p.displayMonth,
+                    recordMonth: p.recordMonth,
+                    payDay: payDay,
+                    isOverdue: p.isOverdue,
+                    daysDiff: p.daysDiff
+                ))
             }
         }
 
