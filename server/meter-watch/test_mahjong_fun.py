@@ -127,6 +127,7 @@ class RiddleFlowTests(FunTestBase):
         score = self._state()["riddleScores"][GROUP]["u3"]
         self.assertEqual(score["correct"], 1)
         self.assertEqual(score["name"], "阿丙")
+        self.assertEqual(score["date"], time.strftime("%Y-%m-%d", time.localtime()))
 
     def test_wrong_then_registered_hint_then_bare_reveal(self):
         _, pending = self._start()
@@ -233,6 +234,25 @@ class RiddleFlowTests(FunTestBase):
         scores = self._state()["riddleScores"][GROUP]
         self.assertEqual(scores["u1"]["correct"], 2)
         self.assertEqual(scores["u2"]["correct"], 1)
+
+    def test_score_resets_next_day(self):
+        _, p1 = self._start(sender="u1", name="阿甲")
+        win1 = self._say(f"答案 {p1['answer']}", sender="u1", name="阿甲")
+        self.assertIn("已猜中 1 题", win1.get("reply") or "")
+
+        # 模拟昨天已累计 5 题（旧记录即使没有 date 字段，也按过期处理）。
+        state = self._state()
+        state["riddleScores"][GROUP]["u1"] = {
+            "date": "2000-01-01", "name": "阿甲", "correct": 5}
+        self._save_state(state)
+
+        _, p2 = self._start(sender="u1", name="阿甲")
+        win2 = self._say(f"答案 {p2['answer']}", sender="u1", name="阿甲")
+        # 跨自然日重新从 1 开始，不能把昨天的 5 题带进“今天”。
+        self.assertIn("已猜中 1 题", win2.get("reply") or "")
+        score = self._state()["riddleScores"][GROUP]["u1"]
+        self.assertEqual(score["correct"], 1)
+        self.assertEqual(score["date"], time.strftime("%Y-%m-%d", time.localtime()))
 
     def test_riddle_library_is_served(self):
         # 题库自身的完整性在 mahjong_riddles 自检里覆盖，这里确认服务端可出题。

@@ -1079,10 +1079,16 @@ class MahjongQuery:
                 return None
             if judge_riddle(pending, core):
                 sk = self._fun_sender(sender_id, sender_name)
+                today = self._fun_today()
                 scores = state.setdefault("riddleScores", {}).setdefault(scope, {})
+                # 当天猜中榜：清掉本群非今天的记录（含旧版无 date 字段），避免无限增长。
+                for old_sk in [k for k, v in scores.items()
+                               if not (isinstance(v, dict)
+                                       and str(v.get("date") or "") == today)]:
+                    scores.pop(old_sk, None)
                 entry = scores.get(sk)
                 if not isinstance(entry, dict):
-                    entry = {"name": sender_name or "牌友", "correct": 0}
+                    entry = {"date": today, "name": sender_name or "牌友", "correct": 0}
                 entry["correct"] = _num(entry.get("correct"), 0) + 1
                 if sender_name:
                     entry["name"] = sender_name
