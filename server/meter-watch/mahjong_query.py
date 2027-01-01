@@ -961,10 +961,10 @@ class MahjongQuery:
             "lastWrong": {},
         }
         state.setdefault("riddles", {})[scope] = pending
+        # 出题不提前泄露 hint；提示只能由「谜语提示」指令或连错 3 次自动给出。
         return (
             "🀄️ 猜谜语时间到！\n"
             f"【谜面】{item['q']}\n"
-            f"💡 提示：{item.get('hint') or ''}\n"
             "直接 @机器人 发答案抢答；卡住发「谜语提示」，放弃发「谜语谜底」，"
             f"换一题发「换一题」。{RIDDLE_TTL_SEC // 60} 分钟内有效。"
         )

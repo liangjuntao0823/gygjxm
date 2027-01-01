@@ -106,6 +106,8 @@ class RiddleFlowTests(FunTestBase):
         d = self._say("猜谜语", sender=sender, name=name)
         self.assertEqual(d.get("command"), "group.riddle")
         self.assertIn("谜面", d.get("reply") or "")
+        # 出题不能提前泄底：提示内容只能在主动要提示或连错 3 次后出现。
+        self.assertNotIn("💡 提示：", d.get("reply") or "")
         pending = self._state()["riddles"][GROUP]
         return d, pending
 
