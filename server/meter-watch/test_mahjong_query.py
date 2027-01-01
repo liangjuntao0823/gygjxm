@@ -391,24 +391,6 @@ class MahjongQueryTests(unittest.TestCase):
         self.assertTrue((d.get("reply") or "").startswith("你抽到了第"))
         self.assertEqual(d.get("mentionName"), "")
 
-    def test_group_reply_with_wxid_but_no_name_still_at_prefix_and_wxid(self):
-        # 线上越狱插件群聊只上报 wxid、取不到昵称：仍须以 @ 开头并下发 mentionWxid，
-        # 插件 0.5.17+ 才会设置 m_nsAtUserList 触发微信群 @ 提醒。
-        d = self.q.answer("抽签", group_id="mj@chatroom",
-                          sender_id="wxid_demo", sender_name="")
-        self.assertEqual(d.get("command"), "group.fortune")
-        self.assertEqual(d.get("mentionWxid"), "wxid_demo")
-        self.assertEqual(d.get("mentionName"), "")
-        reply = d.get("reply") or ""
-        self.assertTrue(reply.startswith("@"), reply)
-        self.assertRegex(reply, r"^@\S+\s+\S")
-
-    def test_group_reply_without_any_sender_keeps_plain(self):
-        d = self.q.answer("抽签", group_id="mj@chatroom")
-        self.assertEqual(d.get("command"), "group.fortune")
-        self.assertFalse((d.get("reply") or "").startswith("@"))
-        self.assertFalse(d.get("mentionWxid"))
-
     def test_every_group_command_mentions_only_requester(self):
         for command in ("昨日战绩", "今日战绩", "查房 819036"):
             with self.subTest(command=command):

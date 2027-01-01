@@ -824,10 +824,6 @@ class MahjongQuery:
     # ---------------- 每日一签（每人每天一支，重复抽签复用原签） ----------------
     FORTUNE_REUSED_HINT = "今天的签已经抽过啦，每天一支、明天自动刷新～"
 
-    # 群聊上报可能只有 wxid、没有昵称（插件取不到非好友群成员昵称）；用中性称呼兜底，
-    # 拼出 @ 前缀以满足插件 0.5.17+ 的真实 @ 发送条件，at 列表仍指向本人 wxid。
-    FALLBACK_MENTION_NAME = "牌友"
-
     def _fortune_daily(self, group_id: str, sender_id: str, sender_name: str) -> dict[str, Any]:
         scope = self._fun_scope(group_id)
         skey = self._fun_sender(sender_id, sender_name)
@@ -863,7 +859,7 @@ class MahjongQuery:
             "command": "group.fortune",
             "fortuneIndex": fortune.get("index"),
             "fortuneReused": reused,
-            "mentionWxid": sender_id,
+            "mentionWxid": sender_id if sender_name and sender_id else "",
             "mentionName": sender_name,
         }
 
@@ -1394,7 +1390,7 @@ class MahjongQuery:
                 "ok": True,
                 "reply": f"麻将开房链接：\n{game_url}",
                 "command": cid,
-                "mentionWxid": sender_id,
+                "mentionWxid": sender_id if sender_name and sender_id else "",
                 "mentionName": sender_name,
             }
         if cid == "group.fortune":
@@ -1475,24 +1471,20 @@ class MahjongQuery:
         if not str(group_id or "").endswith("@chatroom"):
             return result
         reply = result.get("reply")
-        if not isinstance(reply, str) or not reply.strip():
+        name = _sender_name(sender_name)
+        if not name or not isinstance(reply, str) or not reply.strip():
             return result
 
-        name = _sender_name(sender_name)
-        raw = str(text or "").replace(chr(0x200b), "").replace(chr(0x2005), " ")
+        prefix = f"@{name}"
+        if not reply.startswith(prefix + " "):
+            first_line, sep, rest = reply.partition("\n")
+            reply = f"{prefix} {first_line}" + (sep + rest if sep else "")
+            result["reply"] = reply
+
+        raw = str(text or "").replace("\u200b", "").replace("\u2005", " ")
         prefix_sender, _ = _strip_group_sender_prefix(raw)
         resolved_sender = str(sender_id or prefix_sender or "").strip()
-
-        # 插件 0.5.17+ 只有在回复以“@”开头时才会设置 m_nsAtUserList 真正 @ 发起人；
-        # 群聊上报可能只有 wxid、没有昵称（非好友/通讯录未缓存）。有昵称用昵称，
-        # 无昵称但有 wxid 时用中性称呼兜底拼出 @ 前缀，at 列表仍指向真实 wxid。
+        result["mentionName"] = name
         if resolved_sender:
             result["mentionWxid"] = resolved_sender
-        if name:
-            result["mentionName"] = name
-        label = name or (self.FALLBACK_MENTION_NAME if resolved_sender else "")
-        if label and not reply.startswith("@"):
-            prefix = f"@{label}"
-            first_line, sep, rest = reply.partition('\n')
-            result["reply"] = f"{prefix} {first_line}" + (sep + rest if sep else "")
         return result
