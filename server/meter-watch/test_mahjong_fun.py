@@ -238,6 +238,28 @@ class RiddleFlowTests(FunTestBase):
         self.assertIn("answer", item)
         self.assertTrue(mr.judge(item, item["answer"]))
 
+    def test_wechat_at_prefix_is_stripped_for_commands_and_answers(self):
+        # 线上插件转发的文本带「@机器人昵称 」前缀（  为 U+2005 四分之一空格），
+        # 必须先剥掉 @ 前缀再做指令解析与抢答判题。
+        bot = "@麻将小助手" + chr(0x2005)
+
+        def say_prefixed(text, sender="u1", name="阿甲"):
+            return self.q.answer(bot + text, group_id=GROUP,
+                                 sender_id=sender, sender_name=name)
+
+        start = say_prefixed("猜谜语")
+        self.assertEqual(start.get("command"), "group.riddle")
+        answer = self._state()["riddles"][GROUP]["answer"]
+
+        # 答案同样带 @ 前缀和“我猜是”引导词，仍要判对，并 @ 答题人。
+        win = say_prefixed("我猜是" + answer, sender="u2", name="阿乙")
+        self.assertTrue(win.get("riddleCorrect"))
+        self.assertTrue((win.get("reply") or "").startswith("@阿乙 "))
+
+        # 其他指令带同一前缀也能正常命中。
+        self.assertEqual(say_prefixed("抽签").get("command"), "group.fortune")
+        self.assertEqual(say_prefixed("今日称号").get("command"), "group.titles")
+
 
 class TitlesTests(FunTestBase):
     def test_titles_from_real_fixture(self):
