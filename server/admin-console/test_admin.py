@@ -1656,6 +1656,162 @@ class AdminStaticMobileScrollTests(unittest.TestCase):
         self.assertIn("enableInsightShare", built)
 
 
+class DeliveryResendTests(unittest.TestCase):
+    """补发闭环：原事件回写 resends，列表按补发新事件的最新状态派生结果。"""
+
+    def _console_with_failed(self):
+        hub = FakeHub({"hub-admin": {
+            "username": "涛", "role": "admin",
+            "events": [{
+                "id": "ev_fail", "module": "house", "type": "新增房源",
+                "title": "新增房源", "body": "1-2334",
+                "at": _recent_delivery_at(30),
+                "status": "failed", "sent": 0, "total": 0, "results": [],
+            }]}})
+        return hub, apush.PushConsole(hub, None)
+
+    def _fail_ref(self) -> str:
+        return apush._delivery_ref("hub-admin", "ev_fail")
+
+    def _append_new_event(self, hub, event_id, status, sent, total, results=None):
+        hub.users["hub-admin"]["events"].append({
+            "id": event_id, "module": "house", "type": "新增房源",
+            "title": "新增房源", "body": "1-2334",
+            "at": _recent_delivery_at(1),
+            "status": status, "sent": sent, "total": total,
+            "results": results or [],
+        })
+
+    def test_resend_links_new_event_and_marks_failed(self):
+        hub, pc = self._console_with_failed()
+
+        def fake_dispatch(*a, **k):
+            return {"ok": True, "sent": 0, "total": 0, "robotOk": True,
+                    "robotId": "q-1", "event_id": "ev_new"}
+
+        hub.dispatch = fake_dispatch
+        r = pc.resend_delivery({"ref": self._fail_ref()}, actor="涛")
+        self.assertTrue(r["ok"])
+        self.assertEqual(r["resend"]["newEventId"], "ev_new")
+        self.assertEqual(hub.users["hub-admin"]["events"][0]["resends"][0]["by"], "涛")
+        # 补发产生的新事件最终仍失败（机器人未送达）。
+        self._append_new_event(hub, "ev_new", "failed", 0, 0)
+        res = pc.deliveries(100, False, 7)
+        row = next(x for x in res["rows"] if x["id"] == "ev_fail")
+        self.assertEqual(row["resend"]["state"], "failed")
+        group = next(g for g in res["groups"]
+                     if self._fail_ref() in (g.get("refs") or []))
+        self.assertEqual(group["resend"]["state"], "failed")
+
+    def test_resend_new_event_sent_marks_ok(self):
+        hub, pc = self._console_with_failed()
+        hub.dispatch = lambda *a, **k: {
+            "ok": True, "sent": 1, "total": 1, "event_id": "ev_ok"}
+        pc.resend_delivery({"ref": self._fail_ref()})
+        self._append_new_event(hub, "ev_ok", "sent", 1, 1,
+                               [{"channel": "bark", "ok": True}])
+        res = pc.deliveries(100, False, 7)
+        row = next(x for x in res["rows"] if x["id"] == "ev_fail")
+        self.assertEqual(row["resend"]["state"], "ok")
+
+    def test_resend_without_new_event_uses_sync_and_exception(self):
+        # FakeHub 默认 dispatch 同步成功但不返回 event_id：按同步结果判成功。
+        hub, pc = self._console_with_failed()
+        r = pc.resend_delivery({"ref": self._fail_ref()})
+        self.assertTrue(r["ok"])
+        res = pc.deliveries(100, False, 7)
+        row = next(x for x in res["rows"] if x["id"] == "ev_fail")
+        self.assertEqual(row["resend"]["state"], "ok")
+
+        # dispatch 抛异常：补发失败也回写，列表派生“补发仍失败”。
+        hub2, pc2 = self._console_with_failed()
+
+        def boom(*a, **k):
+            raise RuntimeError("boom")
+
+        hub2.dispatch = boom
+        r2 = pc2.resend_delivery({"ref": self._fail_ref()})
+        self.assertFalse(r2["ok"])
+        self.assertFalse(r2["resend"]["ok"])
+        res2 = pc2.deliveries(100, False, 7)
+        row2 = next(x for x in res2["rows"] if x["id"] == "ev_fail")
+        self.assertEqual(row2["resend"]["state"], "failed")
+
+
+class RobotQueueRouteTests(unittest.TestCase):
+    """后台机器人队列管理路由：筛选查询 + 作废/删除/清理 + 鉴权与审计。"""
+
+    def setUp(self) -> None:
+        import wechat_robot as wr
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.auth = aauth.AdminAuth(self.tmp.name)
+        self.sys = asym.SystemBoard()
+        self.q = wr.RobotQueue(Path(self.tmp.name) / "robot_queue.json",
+                               token="test-token", codes=["9823"])
+        # 与队列单测一致：补上默认目标群，避免 pull 的“无目标群直接终结”兜底干扰 claimed 构造。
+        self.q.group_provider = lambda: "test@chatroom"
+        self.hub = FakeHub({})
+        self.push = apush.PushConsole(self.hub, None)
+        self.admin = type("A", (), {
+            "auth": self.auth, "sys": self.sys, "robot": self.q,
+            "push": self.push, "hub": self.hub,
+        })()
+        login = FakeHandler("/admin/api/login",
+                           {"username": "admin", "password": "admin"})
+        aw.route_request(login, "POST", "/admin/api/login", self.admin)
+        self.assertEqual(login.status, 200)
+        self.cookie = f"admin_session={login.cookies['admin_session']}"
+
+    def _call(self, path_with_query: str, method: str = "GET", body=None):
+        from urllib.parse import urlsplit
+        route_path = urlsplit(path_with_query).path
+        h = FakeHandler(path_with_query, body, cookie=self.cookie)
+        done = aw.route_request(h, method, route_path, self.admin)
+        return h, done
+
+    def test_queue_list_filter_and_counts(self) -> None:
+        self.q.enqueue("house", "x", "在途消息", "b")
+        h, done = self._call("/admin/api/robot/queue?page=1&pageSize=10&active=1")
+        self.assertTrue(done)
+        self.assertEqual(h.status, 200)
+        doc = h.json_body()
+        self.assertTrue(doc["ok"])
+        self.assertEqual(doc["active"], 1)
+        self.assertEqual(doc["total"], 1)
+        self.assertEqual(len(doc["items"]), 1)
+
+    def test_cancel_delete_clear_routes_and_audit(self) -> None:
+        eid = self.q.enqueue("house", "x", "卡死消息", "b")
+        self.q.pull(0, 10)  # 进入 claimed
+        h, _ = self._call("/admin/api/robot/queue/cancel", "POST", {"id": eid})
+        self.assertEqual(h.status, 200)
+        self.assertTrue(h.json_body()["ok"])
+        self.assertEqual(self.q.item(eid)["status"], "cancelled")
+
+        h, _ = self._call("/admin/api/robot/queue/delete", "POST", {"id": eid})
+        self.assertEqual(h.status, 200)
+        self.assertTrue(h.json_body()["ok"])
+        self.assertIsNone(self.q.item(eid))
+
+        eid2 = self.q.enqueue("house", "x", "已送达", "b")
+        self.q.pull(0, 10)
+        self.q.ack([eid2])
+        h, _ = self._call("/admin/api/robot/queue/clear-terminal", "POST", {})
+        self.assertEqual(h.status, 200)
+        self.assertEqual(h.json_body()["removed"], 1)
+
+        actions = [r.get("action") for r in self.sys.audit_log(limit=100)]
+        self.assertIn("robot.queue_cancel", actions)
+        self.assertIn("robot.queue_delete", actions)
+        self.assertIn("robot.queue_clear", actions)
+
+    def test_queue_requires_auth(self) -> None:
+        h = FakeHandler("/admin/api/robot/queue")
+        aw.route_request(h, "GET", "/admin/api/robot/queue", self.admin)
+        self.assertEqual(h.status, 401)
+
+
 class WeComRemovalListTests(unittest.TestCase):
     def setUp(self) -> None:
         import notify_hub as nh

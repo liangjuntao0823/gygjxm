@@ -1536,7 +1536,7 @@ tbody td .subtitle{font-size:9.5px;color:var(--faint);margin-top:2px}
           <span class="dot" id="side-dot"></span>
           <div class="st"><b id="side-status">正在读取服务状态…</b><span id="side-services">meter-watch · nginx · relay</span></div>
         </div>
-        <div class="side-version">管理后台 v3.1</div>
+        <div class="side-version">管理后台 v3.2</div>
         <button class="side-user" id="side-user" title="账号菜单">
           <span class="avatar" id="side-avatar">涛</span>
           <span class="side-user-txt"><b id="side-name">涛</b><span id="side-role">管理员</span></span>
@@ -1849,6 +1849,10 @@ tbody td .subtitle{font-size:9.5px;color:var(--faint);margin-top:2px}
             <div><h1>机器人指令</h1><p>看清每个场景谁能发什么、触发什么功能；触发词和启停可以自由改，改完下一条指令立即生效</p></div>
             <div class="page-actions"><button class="btn ghost" id="rc-refresh"><svg class="ico"><use href="#i-refresh"/></svg>刷新</button><button class="btn ghost" id="rc-reset-all">全部恢复默认</button><button class="btn primary" id="rc-save"><svg class="ico"><use href="#i-check"/></svg>保存</button></div>
           </div>
+          <div class="hint-box hidden" id="rc-queue-entry" style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:12px;border-color:#e8c477;background:#fff8e8">
+            <span>⚠️ 机器人待拉队列有 <b id="rc-queue-count">0</b> 条在途消息（待领取/领取中），卡住或反复发送失败的消息可在这里直接作废。</span>
+            <button type="button" class="btn sm primary" onclick="gotoRobotQueue()">去处理</button>
+          </div>
           <div class="admin-tabs" id="rc-tabs">
             <button class="admin-tab on" data-rc-tab="robot">微信机器人指令</button>
             <button class="admin-tab" data-rc-tab="wecom">企业微信指令</button>
@@ -2034,7 +2038,7 @@ tbody td .subtitle{font-size:9.5px;color:var(--faint);margin-top:2px}
         <section class="panel" id="panel-deliveries">
           <div class="admin-tabs" id="delivery-tabs">
             <button type="button" class="admin-tab on" data-dtab="records" onclick="switchDeliveryTab('records')">投递记录</button>
-            <button type="button" class="admin-tab" data-dtab="queue" onclick="switchDeliveryTab('queue')">机器人队列</button>
+            <button type="button" class="admin-tab" data-dtab="queue" onclick="switchDeliveryTab('queue')">机器人队列<span class="chip red hidden" id="rq-tab-badge" style="margin-left:6px;padding:1px 7px;font-size:11px;line-height:1.5"></span></button>
           </div>
 
           <div id="dtab-records">
@@ -2063,10 +2067,20 @@ tbody td .subtitle{font-size:9.5px;color:var(--faint);margin-top:2px}
           <div id="dtab-queue" hidden>
             <div class="card">
               <div class="card-head">
-                <div class="card-title"><b>机器人队列</b><span>保留全部队列记录，每页 100 条；手机插件领取/发送/被备选接管的原始记录都在这里</span></div>
-                <div class="page-actions"><button class="btn ghost sm" id="rq-refresh">刷新</button></div>
+                <div class="card-title"><b>机器人队列</b><span>手机插件领取/发送的原始记录；在途消息可作废，已终结记录可删除或一键清理</span></div>
+                <div class="page-actions">
+                  <div class="seg mini" id="rq-filter">
+                    <button type="button" class="on" data-rqf="all" onclick="rqSetFilter('all')">全部</button>
+                    <button type="button" data-rqf="active" onclick="rqSetFilter('active')">只看在途</button>
+                    <button type="button" data-rqf="claimed" onclick="rqSetFilter('claimed')">领取中</button>
+                    <button type="button" data-rqf="pending" onclick="rqSetFilter('pending')">待领取</button>
+                    <button type="button" data-rqf="terminal" onclick="rqSetFilter('terminal')">已终结</button>
+                  </div>
+                  <button class="btn ghost sm danger" id="rq-clear-terminal">清理已终结</button>
+                  <button class="btn ghost sm" id="rq-refresh">刷新</button>
+                </div>
               </div>
-              <div class="table-wrap" style="margin-top:10px"><table id="robot-queue"><thead><tr><th>时间</th><th>标题</th><th>状态</th><th>领取次数</th><th>失败原因</th><th>目标</th></tr></thead><tbody><tr><td colspan="6" class="muted">正在读取…</td></tr></tbody></table></div>
+              <div class="table-wrap" style="margin-top:10px"><table id="robot-queue"><thead><tr><th>时间</th><th>标题</th><th>状态</th><th>领取次数</th><th>失败原因</th><th>目标</th><th style="width:118px">操作</th></tr></thead><tbody><tr><td colspan="7" class="muted">正在读取…</td></tr></tbody></table></div>
               <div class="table-foot">
                 <div class="pager-summary"><span id="rq-summary" class="subtitle" style="margin:0"></span></div>
                 <div class="pager" id="rq-pager"></div>
@@ -2094,7 +2108,7 @@ tbody td .subtitle{font-size:9.5px;color:var(--faint);margin-top:2px}
           <div class="panel-head"><div><h1>服务器与文件</h1><p>CPU、内存、流量、服务进程与后台操作日志；文件管理只读查看</p></div><div class="page-actions"><button class="btn ghost" onclick="activateTab('files')"><svg class="ico"><use href="#i-folder"/></svg>文件管理</button><button class="btn ghost" id="sys-refresh"><svg class="ico"><use href="#i-refresh"/></svg>刷新</button></div></div>
           <div class="kpis" id="sys-stats"></div>
           <div class="card" id="sys-release-card" style="margin-top:14px">
-            <div class="card-head"><div class="card-title"><b>版本与发布记录</b><span>服务端程序版本（后端）与后台网页版本相互独立；后端每次发布在此登记，健康探针 /api/meter/health 同步返回服务端版本</span></div><div class="page-actions"><span class="tag gray" id="sys-web-version">后台网页 v3.1</span></div></div>
+            <div class="card-head"><div class="card-title"><b>版本与发布记录</b><span>服务端程序版本（后端）与后台网页版本相互独立；后端每次发布在此登记，健康探针 /api/meter/health 同步返回服务端版本</span></div><div class="page-actions"><span class="tag gray" id="sys-web-version">后台网页 v3.2</span></div></div>
             <div id="sys-release" style="margin-top:12px"></div>
           </div>
           <div class="card"><div class="card-head"><div class="card-title"><b>服务进程</b><span>meter-watch、麻将、推送中继、看家系统与 Nginx 8443 入口运行状态</span></div></div><div class="table-wrap" style="margin-top:10px"><table id="sys-svc"><thead><tr><th>服务</th><th>状态</th><th>子状态</th><th>PID</th><th>内存</th><th>操作</th></tr></thead><tbody></tbody></table></div></div>
@@ -2575,7 +2589,7 @@ function activateTab(tab,params={},fromHash=false){
       if(queuePane&&!queuePane.hidden)loadRobotQueue();else loadDeliveries();
       break;
     }
-    case 'robotcmd':loadRobotCommands();break;
+    case 'robotcmd':loadRobotCommands();if(typeof refreshQueueBadge==='function')refreshQueueBadge(true);break;
     case 'sys':loadSys();break;
     case 'files':loadFiles();break;
     case 'users':
@@ -5552,13 +5566,15 @@ async function loadRobotLogs(){
 }
 /* ---------- 机器人队列记录 + 日志导出 ---------- */
 const RQ_PAGE_SIZE=100;
-let RQ_ITEMS=[],RQ_PAGE=1,RQ_DATA={},RQ_REQ_SEQ=0;
+let RQ_ITEMS=[],RQ_PAGE=1,RQ_DATA={},RQ_REQ_SEQ=0,RQ_FILTER='all',RQ_BADGE_TS=0;
 function rqChip(s,reason,finish){
   const st=String(s||''),fr=String(finish||'');
   if(st==='delivered')return '<span class="chip green"><span class="dot"></span>已送达</span>';
   if(st==='claimed')return '<span class="chip blue"><span class="dot"></span>已领取中，待发送</span>';
   if(st==='pending'||st==='queued')return '<span class="chip amber"><span class="dot"></span>待领取</span>';
   if(st==='cancelled'){
+    if(fr==='admin_cancel')
+      return '<span class="chip gray"><span class="dot"></span>已作废</span>';
     if(fr.indexOf('no_target')===0||fr.indexOf('invalid_target')===0)
       return '<span class="chip red"><span class="dot"></span>永久失败</span>';
     return '<span class="chip amber"><span class="dot"></span>已转备选（超时未送达）</span>';
@@ -5570,12 +5586,35 @@ function rqGoPage(p){
   RQ_PAGE=Math.max(1,Math.min(pages,Number(p)||1));
   loadRobotQueue();
 }
+function rqActionHtml(r){
+  const st=String(r.status||'');
+  const id=Number(r.id||0);
+  if(st==='pending'||st==='queued')
+    return '<button type="button" class="btn ghost sm danger" onclick="rqCancel('+id+',false)">作废</button>';
+  if(st==='claimed')
+    return '<button type="button" class="btn ghost sm danger" onclick="rqCancel('+id+',true)">强制作废</button>';
+  return '<button type="button" class="btn ghost sm danger" onclick="rqDelete('+id+')">删除</button>';
+}
+function rqFilterQuery(){
+  if(RQ_FILTER==='active')return {active:'1'};
+  if(RQ_FILTER==='claimed')return {status:'claimed'};
+  if(RQ_FILTER==='pending')return {status:'pending,queued'};
+  if(RQ_FILTER==='terminal')return {status:'delivered,cancelled,expired,dead,fallback,failed'};
+  return {};
+}
+function rqSetFilter(f){
+  RQ_FILTER=['all','active','claimed','pending','terminal'].includes(f)?f:'all';
+  RQ_PAGE=1;
+  document.querySelectorAll('#rq-filter [data-rqf]').forEach(b=>b.classList.toggle('on',b.dataset.rqf===RQ_FILTER));
+  loadRobotQueue();
+}
 async function loadRobotQueue(){
   const seq=++RQ_REQ_SEQ;
   const tb=$('robot-queue');if(!tb)return;
   const sm=$('rq-summary');
   try{
-    const q=new URLSearchParams({page:String(RQ_PAGE),pageSize:String(RQ_PAGE_SIZE)});
+    const q=new URLSearchParams(Object.assign(
+      {page:String(RQ_PAGE),pageSize:String(RQ_PAGE_SIZE)},rqFilterQuery()));
     const d=await api('/admin/api/robot/queue?'+q.toString());
     if(seq!==RQ_REQ_SEQ)return;
     if(!d||!d.ok)throw new Error((d&&d.error)||'读取失败');
@@ -5583,7 +5622,7 @@ async function loadRobotQueue(){
     RQ_PAGE=Number(d.page)||1;
     RQ_ITEMS=d.items||[];
     const body=tb.querySelector('tbody');
-    if(!RQ_ITEMS.length){body.innerHTML='<tr><td colspan="6" class="muted">队列为空</td></tr>';}
+    if(!RQ_ITEMS.length){body.innerHTML='<tr><td colspan="7" class="muted">当前筛选下没有记录</td></tr>';}
     else body.innerHTML=RQ_ITEMS.map(function(r){
       const why=[r.lastError,r.finishReason].filter(Boolean).join(' / ')||'—';
       return '<tr><td style="white-space:nowrap">'+esc(subsDeliveryTime(r.at||r.claimedAt||r.deliveredAt||r.finishedAt))+'</td>'+
@@ -5591,23 +5630,89 @@ async function loadRobotQueue(){
         '<td>'+rqChip(r.status,r.lastError,r.finishReason)+'</td>'+
         '<td>'+esc(String(r.claimCount||0))+'</td>'+
         '<td class="muted">'+esc(why)+'</td>'+
-        '<td class="muted">'+esc(r.target||'—')+'</td></tr>';
+        '<td class="muted">'+esc(r.target||'—')+'</td>'+
+        '<td style="white-space:nowrap"><div class="row" style="gap:6px;flex-wrap:wrap">'+rqActionHtml(r)+'</div></td></tr>';
     }).join('');
     if(sm){
-      sm.textContent='共 '+(d.total||0)+' 条；待领取 '+(d.pending||0)+'、领取中 '+(d.claimed||0)+
-        '；第 '+(d.page||1)+'/'+(d.pages||1)+' 页，每页 '+(d.pageSize||RQ_PAGE_SIZE)+
-        ' 条；最近一次手机拉取 '+(d.lastPullAt||'—')+'。';
+      sm.textContent='当前筛选 '+(d.total||0)+' 条；全量在途 '+(d.active||0)+
+        '（待领取 '+(d.pending||0)+'、领取中 '+(d.claimed||0)+'）、已终结 '+(d.terminal||0)+
+        '；第 '+(d.page||1)+'/'+(d.pages||1)+' 页；最近手机拉取 '+(d.lastPullAt||'—')+'。';
     }
     const pager=$('rq-pager');
     if(pager){
       pager.innerHTML=(typeof deliveryPagerHtml==='function')
         ?deliveryPagerHtml(d.page,d.pages,'rqGoPage'):'';
     }
+    renderQueueBadges(d);
   }catch(e){
     if(seq!==RQ_REQ_SEQ)return;
     const body=tb.querySelector('tbody');
-    if(body)body.innerHTML='<tr><td colspan="6" class="muted">读取失败：'+esc(e.message||'')+'</td></tr>';
+    if(body)body.innerHTML='<tr><td colspan="7" class="muted">读取失败：'+esc(e.message||'')+'</td></tr>';
   }
+}
+function renderQueueBadges(d){
+  const active=Number((d&&d.active!=null)?d.active:(((d&&d.pending)||0)+((d&&d.claimed)||0)))||0;
+  const badge=$('rq-tab-badge');
+  if(badge){
+    badge.textContent=active>99?'99+':String(active);
+    badge.classList.toggle('hidden',active===0);
+  }
+  const entry=$('rc-queue-entry'),cnt=$('rc-queue-count');
+  if(entry&&cnt){
+    cnt.textContent=String(active);
+    entry.classList.toggle('hidden',active===0);
+  }
+  RQ_BADGE_TS=Date.now();
+}
+async function refreshQueueBadge(force){
+  const now=Date.now();
+  if(!force&&now-RQ_BADGE_TS<15000)return;
+  try{
+    const d=await api('/admin/api/robot/queue?page=1&pageSize=1');
+    if(d&&d.ok)renderQueueBadges(d);
+  }catch(e){/* 角标静默失败，不打扰主流程 */}
+}
+function gotoRobotQueue(){
+  if(typeof activateTab==='function')activateTab('deliveries');
+  if(typeof switchDeliveryTab==='function')switchDeliveryTab('queue');
+}
+async function rqCancel(id,claimed){
+  if(!id)return;
+  const msg=claimed
+    ? '这条消息已被手机领取但一直没回执（可能反复发送失败）。\n强制作废后插件不再重试，也不会再走备选补发；确定作废 #'+id+' ？'
+    : '作废 #'+id+' 后插件不再领取/发送。确定？';
+  if(!confirm(msg))return;
+  try{
+    const d=await api('/admin/api/robot/queue/cancel',{method:'POST',body:JSON.stringify({id:id})});
+    if(!d||!d.ok)throw new Error((d&&(d.message||d.error))||'作废失败');
+    toast('已作废 #'+id);
+    await loadRobotQueue();
+    refreshQueueBadge(true);
+  }catch(e){toast('作废失败：'+(e.message||'网络错误'),true)}
+}
+async function rqDelete(id){
+  if(!id)return;
+  if(!confirm('彻底删除队列记录 #'+id+' ？删除后不可恢复（不影响已经发出的消息）。'))return;
+  try{
+    const d=await api('/admin/api/robot/queue/delete',{method:'POST',body:JSON.stringify({id:id})});
+    if(!d||!d.ok)throw new Error((d&&(d.message||d.error))||'删除失败');
+    toast('已删除 #'+id);
+    await loadRobotQueue();
+    refreshQueueBadge(true);
+  }catch(e){toast('删除失败：'+(e.message||'网络错误'),true)}
+}
+async function rqClearTerminal(){
+  const n=Number(RQ_DATA.terminal||0);
+  if(!n){toast('没有已终结记录可清理');return;}
+  if(!confirm('清理全部 '+n+' 条已终结记录（已送达/已取消/备选/失败）？在途消息会保留。'))return;
+  try{
+    const d=await api('/admin/api/robot/queue/clear-terminal',{method:'POST',body:JSON.stringify({})});
+    if(!d||!d.ok)throw new Error((d&&(d.message||d.error))||'清理失败');
+    toast('已清理 '+(d.removed||0)+' 条');
+    RQ_PAGE=1;
+    await loadRobotQueue();
+    refreshQueueBadge(true);
+  }catch(e){toast('清理失败：'+(e.message||'网络错误'),true)}
 }
 function exportRobotLogs(){
   const rows=STATE.robotLogs||[];
@@ -5634,6 +5739,7 @@ function exportRobotLogs(){
   const se=$('rl-search');if(se)se.onclick=loadRobotLogs;
   const ex=$('rl-export');if(ex)ex.onclick=exportRobotLogs;
   const rq=$('rq-refresh');if(rq)rq.onclick=loadRobotQueue;
+  const rqc=$('rq-clear-terminal');if(rqc)rqc.onclick=rqClearTerminal;
 })();
 $('robot-save').onclick=saveRobot;
 $('robot-test').onclick=testRobotAdmin;
@@ -6282,6 +6388,7 @@ async function loadDeliveries(){
   const badge=$('nav-delivery-bad');
   if(badge){const bad=Number(d.bad||0);badge.textContent=bad>99?'99+':String(bad);badge.classList.toggle('hidden',bad===0)}
   renderDeliveryPanel();
+  if(typeof refreshQueueBadge==='function')refreshQueueBadge();
 }
 function reloadDeliveries(){return loadDeliveries()}
 function deliveryGoPage(p){
@@ -6299,6 +6406,23 @@ function deliveryMembersHtml(members){
     return `<span class="delivery-user ${cls}" tabindex="0" data-reason="${esc(reason)}" aria-label="${esc(u.name)}：${esc(reason)}">${esc(u.name)}<span class="delivery-tip">${esc(reason)}</span></span>`;
   }).join('')}</div>`;
 }
+function resendBadgeHtml(r){
+  const rs=r&&r.resend;
+  if(!rs||!rs.state)return '';
+  const t=rs.lastAt?subsDeliveryTime(rs.lastAt):'';
+  if(rs.state==='ok'){
+    const tip='补发成功'+(rs.sent?(' '+rs.sent+'/'+rs.total):'')+(t?(' · '+t):'')+(rs.reason?('：'+rs.reason):'');
+    return ' <span class="chip green" title="'+esc(tip)+'"><span class="dot"></span>已补发成功</span>';
+  }
+  if(rs.state==='failed'){
+    const tip='补发仍失败'+(t?(' · '+t):'')+(rs.reason?('：'+rs.reason):'');
+    return ' <span class="chip red" title="'+esc(tip)+'"><span class="dot"></span>补发仍失败</span>';
+  }
+  if(rs.state==='skipped'){
+    return ' <span class="chip gray" title="补发被跳过'+(rs.reason?('：'+esc(rs.reason)):'')+'"><span class="dot"></span>补发被跳过</span>';
+  }
+  return ' <span class="chip blue" title="已提交补发，等待手机插件发送/回执'+(t?(' · '+t):'')+'"><span class="dot"></span>补发中…</span>';
+}
 function renderDeliveryPanel(){
   const d=STATE.deliveries||{groups:[],total:0,groupTotal:0,bad:0,page:1,pages:1};
   const tb=$('subs-deliveries');if(!tb)return;
@@ -6312,7 +6436,7 @@ function renderDeliveryPanel(){
       <td class="delivery-time">${esc(subsDeliveryTime(r.at))}<div class="delivery-module">${esc(subsName(r.module))}</div></td>
       <td class="delivery-content"><div class="delivery-title">${esc(r.title||r.type||'通知')}</div><pre class="delivery-body">${esc(content)}</pre>${r.reason&&failed?`<div class="delivery-row-reason">${esc(r.reason)}</div>`:''}</td>
       <td>${deliveryMembersHtml(r.members)}</td>
-      <td>${subsStatusChip(r.result||'')}${r.robotFinal==='fallback'?' <span class="chip amber">超时</span>':''}</td>
+      <td>${subsStatusChip(r.result||'')}${r.robotFinal==='fallback'?' <span class="chip amber">超时</span>':''}${resendBadgeHtml(r)}</td>
       <td class="muted">${esc(subsChannelName(r.used))}${r.backupUsed?' → '+esc(subsChannelName(r.backupUsed)):''}</td>
       <td><div class="row" style="gap:6px;flex-wrap:wrap">${ops}</div></td>
     </tr>`
@@ -6336,12 +6460,28 @@ async function deleteDelivery(ref){
     if(d.ok)loadDeliveries();
   }catch(e){toast('删除失败：'+(e.message||'网络错误'),true)}
 }
+async function callResend(ref){
+  return await api('/admin/api/push/deliveries/resend',{method:'POST',body:JSON.stringify({ref})});
+}
+function resendResultToast(results){
+  let ok=0,queued=0,failed=0,firstReason='';
+  (results||[]).forEach(function(d){
+    if(!d)return;
+    if(d.ok){ok++;if(d.resend&&d.resend.robotOk)queued++;}
+    else{failed++;if(!firstReason)firstReason=d.message||d.error||'补发失败';}
+  });
+  if(failed&&ok===0)toast('补发失败：'+firstReason,true);
+  else if(failed)toast('已补发 '+ok+' 条，'+failed+' 条失败'+(firstReason?('：'+firstReason):''),true);
+  else if(queued)toast('已提交 '+ok+' 条，其中 '+queued+' 条等待手机发送，稍后自动刷新');
+  else toast('已补发 '+ok+' 条，结果已更新');
+}
 async function resendDelivery(ref){
   if(!ref||!confirm('按原内容补发一次，可能再次产生一条投递记录。继续？'))return;
   try{
-    const d=await api('/admin/api/push/deliveries/resend',{method:'POST',body:JSON.stringify({ref})});
-    toast(d.ok?'已提交补发':(d.message||d.error||'补发失败'),!d.ok);
-    if(d.ok)loadDeliveries();
+    const d=await callResend(ref);
+    resendResultToast([d]);
+    loadDeliveries();
+    if(d&&d.ok&&d.resend&&d.resend.robotOk)setTimeout(loadDeliveries,3000);
   }catch(e){toast('补发失败：'+(e.message||'网络错误'),true)}
 }
 async function deleteDeliveryRefs(refs){
@@ -6357,12 +6497,14 @@ async function deleteDeliveryRefs(refs){
 async function resendDeliveryRefs(refs){
   const list=(refs||[]).filter(Boolean);
   if(!list.length||!confirm('按原内容向该事件的接收人补发一次，可能再次产生投递记录。继续？'))return;
-  let ok=0;
+  const results=[];
   for(const ref of list){
-    try{const d=await api('/admin/api/push/deliveries/resend',{method:'POST',body:JSON.stringify({ref})});if(d.ok)ok++}catch(e){}
+    try{results.push(await callResend(ref));}
+    catch(e){results.push({ok:false,message:e.message||'网络错误'});}
   }
-  toast(ok?`已提交 ${ok} 条补发`:'补发失败',ok===0);
+  resendResultToast(results);
   loadDeliveries();
+  if(results.some(d=>d&&d.ok&&d.resend&&d.resend.robotOk))setTimeout(loadDeliveries,3000);
 }
 function subsDeliveryFilter(mode){
   SUBS_DELIVERY_FILTER=['all','bad','delivered','skipped'].includes(mode)?mode:'all';

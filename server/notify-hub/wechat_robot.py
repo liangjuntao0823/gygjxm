@@ -39,6 +39,8 @@ CONFIRM_TOKEN_MAX_FAILS = 10
 CONFIRM_IP_MAX_FAILS = 40
 
 TERMINAL_STATUSES = ("delivered", "cancelled", "expired", "dead", "fallback", "failed")
+# 仍可能被插件领取/发送的在途状态（pending 与 queued 同义，均为尚未被领取）。
+ACTIVE_STATUSES = ("pending", "queued", "claimed")
 log = logging.getLogger(__name__)
 
 
@@ -463,8 +465,13 @@ class RobotQueue:
             "finishReason": str(it.get("finish_reason") or "")[:60],
         }
 
-    def snapshot_page(self, page: int = 1, page_size: int = 100) -> dict[str, Any]:
-        """后台机器人队列分页：按 id 倒序返回摘要，并给出全量状态计数。"""
+    def snapshot_page(self, page: int = 1, page_size: int = 100,
+                      status: str = "", active_only: bool = False) -> dict[str, Any]:
+        """后台机器人队列分页：在途优先、组内 id 倒序返回摘要，并给出全量状态计数。
+
+        status 支持逗号分隔的多个状态；active_only=True 时只保留 pending/queued/claimed。
+        pending/claimed/active/terminal 计数始终按全量计算，不受筛选与分页影响。
+        """
         try:
             page = max(1, int(page or 1))
         except (TypeError, ValueError):
@@ -474,16 +481,33 @@ class RobotQueue:
         except (TypeError, ValueError):
             page_size = 100
         with self.lock:
-            items = list(self.doc.get("items") or [])
-            items.sort(key=lambda x: int(x.get("id") or 0), reverse=True)
+            all_items = list(self.doc.get("items") or [])
+            pending = sum(1 for it in all_items
+                          if str(it.get("status") or "") in ("pending", "queued"))
+            claimed = sum(1 for it in all_items if str(it.get("status") or "") == "claimed")
+            active = pending + claimed
+            terminal = sum(1 for it in all_items
+                           if str(it.get("status") or "") in TERMINAL_STATUSES)
+            wanted = {s.strip() for s in str(status or "").split(",") if s.strip()}
+            if active_only:
+                items = [it for it in all_items
+                         if str(it.get("status") or "") in ACTIVE_STATUSES]
+            elif wanted:
+                items = [it for it in all_items
+                         if str(it.get("status") or "") in wanted]
+            else:
+                items = all_items
+
+            def _sort_key(it: dict[str, Any]) -> tuple[int, int]:
+                st = str(it.get("status") or "")
+                return (1 if st in ACTIVE_STATUSES else 0, int(it.get("id") or 0))
+
+            items.sort(key=_sort_key, reverse=True)
             total = len(items)
             pages = max(1, (total + page_size - 1) // page_size) if total else 1
             page = min(page, pages)
             start = (page - 1) * page_size
             page_items = items[start:start + page_size]
-            pending = sum(1 for it in items
-                          if str(it.get("status") or "") in ("pending", "queued"))
-            claimed = sum(1 for it in items if str(it.get("status") or "") == "claimed")
             return {
                 "items": [self._snapshot_item(it) for it in page_items],
                 "total": total,
@@ -492,6 +516,10 @@ class RobotQueue:
                 "pages": pages,
                 "pending": pending,
                 "claimed": claimed,
+                "active": active,
+                "terminal": terminal,
+                "statusFilter": sorted(wanted),
+                "activeOnly": bool(active_only),
                 "lastPullAt": str(self.doc.get("lastPullAt") or ""),
             }
 
@@ -599,6 +627,67 @@ class RobotQueue:
                 self._save()
                 return True
         return False
+
+    def admin_cancel(self, item_id: int, actor: str = "",
+                     reason: str = "admin_cancel") -> dict[str, Any]:
+        """后台人工强制作废：与自动 cancel 不同，允许终结 claimed 卡死消息。
+
+        典型场景：插件反复领取但一直发送失败、游标不推进，消息长期停在 claimed。
+        终结后 pull() 会跳过该终态，插件不再重复领取；超时兜底的 CAS 也会因状态
+        已不是 claimed 而失败，不会再触发备选补发。
+        """
+        try:
+            ident = int(item_id or 0)
+        except (TypeError, ValueError):
+            return {"ok": False, "error": "bad_id"}
+        with self.lock:
+            for it in self.doc["items"]:
+                if int(it.get("id") or 0) != ident:
+                    continue
+                st = str(it.get("status") or "")
+                if st in TERMINAL_STATUSES:
+                    return {"ok": False, "error": "terminal", "status": st, "id": ident}
+                it["status"] = "cancelled"
+                it["finished_at"] = _iso()
+                it["cancelled_at"] = _iso()
+                it["cancelled_by"] = str(actor or "admin")[:40]
+                it["cancel_reason"] = str(reason or "admin_cancel")[:80]
+                if not it.get("finish_reason"):
+                    it["finish_reason"] = "admin_cancel"
+                self._save()
+                return {"ok": True, "id": ident, "status": "cancelled"}
+        return {"ok": False, "error": "not_found", "id": ident}
+
+    def admin_delete(self, item_id: int, actor: str = "") -> dict[str, Any]:
+        """后台物理删除一条已终结队列记录；在途消息需先作废，避免误删正在发送的消息。"""
+        try:
+            ident = int(item_id or 0)
+        except (TypeError, ValueError):
+            return {"ok": False, "error": "bad_id"}
+        with self.lock:
+            for idx, it in enumerate(self.doc["items"]):
+                if int(it.get("id") or 0) != ident:
+                    continue
+                st = str(it.get("status") or "")
+                if st not in TERMINAL_STATUSES:
+                    return {"ok": False, "error": "not_terminal", "status": st, "id": ident}
+                self.doc["items"].pop(idx)
+                self._save()
+                return {"ok": True, "id": ident, "removed": 1}
+        return {"ok": False, "error": "not_found", "id": ident}
+
+    def admin_clear_terminal(self, actor: str = "") -> dict[str, Any]:
+        """批量清理所有已终结（delivered/cancelled/fallback/...）记录，保留在途消息。"""
+        with self.lock:
+            before = len(self.doc["items"])
+            self.doc["items"] = [
+                it for it in self.doc["items"]
+                if str(it.get("status") or "") not in TERMINAL_STATUSES
+            ]
+            removed = before - len(self.doc["items"])
+            if removed:
+                self._save()
+            return {"ok": True, "removed": removed}
 
     def claim_exhausted(self, item: dict[str, Any], now: float | None = None,
                         deadline_sec: int = CLAIM_DEADLINE_SEC,

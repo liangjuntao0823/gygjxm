@@ -459,6 +459,10 @@
             <div><h1>机器人指令</h1><p>看清每个场景谁能发什么、触发什么功能；触发词和启停可以自由改，改完下一条指令立即生效</p></div>
             <div class="page-actions"><button class="btn ghost" id="rc-refresh"><svg class="ico"><use href="#i-refresh"/></svg>刷新</button><button class="btn ghost" id="rc-reset-all">全部恢复默认</button><button class="btn primary" id="rc-save"><svg class="ico"><use href="#i-check"/></svg>保存</button></div>
           </div>
+          <div class="hint-box hidden" id="rc-queue-entry" style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:12px;border-color:#e8c477;background:#fff8e8">
+            <span>⚠️ 机器人待拉队列有 <b id="rc-queue-count">0</b> 条在途消息（待领取/领取中），卡住或反复发送失败的消息可在这里直接作废。</span>
+            <button type="button" class="btn sm primary" onclick="gotoRobotQueue()">去处理</button>
+          </div>
           <div class="admin-tabs" id="rc-tabs">
             <button class="admin-tab on" data-rc-tab="robot">微信机器人指令</button>
             <button class="admin-tab" data-rc-tab="wecom">企业微信指令</button>
@@ -644,7 +648,7 @@
         <section class="panel" id="panel-deliveries">
           <div class="admin-tabs" id="delivery-tabs">
             <button type="button" class="admin-tab on" data-dtab="records" onclick="switchDeliveryTab('records')">投递记录</button>
-            <button type="button" class="admin-tab" data-dtab="queue" onclick="switchDeliveryTab('queue')">机器人队列</button>
+            <button type="button" class="admin-tab" data-dtab="queue" onclick="switchDeliveryTab('queue')">机器人队列<span class="chip red hidden" id="rq-tab-badge" style="margin-left:6px;padding:1px 7px;font-size:11px;line-height:1.5"></span></button>
           </div>
 
           <div id="dtab-records">
@@ -673,10 +677,20 @@
           <div id="dtab-queue" hidden>
             <div class="card">
               <div class="card-head">
-                <div class="card-title"><b>机器人队列</b><span>保留全部队列记录，每页 100 条；手机插件领取/发送/被备选接管的原始记录都在这里</span></div>
-                <div class="page-actions"><button class="btn ghost sm" id="rq-refresh">刷新</button></div>
+                <div class="card-title"><b>机器人队列</b><span>手机插件领取/发送的原始记录；在途消息可作废，已终结记录可删除或一键清理</span></div>
+                <div class="page-actions">
+                  <div class="seg mini" id="rq-filter">
+                    <button type="button" class="on" data-rqf="all" onclick="rqSetFilter('all')">全部</button>
+                    <button type="button" data-rqf="active" onclick="rqSetFilter('active')">只看在途</button>
+                    <button type="button" data-rqf="claimed" onclick="rqSetFilter('claimed')">领取中</button>
+                    <button type="button" data-rqf="pending" onclick="rqSetFilter('pending')">待领取</button>
+                    <button type="button" data-rqf="terminal" onclick="rqSetFilter('terminal')">已终结</button>
+                  </div>
+                  <button class="btn ghost sm danger" id="rq-clear-terminal">清理已终结</button>
+                  <button class="btn ghost sm" id="rq-refresh">刷新</button>
+                </div>
               </div>
-              <div class="table-wrap" style="margin-top:10px"><table id="robot-queue"><thead><tr><th>时间</th><th>标题</th><th>状态</th><th>领取次数</th><th>失败原因</th><th>目标</th></tr></thead><tbody><tr><td colspan="6" class="muted">正在读取…</td></tr></tbody></table></div>
+              <div class="table-wrap" style="margin-top:10px"><table id="robot-queue"><thead><tr><th>时间</th><th>标题</th><th>状态</th><th>领取次数</th><th>失败原因</th><th>目标</th><th style="width:118px">操作</th></tr></thead><tbody><tr><td colspan="7" class="muted">正在读取…</td></tr></tbody></table></div>
               <div class="table-foot">
                 <div class="pager-summary"><span id="rq-summary" class="subtitle" style="margin:0"></span></div>
                 <div class="pager" id="rq-pager"></div>

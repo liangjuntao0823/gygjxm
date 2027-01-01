@@ -493,13 +493,15 @@ async function loadRobotLogs(){
 }
 /* ---------- 机器人队列记录 + 日志导出 ---------- */
 const RQ_PAGE_SIZE=100;
-let RQ_ITEMS=[],RQ_PAGE=1,RQ_DATA={},RQ_REQ_SEQ=0;
+let RQ_ITEMS=[],RQ_PAGE=1,RQ_DATA={},RQ_REQ_SEQ=0,RQ_FILTER='all',RQ_BADGE_TS=0;
 function rqChip(s,reason,finish){
   const st=String(s||''),fr=String(finish||'');
   if(st==='delivered')return '<span class="chip green"><span class="dot"></span>已送达</span>';
   if(st==='claimed')return '<span class="chip blue"><span class="dot"></span>已领取中，待发送</span>';
   if(st==='pending'||st==='queued')return '<span class="chip amber"><span class="dot"></span>待领取</span>';
   if(st==='cancelled'){
+    if(fr==='admin_cancel')
+      return '<span class="chip gray"><span class="dot"></span>已作废</span>';
     if(fr.indexOf('no_target')===0||fr.indexOf('invalid_target')===0)
       return '<span class="chip red"><span class="dot"></span>永久失败</span>';
     return '<span class="chip amber"><span class="dot"></span>已转备选（超时未送达）</span>';
@@ -511,12 +513,35 @@ function rqGoPage(p){
   RQ_PAGE=Math.max(1,Math.min(pages,Number(p)||1));
   loadRobotQueue();
 }
+function rqActionHtml(r){
+  const st=String(r.status||'');
+  const id=Number(r.id||0);
+  if(st==='pending'||st==='queued')
+    return '<button type="button" class="btn ghost sm danger" onclick="rqCancel('+id+',false)">作废</button>';
+  if(st==='claimed')
+    return '<button type="button" class="btn ghost sm danger" onclick="rqCancel('+id+',true)">强制作废</button>';
+  return '<button type="button" class="btn ghost sm danger" onclick="rqDelete('+id+')">删除</button>';
+}
+function rqFilterQuery(){
+  if(RQ_FILTER==='active')return {active:'1'};
+  if(RQ_FILTER==='claimed')return {status:'claimed'};
+  if(RQ_FILTER==='pending')return {status:'pending,queued'};
+  if(RQ_FILTER==='terminal')return {status:'delivered,cancelled,expired,dead,fallback,failed'};
+  return {};
+}
+function rqSetFilter(f){
+  RQ_FILTER=['all','active','claimed','pending','terminal'].includes(f)?f:'all';
+  RQ_PAGE=1;
+  document.querySelectorAll('#rq-filter [data-rqf]').forEach(b=>b.classList.toggle('on',b.dataset.rqf===RQ_FILTER));
+  loadRobotQueue();
+}
 async function loadRobotQueue(){
   const seq=++RQ_REQ_SEQ;
   const tb=$('robot-queue');if(!tb)return;
   const sm=$('rq-summary');
   try{
-    const q=new URLSearchParams({page:String(RQ_PAGE),pageSize:String(RQ_PAGE_SIZE)});
+    const q=new URLSearchParams(Object.assign(
+      {page:String(RQ_PAGE),pageSize:String(RQ_PAGE_SIZE)},rqFilterQuery()));
     const d=await api('/admin/api/robot/queue?'+q.toString());
     if(seq!==RQ_REQ_SEQ)return;
     if(!d||!d.ok)throw new Error((d&&d.error)||'读取失败');
@@ -524,7 +549,7 @@ async function loadRobotQueue(){
     RQ_PAGE=Number(d.page)||1;
     RQ_ITEMS=d.items||[];
     const body=tb.querySelector('tbody');
-    if(!RQ_ITEMS.length){body.innerHTML='<tr><td colspan="6" class="muted">队列为空</td></tr>';}
+    if(!RQ_ITEMS.length){body.innerHTML='<tr><td colspan="7" class="muted">当前筛选下没有记录</td></tr>';}
     else body.innerHTML=RQ_ITEMS.map(function(r){
       const why=[r.lastError,r.finishReason].filter(Boolean).join(' / ')||'—';
       return '<tr><td style="white-space:nowrap">'+esc(subsDeliveryTime(r.at||r.claimedAt||r.deliveredAt||r.finishedAt))+'</td>'+
@@ -532,23 +557,89 @@ async function loadRobotQueue(){
         '<td>'+rqChip(r.status,r.lastError,r.finishReason)+'</td>'+
         '<td>'+esc(String(r.claimCount||0))+'</td>'+
         '<td class="muted">'+esc(why)+'</td>'+
-        '<td class="muted">'+esc(r.target||'—')+'</td></tr>';
+        '<td class="muted">'+esc(r.target||'—')+'</td>'+
+        '<td style="white-space:nowrap"><div class="row" style="gap:6px;flex-wrap:wrap">'+rqActionHtml(r)+'</div></td></tr>';
     }).join('');
     if(sm){
-      sm.textContent='共 '+(d.total||0)+' 条；待领取 '+(d.pending||0)+'、领取中 '+(d.claimed||0)+
-        '；第 '+(d.page||1)+'/'+(d.pages||1)+' 页，每页 '+(d.pageSize||RQ_PAGE_SIZE)+
-        ' 条；最近一次手机拉取 '+(d.lastPullAt||'—')+'。';
+      sm.textContent='当前筛选 '+(d.total||0)+' 条；全量在途 '+(d.active||0)+
+        '（待领取 '+(d.pending||0)+'、领取中 '+(d.claimed||0)+'）、已终结 '+(d.terminal||0)+
+        '；第 '+(d.page||1)+'/'+(d.pages||1)+' 页；最近手机拉取 '+(d.lastPullAt||'—')+'。';
     }
     const pager=$('rq-pager');
     if(pager){
       pager.innerHTML=(typeof deliveryPagerHtml==='function')
         ?deliveryPagerHtml(d.page,d.pages,'rqGoPage'):'';
     }
+    renderQueueBadges(d);
   }catch(e){
     if(seq!==RQ_REQ_SEQ)return;
     const body=tb.querySelector('tbody');
-    if(body)body.innerHTML='<tr><td colspan="6" class="muted">读取失败：'+esc(e.message||'')+'</td></tr>';
+    if(body)body.innerHTML='<tr><td colspan="7" class="muted">读取失败：'+esc(e.message||'')+'</td></tr>';
   }
+}
+function renderQueueBadges(d){
+  const active=Number((d&&d.active!=null)?d.active:(((d&&d.pending)||0)+((d&&d.claimed)||0)))||0;
+  const badge=$('rq-tab-badge');
+  if(badge){
+    badge.textContent=active>99?'99+':String(active);
+    badge.classList.toggle('hidden',active===0);
+  }
+  const entry=$('rc-queue-entry'),cnt=$('rc-queue-count');
+  if(entry&&cnt){
+    cnt.textContent=String(active);
+    entry.classList.toggle('hidden',active===0);
+  }
+  RQ_BADGE_TS=Date.now();
+}
+async function refreshQueueBadge(force){
+  const now=Date.now();
+  if(!force&&now-RQ_BADGE_TS<15000)return;
+  try{
+    const d=await api('/admin/api/robot/queue?page=1&pageSize=1');
+    if(d&&d.ok)renderQueueBadges(d);
+  }catch(e){/* 角标静默失败，不打扰主流程 */}
+}
+function gotoRobotQueue(){
+  if(typeof activateTab==='function')activateTab('deliveries');
+  if(typeof switchDeliveryTab==='function')switchDeliveryTab('queue');
+}
+async function rqCancel(id,claimed){
+  if(!id)return;
+  const msg=claimed
+    ? '这条消息已被手机领取但一直没回执（可能反复发送失败）。\n强制作废后插件不再重试，也不会再走备选补发；确定作废 #'+id+' ？'
+    : '作废 #'+id+' 后插件不再领取/发送。确定？';
+  if(!confirm(msg))return;
+  try{
+    const d=await api('/admin/api/robot/queue/cancel',{method:'POST',body:JSON.stringify({id:id})});
+    if(!d||!d.ok)throw new Error((d&&(d.message||d.error))||'作废失败');
+    toast('已作废 #'+id);
+    await loadRobotQueue();
+    refreshQueueBadge(true);
+  }catch(e){toast('作废失败：'+(e.message||'网络错误'),true)}
+}
+async function rqDelete(id){
+  if(!id)return;
+  if(!confirm('彻底删除队列记录 #'+id+' ？删除后不可恢复（不影响已经发出的消息）。'))return;
+  try{
+    const d=await api('/admin/api/robot/queue/delete',{method:'POST',body:JSON.stringify({id:id})});
+    if(!d||!d.ok)throw new Error((d&&(d.message||d.error))||'删除失败');
+    toast('已删除 #'+id);
+    await loadRobotQueue();
+    refreshQueueBadge(true);
+  }catch(e){toast('删除失败：'+(e.message||'网络错误'),true)}
+}
+async function rqClearTerminal(){
+  const n=Number(RQ_DATA.terminal||0);
+  if(!n){toast('没有已终结记录可清理');return;}
+  if(!confirm('清理全部 '+n+' 条已终结记录（已送达/已取消/备选/失败）？在途消息会保留。'))return;
+  try{
+    const d=await api('/admin/api/robot/queue/clear-terminal',{method:'POST',body:JSON.stringify({})});
+    if(!d||!d.ok)throw new Error((d&&(d.message||d.error))||'清理失败');
+    toast('已清理 '+(d.removed||0)+' 条');
+    RQ_PAGE=1;
+    await loadRobotQueue();
+    refreshQueueBadge(true);
+  }catch(e){toast('清理失败：'+(e.message||'网络错误'),true)}
 }
 function exportRobotLogs(){
   const rows=STATE.robotLogs||[];
@@ -575,6 +666,7 @@ function exportRobotLogs(){
   const se=$('rl-search');if(se)se.onclick=loadRobotLogs;
   const ex=$('rl-export');if(ex)ex.onclick=exportRobotLogs;
   const rq=$('rq-refresh');if(rq)rq.onclick=loadRobotQueue;
+  const rqc=$('rq-clear-terminal');if(rqc)rqc.onclick=rqClearTerminal;
 })();
 $('robot-save').onclick=saveRobot;
 $('robot-test').onclick=testRobotAdmin;

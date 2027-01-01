@@ -307,7 +307,7 @@ function activateTab(tab,params={},fromHash=false){
       if(queuePane&&!queuePane.hidden)loadRobotQueue();else loadDeliveries();
       break;
     }
-    case 'robotcmd':loadRobotCommands();break;
+    case 'robotcmd':loadRobotCommands();if(typeof refreshQueueBadge==='function')refreshQueueBadge(true);break;
     case 'sys':loadSys();break;
     case 'files':loadFiles();break;
     case 'users':

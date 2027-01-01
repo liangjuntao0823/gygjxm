@@ -572,6 +572,14 @@ def _audit_write_request(admin: Any, actor: str, method: str, path: str,
         room = urllib.parse.unquote(tail.split("/")[0]) if tail else ""
         target = "房源 " + room if room else "房源"
         action = "delete" if tail.endswith("/delete") else "update"
+    elif rest.startswith("robot/queue/"):
+        target = "机器人队列"
+        if rest.endswith("/cancel"):
+            action = "cancel"
+        elif rest.endswith("/delete"):
+            action = "delete"
+        elif rest.endswith("/clear-terminal"):
+            action = "clear"
     elif rest.startswith("push/users/"):
         if rest.endswith("/role"):
             target = "用户身份"
@@ -1304,9 +1312,12 @@ def route_request(handler: Any, method: str, path: str, admin: Any) -> bool:
             page_size = int((q.get("pageSize") or q.get("limit") or ["100"])[0])
         except ValueError:
             page_size = 100
+        status_filter = str((q.get("status") or [""])[0] or "").strip()
+        active_only = str((q.get("active") or ["0"])[0]).lower() in ("1", "true", "yes")
         try:
             if hasattr(robot_obj, "snapshot_page"):
-                data = robot_obj.snapshot_page(page, page_size)
+                data = robot_obj.snapshot_page(page, page_size,
+                                               status=status_filter, active_only=active_only)
                 data["ok"] = True
                 if not data.get("lastPullAt"):
                     data["lastPullAt"] = str(getattr(robot_obj, "last_pull_at", "") or "")
@@ -1321,6 +1332,62 @@ def route_request(handler: Any, method: str, path: str, admin: Any) -> bool:
         except Exception as exc:  # 只影响展示，不影响收发
             _send_json(handler, 503, {"ok": False, "error": "queue_error",
                                       "message": str(exc)[:80]})
+        return True
+
+    # ---- 机器人队列后台管理：人工作废 / 删除 / 清理已终结（均走运行中队列实例）----
+    if path == PREFIX + "/api/robot/queue/cancel" and method == "POST":
+        body = _read_body(handler)
+        robot_obj = getattr(admin, "robot", None)
+        if robot_obj is None or not hasattr(robot_obj, "admin_cancel"):
+            _send_json(handler, 503, {"ok": False, "error": "queue_unavailable"})
+            return True
+        try:
+            item_id = int(body.get("id") or 0)
+        except (TypeError, ValueError):
+            item_id = 0
+        res = robot_obj.admin_cancel(
+            item_id, actor=username, reason=str(body.get("reason") or "admin_cancel")[:80])
+        if res.get("ok"):
+            try:
+                admin.sys.record(username, "robot.queue_cancel", "机器人队列", f"#{item_id}")
+            except Exception:
+                pass
+        _send_json(handler, 200 if res.get("ok") else 400, res)
+        return True
+
+    if path == PREFIX + "/api/robot/queue/delete" and method == "POST":
+        body = _read_body(handler)
+        robot_obj = getattr(admin, "robot", None)
+        if robot_obj is None or not hasattr(robot_obj, "admin_delete"):
+            _send_json(handler, 503, {"ok": False, "error": "queue_unavailable"})
+            return True
+        try:
+            item_id = int(body.get("id") or 0)
+        except (TypeError, ValueError):
+            item_id = 0
+        res = robot_obj.admin_delete(item_id, actor=username)
+        if res.get("ok"):
+            try:
+                admin.sys.record(username, "robot.queue_delete", "机器人队列", f"#{item_id}")
+            except Exception:
+                pass
+        _send_json(handler, 200 if res.get("ok") else 400, res)
+        return True
+
+    if path == PREFIX + "/api/robot/queue/clear-terminal" and method == "POST":
+        _read_body(handler)
+        robot_obj = getattr(admin, "robot", None)
+        if robot_obj is None or not hasattr(robot_obj, "admin_clear_terminal"):
+            _send_json(handler, 503, {"ok": False, "error": "queue_unavailable"})
+            return True
+        res = robot_obj.admin_clear_terminal(actor=username)
+        if res.get("ok") and int(res.get("removed") or 0) > 0:
+            try:
+                admin.sys.record(username, "robot.queue_clear", "机器人队列",
+                                 f"清理已终结 {res.get('removed')} 条")
+            except Exception:
+                pass
+        _send_json(handler, 200 if res.get("ok") else 400, res)
         return True
 
     # ---- 服务器文件管理（只读）----
@@ -1418,7 +1485,7 @@ def route_request(handler: Any, method: str, path: str, admin: Any) -> bool:
         return True
     if path == PREFIX + "/api/push/deliveries/resend" and method == "POST":
         body = _read_body(handler)
-        res = admin.push.resend_delivery(body)
+        res = admin.push.resend_delivery(body, actor=username)
         _send_json(handler, 200 if res.get("ok") else 400, res)
         return True
     if path == PREFIX + "/api/push/subscriptions/readiness" and method == "GET":

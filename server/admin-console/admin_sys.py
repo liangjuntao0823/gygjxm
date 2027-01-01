@@ -171,14 +171,26 @@ BOOT_SEED_WINDOW_SEC = 24 * 3600
 #   3) 走本地测试 → commit+push → 备份部署 → 冒烟，严禁先部署后补提交。
 # /api/meter/health 返回 serverVersion；后台「系统 → 服务器与文件」读 overview.release。
 # ---------------------------------------------------------------------------
-SERVER_VERSION = "v1.0"
-SERVER_RELEASED_AT = "2027-01-01"
+SERVER_VERSION = "v1.1"
+SERVER_RELEASED_AT = "2027-01-02"
 SERVER_RELEASES: list[dict[str, Any]] = [
+    {
+        "version": "v1.1",
+        "date": "2027-01-02",
+        "commit": "9df7869+",
+        "current": True,
+        "backfilled": False,
+        "title": "投递记录补发闭环，机器人待拉队列新增管理入口",
+        "changes": [
+            "投递记录点「补发」后，原异常记录直接显示补发结果：成功转绿色「已补发成功」，仍失败显示原因，机器人通道显示「补发中」并自动刷新；首次失败原因保留可查",
+            "「推送中心 → 投递记录 → 机器人队列」新增状态筛选、在途消息「作废/强制作废」、已终结记录「删除」与「清理已终结」，机器人指令页顶部加入口和在途数量角标，可处理长期卡在领取中的消息",
+        ],
+    },
     {
         "version": "v1.0",
         "date": "2027-01-01",
         "commit": "566e286",
-        "current": True,
+        "current": False,
         "backfilled": False,
         "title": "麻将群新增抢答谜语与战绩称号，抽签改为每人每天一签；撤回引发闪退的@补丁",
         "changes": [

@@ -144,6 +144,71 @@ class RobotQueueTest(unittest.TestCase):
         self.assertEqual(st["claimed"], 1)
         self.assertEqual(st["pending"], 2)
 
+    def test_admin_cancel_terminates_claimed_while_auto_cancel_refuses(self):
+        eid = self.q.enqueue("house", "x", "T", "B")
+        self.q.pull(0, 10)
+        # 自动 cancel 仍拒绝 claimed（防止与插件正在发送撞车双发）；人工强制作废可以。
+        self.assertFalse(self.q.cancel(eid))
+        res = self.q.admin_cancel(eid, actor="涛")
+        self.assertTrue(res["ok"])
+        self.assertEqual(res["status"], "cancelled")
+        item = self.q.item(eid)
+        self.assertEqual(item["status"], "cancelled")
+        self.assertEqual(item["cancelled_by"], "涛")
+        self.assertEqual(item["finish_reason"], "admin_cancel")
+        # 已终结不能重复作废。
+        again = self.q.admin_cancel(eid, actor="涛")
+        self.assertFalse(again["ok"])
+        self.assertEqual(again["error"], "terminal")
+
+    def test_admin_delete_only_terminal(self):
+        first = self.q.enqueue("house", "x", "P", "B")
+        second = self.q.enqueue("house", "x", "C", "B")
+        self.q.pull(0, 10)  # 两条都进入 claimed
+        # 在途消息禁止物理删除，需先作废。
+        self.assertEqual(self.q.admin_delete(second)["error"], "not_terminal")
+        self.q.admin_cancel(second, actor="涛")
+        self.assertTrue(self.q.admin_delete(second)["ok"])
+        self.assertIsNone(self.q.item(second))
+        # 另一条仍在途，也不能直接删。
+        self.assertEqual(self.q.admin_delete(first)["error"], "not_terminal")
+        self.assertEqual(self.q.admin_delete(999999)["error"], "not_found")
+
+    def test_admin_clear_terminal_keeps_active(self):
+        active = self.q.enqueue("house", "x", "A", "B")
+        done = self.q.enqueue("house", "x", "B", "B")
+        cancelled = self.q.enqueue("house", "x", "C", "B")
+        self.q.pull(0, 10)
+        self.q.ack([done])
+        self.q.admin_cancel(cancelled, actor="涛")
+        res = self.q.admin_clear_terminal(actor="涛")
+        self.assertEqual(res["removed"], 2)
+        self.assertEqual([x["id"] for x in self.q.doc["items"]], [active])
+        self.assertEqual(self.q.admin_clear_terminal()["removed"], 0)
+
+    def test_snapshot_filter_and_active_first_order(self):
+        with self.q.lock:
+            self.q.doc["items"] = [
+                {"id": 1, "status": "claimed", "title": "c1", "body": "x", "claim_count": 3},
+                {"id": 2, "status": "pending", "title": "c2", "body": "x"},
+                {"id": 3, "status": "delivered", "title": "c3", "body": "x"},
+            ]
+            self.q._save()
+        allp = self.q.snapshot_page(1, 100)
+        # 在途优先；同为在途按 id 倒序；终态即使 id 最大也排最后。
+        self.assertEqual([x["id"] for x in allp["items"]], [2, 1, 3])
+        self.assertEqual(allp["active"], 2)
+        self.assertEqual(allp["pending"], 1)
+        self.assertEqual(allp["claimed"], 1)
+        self.assertEqual(allp["terminal"], 1)
+        active = self.q.snapshot_page(1, 100, active_only=True)
+        self.assertEqual([x["id"] for x in active["items"]], [2, 1])
+        self.assertTrue(active["activeOnly"])
+        claimed = self.q.snapshot_page(1, 100, status="claimed")
+        self.assertEqual([x["id"] for x in claimed["items"]], [1])
+        pending = self.q.snapshot_page(1, 100, status="pending,queued")
+        self.assertEqual([x["id"] for x in pending["items"]], [2])
+
 
 class PullDiaryTest(unittest.TestCase):
     def test_recent_returns_last_ten_ascending_and_skips_bad_lines(self):

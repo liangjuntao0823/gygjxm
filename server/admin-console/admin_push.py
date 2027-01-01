@@ -145,6 +145,59 @@ def _delivery_reason(status: str, ev: dict[str, Any], result: str) -> str:
     return ""
 
 
+def _resend_rank(rs: dict[str, Any]) -> int:
+    """补发状态在分组聚合时的最差优先级：失败 > 排队中 > 跳过 > 成功。"""
+    return {"failed": 4, "pending": 3, "skipped": 2, "ok": 1}.get(
+        str(rs.get("state") or ""), 0)
+
+
+def _resend_summary(row: dict[str, Any],
+                    by_id: dict[str, dict[str, Any]]) -> dict[str, Any] | None:
+    """把原事件上的补发记录与“补发产生的新事件”当前状态关联，派生原行闭环状态。
+
+    state：ok=补发已送达（含备选）；failed=补发仍失败；pending=已受理/排队等手机回执；
+    skipped=补发被订阅或开关跳过；无补发记录时返回 None。
+    """
+    rs = row.get("resends") if isinstance(row.get("resends"), list) else []
+    if not rs:
+        return None
+    last = next((x for x in reversed(rs) if isinstance(x, dict)), {})
+    new_id = str(last.get("newEventId") or "")
+    new_row = by_id.get(new_id) if new_id else None
+    reason = ""
+    if new_row is not None:
+        nr = str(new_row.get("result") or "")
+        if nr in ("sent", "fallback"):
+            state = "ok"
+        elif nr == "failed":
+            state = "failed"
+            reason = str(new_row.get("reason") or new_row.get("error") or "")
+        elif nr == "skipped":
+            state = "skipped"
+            reason = str(new_row.get("reason") or "")
+        else:  # pending / 未知：机器人通道可能仍在等插件回执
+            state = "pending"
+            reason = str(new_row.get("reason") or "")
+    elif last.get("robotOk"):
+        # 新事件已被删除，或测试假 Hub 未真正建事件：机器人入队只代表受理。
+        state = "pending"
+    elif last.get("ok"):
+        state = "ok"
+    else:
+        state = "failed"
+        reason = str(last.get("reason") or last.get("message") or "")
+    return {
+        "count": len(rs),
+        "lastAt": str(last.get("at") or ""),
+        "state": state,
+        "sent": int(last.get("sent") or 0),
+        "total": int(last.get("total") or 0),
+        "robot": bool(last.get("robotOk")),
+        "reason": reason or str(last.get("reason") or ""),
+        "newEventId": new_id,
+    }
+
+
 def _enabled(v: Any, default: bool = True) -> bool:
     return default if v is None else bool(v)
 
@@ -1193,8 +1246,15 @@ class PushConsole:
                     "reason": _delivery_reason(status, ev, result),
                     "error": next((str(r.get("error") or "") for r in (ev.get("results") or [])
                                    if isinstance(r, dict) and not r.get("ok")), ""),
+                    "resends": [dict(x) for x in (ev.get("resends") or [])
+                                if isinstance(x, dict)],
                 })
         rows.sort(key=lambda x: x.get("at") or "", reverse=True)
+        # 补发闭环：用全量事件索引把“补发产生的新事件”的最新状态关联回原事件行；
+        # 必须在筛选/分页之前建索引，否则补发成功的新事件可能被“只看异常”过滤掉。
+        by_id = {str(r.get("id") or ""): r for r in rows if r.get("id")}
+        for r in rows:
+            r["resend"] = _resend_summary(r, by_id)
         module_filter = str(module_filter or "").strip().lower()
         if module_filter:
             rows = [r for r in rows if str(r.get("module") or "").lower() == module_filter]
@@ -1247,6 +1307,7 @@ class PushConsole:
                     "robotFinal": r.get("robotFinal") or "",
                     "members": [],
                     "refs": [],
+                    "resend": None,
                 }
                 grouped[key] = group
             name = str(r.get("username") or r.get("accountName")
@@ -1265,6 +1326,13 @@ class PushConsole:
                 group["members"].append(member)
             if r.get("ref") and r["ref"] not in group["refs"]:
                 group["refs"].append(r["ref"])
+            rs = r.get("resend")
+            if rs:
+                cur_rs = group.get("resend")
+                if (cur_rs is None or _resend_rank(rs) > _resend_rank(cur_rs)
+                        or (_resend_rank(rs) == _resend_rank(cur_rs)
+                            and str(rs.get("lastAt") or "") >= str(cur_rs.get("lastAt") or ""))):
+                    group["resend"] = rs
             if rank.get(r.get("result"), 0) > rank.get(group["result"], 0):
                 group["result"] = r.get("result")
                 group["reason"] = r.get("reason") or r.get("error") or group["reason"]
@@ -1327,8 +1395,40 @@ class PushConsole:
                 "eventId": str((deleted or {}).get("id") or ""),
                 "title": str((deleted or {}).get("title") or "")}
 
-    def resend_delivery(self, payload: dict[str, Any]) -> dict[str, Any]:
-        """按原事件内容补发一次；不启用去重，允许管理员主动重试。"""
+    def _append_resend(self, token: str, event_id: str, entry: dict[str, Any]) -> None:
+        """把一次补发动作回写到原事件 ev.resends，供后台展示闭环；只保留最近 20 条。"""
+        if self.hub is None:
+            return
+        lock = getattr(self.hub.store, "lock", None)
+        if lock is not None:
+            lock.acquire()
+        try:
+            doc = self.hub.store.doc()
+            user = (doc.get("users") or {}).get(token) if isinstance(doc.get("users"), dict) else None
+            if not isinstance(user, dict):
+                return
+            for ev in (user.get("events") or []):
+                if isinstance(ev, dict) and str(ev.get("id") or "") == str(event_id):
+                    rs = ev.get("resends")
+                    if not isinstance(rs, list):
+                        rs = []
+                        ev["resends"] = rs
+                    rs.append(entry)
+                    if len(rs) > 20:
+                        del rs[:-20]
+                    self.hub.store.save(doc)
+                    return
+        finally:
+            if lock is not None:
+                lock.release()
+
+    def resend_delivery(self, payload: dict[str, Any], actor: str = "") -> dict[str, Any]:
+        """按原事件内容补发一次；不启用去重，允许管理员主动重试。
+
+        补发会产生一条新事件（异步机器人通道可能稍后才送达），同时在原事件上记录
+        resends 关联，投递记录列表据此把“补发结果”挂回原来的异常行，避免旧记录永远
+        显示异常、新记录又对不上。
+        """
         if self.hub is None:
             return {"ok": False, "error": "notify_hub_unavailable"}
         ref = str((payload or {}).get("ref") or "")
@@ -1344,16 +1444,41 @@ class PushConsole:
         title = str(ev.get("title") or "公寓管家通知")
         body = str(ev.get("body") or "")
         data = ev.get("data") if isinstance(ev.get("data"), dict) else {}
+        event_id = str(ev.get("id") or "")
+        now_str = time.strftime("%Y-%m-%d %H:%M:%S")
+        actor_name = str(actor or "admin")[:40]
+        res: dict[str, Any] | None = None
+        exc_msg = ""
         try:
             res = self.hub.dispatch(token, module, event_type, title, body,
                                     data=data, channels=channels, dedup=False)
         except Exception as e:
-            return {"ok": False, "error": "dispatch_failed", "message": str(e)[:200]}
+            exc_msg = str(e)[:200]
+        if res is None:
+            entry = {"at": now_str, "by": actor_name, "newEventId": "",
+                    "ok": False, "sent": 0, "total": 0, "robotOk": False,
+                    "reason": "dispatch_failed: " + exc_msg}
+            self._append_resend(token, event_id, entry)
+            return {"ok": False, "error": "dispatch_failed", "message": exc_msg,
+                    "sourceId": event_id, "resend": entry}
         out = dict(res or {})
+        entry = {
+            "at": now_str,
+            "by": actor_name,
+            "newEventId": str(out.get("event_id") or ""),
+            "ok": bool(out.get("ok")),
+            "sent": int(out.get("sent") or 0),
+            "total": int(out.get("total") or 0),
+            "robotOk": bool(out.get("robotOk")),
+            "reason": str(out.get("message") or out.get("error") or "")[:160],
+        }
+        self._append_resend(token, event_id, entry)
         out["ok"] = bool(out.get("ok"))
-        out["sourceId"] = str(ev.get("id") or "")
+        out["sourceId"] = event_id
         out["module"] = module
         out["event"] = event_type
+        out["actor"] = actor_name
+        out["resend"] = entry
         return out
 
     def test_subscription(self, payload: dict[str, Any]) -> dict[str, Any]:

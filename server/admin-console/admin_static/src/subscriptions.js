@@ -325,6 +325,7 @@ async function loadDeliveries(){
   const badge=$('nav-delivery-bad');
   if(badge){const bad=Number(d.bad||0);badge.textContent=bad>99?'99+':String(bad);badge.classList.toggle('hidden',bad===0)}
   renderDeliveryPanel();
+  if(typeof refreshQueueBadge==='function')refreshQueueBadge();
 }
 function reloadDeliveries(){return loadDeliveries()}
 function deliveryGoPage(p){
@@ -342,6 +343,23 @@ function deliveryMembersHtml(members){
     return `<span class="delivery-user ${cls}" tabindex="0" data-reason="${esc(reason)}" aria-label="${esc(u.name)}：${esc(reason)}">${esc(u.name)}<span class="delivery-tip">${esc(reason)}</span></span>`;
   }).join('')}</div>`;
 }
+function resendBadgeHtml(r){
+  const rs=r&&r.resend;
+  if(!rs||!rs.state)return '';
+  const t=rs.lastAt?subsDeliveryTime(rs.lastAt):'';
+  if(rs.state==='ok'){
+    const tip='补发成功'+(rs.sent?(' '+rs.sent+'/'+rs.total):'')+(t?(' · '+t):'')+(rs.reason?('：'+rs.reason):'');
+    return ' <span class="chip green" title="'+esc(tip)+'"><span class="dot"></span>已补发成功</span>';
+  }
+  if(rs.state==='failed'){
+    const tip='补发仍失败'+(t?(' · '+t):'')+(rs.reason?('：'+rs.reason):'');
+    return ' <span class="chip red" title="'+esc(tip)+'"><span class="dot"></span>补发仍失败</span>';
+  }
+  if(rs.state==='skipped'){
+    return ' <span class="chip gray" title="补发被跳过'+(rs.reason?('：'+esc(rs.reason)):'')+'"><span class="dot"></span>补发被跳过</span>';
+  }
+  return ' <span class="chip blue" title="已提交补发，等待手机插件发送/回执'+(t?(' · '+t):'')+'"><span class="dot"></span>补发中…</span>';
+}
 function renderDeliveryPanel(){
   const d=STATE.deliveries||{groups:[],total:0,groupTotal:0,bad:0,page:1,pages:1};
   const tb=$('subs-deliveries');if(!tb)return;
@@ -355,7 +373,7 @@ function renderDeliveryPanel(){
       <td class="delivery-time">${esc(subsDeliveryTime(r.at))}<div class="delivery-module">${esc(subsName(r.module))}</div></td>
       <td class="delivery-content"><div class="delivery-title">${esc(r.title||r.type||'通知')}</div><pre class="delivery-body">${esc(content)}</pre>${r.reason&&failed?`<div class="delivery-row-reason">${esc(r.reason)}</div>`:''}</td>
       <td>${deliveryMembersHtml(r.members)}</td>
-      <td>${subsStatusChip(r.result||'')}${r.robotFinal==='fallback'?' <span class="chip amber">超时</span>':''}</td>
+      <td>${subsStatusChip(r.result||'')}${r.robotFinal==='fallback'?' <span class="chip amber">超时</span>':''}${resendBadgeHtml(r)}</td>
       <td class="muted">${esc(subsChannelName(r.used))}${r.backupUsed?' → '+esc(subsChannelName(r.backupUsed)):''}</td>
       <td><div class="row" style="gap:6px;flex-wrap:wrap">${ops}</div></td>
     </tr>`
@@ -379,12 +397,28 @@ async function deleteDelivery(ref){
     if(d.ok)loadDeliveries();
   }catch(e){toast('删除失败：'+(e.message||'网络错误'),true)}
 }
+async function callResend(ref){
+  return await api('/admin/api/push/deliveries/resend',{method:'POST',body:JSON.stringify({ref})});
+}
+function resendResultToast(results){
+  let ok=0,queued=0,failed=0,firstReason='';
+  (results||[]).forEach(function(d){
+    if(!d)return;
+    if(d.ok){ok++;if(d.resend&&d.resend.robotOk)queued++;}
+    else{failed++;if(!firstReason)firstReason=d.message||d.error||'补发失败';}
+  });
+  if(failed&&ok===0)toast('补发失败：'+firstReason,true);
+  else if(failed)toast('已补发 '+ok+' 条，'+failed+' 条失败'+(firstReason?('：'+firstReason):''),true);
+  else if(queued)toast('已提交 '+ok+' 条，其中 '+queued+' 条等待手机发送，稍后自动刷新');
+  else toast('已补发 '+ok+' 条，结果已更新');
+}
 async function resendDelivery(ref){
   if(!ref||!confirm('按原内容补发一次，可能再次产生一条投递记录。继续？'))return;
   try{
-    const d=await api('/admin/api/push/deliveries/resend',{method:'POST',body:JSON.stringify({ref})});
-    toast(d.ok?'已提交补发':(d.message||d.error||'补发失败'),!d.ok);
-    if(d.ok)loadDeliveries();
+    const d=await callResend(ref);
+    resendResultToast([d]);
+    loadDeliveries();
+    if(d&&d.ok&&d.resend&&d.resend.robotOk)setTimeout(loadDeliveries,3000);
   }catch(e){toast('补发失败：'+(e.message||'网络错误'),true)}
 }
 async function deleteDeliveryRefs(refs){
@@ -400,12 +434,14 @@ async function deleteDeliveryRefs(refs){
 async function resendDeliveryRefs(refs){
   const list=(refs||[]).filter(Boolean);
   if(!list.length||!confirm('按原内容向该事件的接收人补发一次，可能再次产生投递记录。继续？'))return;
-  let ok=0;
+  const results=[];
   for(const ref of list){
-    try{const d=await api('/admin/api/push/deliveries/resend',{method:'POST',body:JSON.stringify({ref})});if(d.ok)ok++}catch(e){}
+    try{results.push(await callResend(ref));}
+    catch(e){results.push({ok:false,message:e.message||'网络错误'});}
   }
-  toast(ok?`已提交 ${ok} 条补发`:'补发失败',ok===0);
+  resendResultToast(results);
   loadDeliveries();
+  if(results.some(d=>d&&d.ok&&d.resend&&d.resend.robotOk))setTimeout(loadDeliveries,3000);
 }
 function subsDeliveryFilter(mode){
   SUBS_DELIVERY_FILTER=['all','bad','delivered','skipped'].includes(mode)?mode:'all';
