@@ -172,14 +172,16 @@ DEFAULT_COMMANDS: list[dict[str, Any]] = [
           ["开房", "开局链接", "游戏链接"], order=11),
     _item("group.direct_open_room", "group", "直接开房", "机器人自动创建公网麻将房并发出邀请，第一位进房的玩家当房主",
           ["直接开房"], order=12),
-    _item("group.titles", "group", "今日称号", "按今日真实战绩颁发搞笑头衔（财神/胡牌机器/番王/劳模）",
-          ["今日称号", "搞笑称号", "称号", "今日头衔", "搞笑奖状", "奖状"], order=13),
-    _item("group.riddle", "group", "猜谜语", "机器人出一道麻将谜语，群友@机器人发答案抢答，答对有恭喜和今日猜中数",
-          ["猜谜语", "谜语", "猜谜", "来个谜语", "出题", "换一题", "再来一题", "下一题"], order=14),
-    _item("group.riddle_hint", "group", "谜语提示", "猜谜语进行中时要一条提示",
-          ["谜语提示", "猜谜提示", "给个提示", "提示一下"], order=15),
-    _item("group.riddle_reveal", "group", "谜语谜底", "猜谜语进行中时公布谜底并结束本局",
-          ["谜语谜底", "公布谜底", "揭晓谜底", "放弃猜谜", "不猜了"], order=16),
+    _item("group.menu", "group", "群菜单", "查看麻将群可用指令菜单",
+          ["菜单", "帮助", "指令", "功能"], order=0),
+    _item("group.riddle", "group", "猜谜语", "机器人出一道通用谜语，群友@机器人发答案抢答，答对有恭喜和今日猜中数",
+          ["猜谜语", "谜语", "猜谜", "来个谜语", "出题"], order=14),
+    _item("group.brain", "group", "脑筋急转弯", "机器人出一道脑筋急转弯，群友抢答，答对有恭喜和今日猜中数",
+          ["脑筋急转弯", "急转弯", "来个急转弯", "脑经急转弯", "急转弯题"], order=15),
+    _item("group.riddle_hint", "group", "谜语提示", "猜谜语或脑筋急转弯进行中时要一条提示",
+          ["谜语提示", "猜谜提示", "急转弯提示", "给个提示", "提示一下"], order=16),
+    _item("group.riddle_reveal", "group", "谜语谜底", "抢答进行中时公布答案并结束本局",
+          ["谜语谜底", "公布谜底", "揭晓谜底", "急转弯谜底", "急转弯答案", "放弃猜谜", "不猜了"], order=17),
 
     # 插件固定（只展示，不可改）
     _item("plugin.bind", "plugin", "绑定", "插件收到「绑定」后回复绑定链接，用户在链接里填管理员提供的 8 位机器人绑定码",
@@ -337,6 +339,48 @@ class RobotCommandBook:
                             break
             lines.append(text)
         return "\n".join(lines)
+
+
+# 群菜单只展示常用入口；未列出的指令（如今日汇总、今日）仍可直接触发，后台指令页也能管理。
+GROUP_MENU_LAYOUT: list[tuple[str, list[tuple[str, str]]]] = [
+    ("📊 战绩查询", [
+        ("group.today_summary", "今日简版战绩"),
+        ("group.yesterday_summary", "昨天战绩汇总"),
+        ("group.today_rank", "今日玩家排行"),
+        ("group.room", "查房号整场战绩，如 查房 819036"),
+        ("group.round_single", "查某一小局，如 查第2局 819036"),
+        ("group.rounds", "查逐局明细，如 查局 819036"),
+        ("group.latest", "最近一场战绩"),
+    ]),
+    ("🎮 娱乐互动", [
+        ("group.fortune", "每人每天一签，重复抽复用当天签"),
+        ("group.riddle", "通用谜语抢答"),
+        ("group.brain", "脑筋急转弯抢答"),
+        ("group.open_room", "发麻将游戏入口链接"),
+        ("group.direct_open_room", "机器人自动建房，首位进房当房主"),
+    ]),
+]
+
+
+def render_group_help(book: "RobotCommandBook") -> str:
+    """按当前启用指令与后台自定义主触发词，动态生成麻将群指令菜单。"""
+    items = {item["id"]: item for item in book.items("group")}
+    lines = ["【麻将群指令菜单】"]
+    for title, rows in GROUP_MENU_LAYOUT:
+        lines.append(title)
+        for cid, desc in rows:
+            item = items.get(cid)
+            if not item or not item.get("enabled"):
+                continue
+            primary = str((item.get("aliases") or [item.get("title") or cid])[0])
+            lines.append(f"· {primary} — {desc}")
+    menu_item = items.get("group.menu")
+    if menu_item and menu_item.get("enabled"):
+        primary = str((menu_item.get("aliases") or ["菜单"])[0])
+        lines.append(f"❓ 发「{primary}」随时看本菜单")
+    lines.append("直接 @机器人 + 指令名即可；带房号的指令把房号跟在后面。")
+    return "\n".join(lines)
+
 
 class RobotCommandStore:
     """后台读写配置；运行时只读，不需要重启。"""

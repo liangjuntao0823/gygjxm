@@ -405,15 +405,20 @@ class MahjongQueryTests(unittest.TestCase):
                 self.assertEqual(d.get("mentionWxid"), "wxid_tao")
                 self.assertEqual(d.get("mentionName"), "梁涛")
 
-    def test_ignored_group_message_is_not_mention_wrapped(self):
+    def test_unknown_group_command_replies_menu_and_mentions(self):
+        # 群里 @机器人 但指令无法识别：回群菜单，且只 @ 发起人一次（不碰 mention 闪退雷区）。
         d = self.q.answer(
             "今天吃什么",
             group_id="34819733396@chatroom",
             sender_id="wxid_tao",
             sender_name="梁涛",
         )
-        self.assertTrue(d.get("ignored"))
-        self.assertFalse((d.get("reply") or "").startswith("@梁涛"))
+        self.assertEqual(d.get("command"), "group.menu")
+        reply = d.get("reply") or ""
+        self.assertIn("指令菜单", reply)
+        self.assertTrue(reply.startswith("@梁涛 "), reply)
+        self.assertEqual(d.get("mentionWxid"), "wxid_tao")
+        self.assertEqual(d.get("mentionName"), "梁涛")
 
     def test_fortune_alias_can_be_disabled(self):
         with tempfile.TemporaryDirectory() as home:
@@ -423,8 +428,27 @@ class MahjongQueryTests(unittest.TestCase):
             q = mq.MahjongQuery(Path(self.tmp.name), command_home=home)
             self.assertTrue(q.answer("抽签")["ignored"])
 
-    def test_ignores_unrelated(self):
-        self.assertTrue(self.q.answer("今天吃什么")["ignored"])
+    def test_ignores_unrelated_without_group_id(self):
+        # 无 group_id（私聊直调/测试）：保持静默，不回菜单、不加 @。
+        d = self.q.answer("今天吃什么")
+        self.assertTrue(d.get("ignored"))
+        self.assertFalse(d.get("mentionWxid"))
+        self.assertFalse(d.get("mentionName"))
+
+    def test_ignored_other_group_is_not_mention_wrapped(self):
+        # 已配置麻将群时，其他群的未知文本静默：answer() 不得加 @ 或回填 mention。
+        self.q.watcher = type("FakeMahjong", (),
+                              {"config": {"groupId": "mj@chatroom"}})()
+        d = self.q.answer(
+            "今天吃什么",
+            group_id="other@chatroom",
+            sender_id="wxid_tao",
+            sender_name="梁涛",
+        )
+        self.assertTrue(d.get("ignored"))
+        self.assertEqual(d.get("reply"), "")
+        self.assertFalse(d.get("mentionWxid"))
+        self.assertFalse(d.get("mentionName"))
 
 
 if __name__ == "__main__":

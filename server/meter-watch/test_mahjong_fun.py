@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""娱乐玩法单测：每日一签复用、抢答谜语状态机、战绩搞笑称号、新指令注册。
+"""娱乐玩法单测：每日一签复用、谜语/脑筋急转弯抢答状态机、群菜单与指令注册。
 
 全部使用虚构昵称 / 群号 / 房号与临时目录，不读写真实麻将账本。
 """
@@ -180,13 +180,26 @@ class RiddleFlowTests(FunTestBase):
         # 谜语状态不能被指令回复清掉。
         self.assertIn(GROUP, self._state()["riddles"])
 
-    def test_no_pending_riddle_does_not_intercept_chat(self):
+    def test_unknown_group_message_replies_menu(self):
+        # 群聊里 @机器人 但指令无法识别：回群菜单并 @ 发起人（前缀由 answer() 统一加）。
         d = self._say("今天吃什么", sender="u1", name="阿甲")
-        self.assertTrue(d.get("ignored"))
-        self.assertFalse((d.get("reply") or "").startswith("@阿甲"))
-        # 裸“谜底”在没有题时也必须静默，不能乱揭晓。
+        self.assertEqual(d.get("command"), "group.menu")
+        self.assertIn("指令菜单", d.get("reply") or "")
+        self.assertTrue((d.get("reply") or "").startswith("@阿甲 "))
+        # 裸“谜底”在没有进行中抢答时同样回菜单，而不是静默。
         d2 = self._say("谜底", sender="u1", name="阿甲")
-        self.assertTrue(d2.get("ignored"))
+        self.assertEqual(d2.get("command"), "group.menu")
+
+    def test_unknown_private_or_other_group_stays_silent(self):
+        # 没有 group_id（私聊直调/测试）时保持 ignored，不回群菜单。
+        d = self.q.answer("今天吃什么", sender_id="u1", sender_name="阿甲")
+        self.assertTrue(d.get("ignored"))
+        # 已配置麻将群时，其他群里的未知文本也保持静默，不打扰。
+        self.q.watcher = type("FakeMahjong", (),
+                              {"config": {"groupId": "mj@chatroom"}})()
+        other = self.q.answer("今天吃什么", group_id="other@chatroom",
+                              sender_id="u1", sender_name="阿甲")
+        self.assertTrue(other.get("ignored"))
 
     def test_group_whitelist(self):
         self.q.watcher = type("FakeMahjong", (),
@@ -205,7 +218,9 @@ class RiddleFlowTests(FunTestBase):
             q = mq.MahjongQuery(self.dir, command_home=home)
             d = q.answer("猜谜语", group_id=GROUP,
                          sender_id="u1", sender_name="阿甲")
-            self.assertTrue(d.get("ignored"))
+            # 指令停用后该词无法识别，群里改为回菜单；菜单里也同步隐藏猜谜语入口。
+            self.assertEqual(d.get("command"), "group.menu")
+            self.assertNotIn("猜谜语", d.get("reply") or "")
 
     def test_same_sender_wrong_answer_cooldown_silences_second(self):
         self._start()
@@ -280,35 +295,7 @@ class RiddleFlowTests(FunTestBase):
 
         # 其他指令带同一前缀也能正常命中。
         self.assertEqual(say_prefixed("抽签").get("command"), "group.fortune")
-        self.assertEqual(say_prefixed("今日称号").get("command"), "group.titles")
-
-
-class TitlesTests(FunTestBase):
-    def test_titles_from_real_fixture(self):
-        self._write_match()
-        d = self._say("今日称号", sender="u1", name="涛")
-        self.assertEqual(d.get("command"), "group.titles")
-        reply = d.get("reply") or ""
-        self.assertTrue(reply.startswith("@涛 "))
-        self.assertIn("今日搞笑称号", reply)
-        self.assertIn("阿强", reply)
-        self.assertIn("今日财神", reply)
-        self.assertIn("胡牌机器", reply)
-        self.assertIn("番王", reply)
-        self.assertIn("清一色", reply)
-        # 只有 1 场时不发“劳模”，避免人人有份。
-        self.assertNotIn("劳模", reply)
-
-    def test_titles_aliases_resolve(self):
-        book = self.q.book
-        for text in ("搞笑称号", "称号", "今日头衔", "搞笑奖状", "奖状"):
-            self.assertEqual(book.resolve("group", text)[0],
-                             "group.titles", text)
-
-    def test_titles_empty_day_friendly(self):
-        d = self._say("今日称号", sender="u1", name="阿甲")
-        self.assertEqual(d.get("command"), "group.titles")
-        self.assertIn("今天还没有战绩", d.get("reply") or "")
+        self.assertEqual(say_prefixed("脑筋急转弯").get("command"), "group.brain")
 
 
 class CommandRegistrationTests(unittest.TestCase):
@@ -320,40 +307,166 @@ class CommandRegistrationTests(unittest.TestCase):
             "猜谜语": "group.riddle",
             "谜语": "group.riddle",
             "来个谜语": "group.riddle",
-            "换一题": "group.riddle",
-            "再来一题": "group.riddle",
+            "脑筋急转弯": "group.brain",
+            "急转弯": "group.brain",
+            "来个急转弯": "group.brain",
+            "菜单": "group.menu",
+            "帮助": "group.menu",
+            "指令": "group.menu",
+            "功能": "group.menu",
             "谜语提示": "group.riddle_hint",
             "给个提示": "group.riddle_hint",
             "提示一下": "group.riddle_hint",
+            "急转弯提示": "group.riddle_hint",
             "谜语谜底": "group.riddle_reveal",
             "公布谜底": "group.riddle_reveal",
             "不猜了": "group.riddle_reveal",
-            "今日称号": "group.titles",
-            "搞笑称号": "group.titles",
-            "奖状": "group.titles",
+            "急转弯答案": "group.riddle_reveal",
         }
         for text, cid in cases.items():
             hit = self.book.resolve("group", text)
             self.assertIsNotNone(hit, text)
             self.assertEqual(hit[0], cid, text)
 
-    def test_bare_hint_and_answer_words_fall_through_to_riddle_flow(self):
-        # 裸“提示/谜底/答案”不注册成指令，必须留给抢答状态机判定。
-        for text in ("提示", "谜底", "答案"):
+    def test_bare_control_words_fall_through_to_quiz_flow(self):
+        # 裸控制词与换题词不注册成指令，留给抢答状态机判定（换题需保持当前题型）。
+        for text in ("提示", "谜底", "答案", "换一题", "再来一题", "下一题"):
             self.assertIsNone(self.book.resolve("group", text), text)
 
     def test_backend_can_disable_new_commands(self):
         with tempfile.TemporaryDirectory() as home:
             res = RobotCommandStore(home).save({"commands": {
-                "group.titles": {"enabled": False},
+                "group.brain": {"enabled": False},
                 "group.riddle": {"enabled": False},
             }})
             self.assertTrue(res.get("ok"))
             book = mq.RobotCommandBook(home)
-            self.assertIsNone(book.resolve("group", "今日称号"))
+            self.assertIsNone(book.resolve("group", "脑筋急转弯"))
             self.assertIsNone(book.resolve("group", "猜谜语"))
             # 未禁用的抽签仍可用。
             self.assertEqual(book.resolve("group", "抽签")[0], "group.fortune")
+
+
+class BrainTeaserTests(FunTestBase):
+    def _start_brain(self, sender="u1", name="阿甲"):
+        d = self._say("脑筋急转弯", sender=sender, name=name)
+        self.assertEqual(d.get("command"), "group.brain")
+        self.assertIn("脑筋急转弯", d.get("reply") or "")
+        self.assertIn("题目", d.get("reply") or "")
+        self.assertNotIn("💡 提示：", d.get("reply") or "")
+        pending = self._state()["riddles"][GROUP]
+        self.assertEqual(pending.get("kind"), "brain")
+        return d, pending
+
+    def test_start_and_correct_answer_wins(self):
+        _, pending = self._start_brain()
+        answer = pending["answer"]
+        win = self._say(f"答案 {answer}", sender="u3", name="阿丙")
+        self.assertEqual(win.get("command"), "group.brain")
+        self.assertTrue(win.get("riddleCorrect"))
+        reply = win.get("reply") or ""
+        self.assertIn("恭喜猜中", reply)
+        self.assertIn(answer, reply)
+        self.assertTrue(reply.startswith("@阿丙 "))
+        self.assertNotIn(GROUP, self._state()["riddles"])
+        score = self._state()["riddleScores"][GROUP]["u3"]
+        self.assertEqual(score["correct"], 1)
+
+    def test_replace_question_keeps_brain_kind(self):
+        _, first = self._start_brain()
+        d = self._say("换一题", sender="u1", name="阿甲")
+        self.assertEqual(d.get("command"), "group.brain")
+        second = self._state()["riddles"][GROUP]
+        self.assertEqual(second.get("kind"), "brain")
+        self.assertNotEqual(second["rid"], first["rid"])
+        self.assertIn("题目", d.get("reply") or "")
+
+    def test_hint_and_reveal(self):
+        _, pending = self._start_brain()
+        hint = self._say("提示", sender="u1", name="阿甲")
+        self.assertEqual(hint.get("command"), "group.riddle_hint")
+        self.assertIn("💡 提示", hint.get("reply") or "")
+        reveal = self._say("谜底", sender="u2", name="阿乙")
+        self.assertEqual(reveal.get("command"), "group.riddle_reveal")
+        self.assertIn("答案是", reveal.get("reply") or "")
+        self.assertIn(pending["answer"], reveal.get("reply") or "")
+
+    def test_whitelist_blocks_brain_in_other_group(self):
+        self.q.watcher = type("FakeMahjong", (),
+                              {"config": {"groupId": "mj@chatroom"}})()
+        other = self.q.answer("脑筋急转弯", group_id="other@chatroom",
+                              sender_id="u1", sender_name="阿甲")
+        self.assertTrue(other.get("ignored"))
+        ok = self.q.answer("脑筋急转弯", group_id="mj@chatroom",
+                           sender_id="u1", sender_name="阿甲")
+        self.assertEqual(ok.get("command"), "group.brain")
+
+
+class GroupMenuTests(FunTestBase):
+    def test_menu_lists_core_entries(self):
+        d = self._say("菜单", sender="u1", name="阿甲")
+        self.assertEqual(d.get("command"), "group.menu")
+        reply = d.get("reply") or ""
+        self.assertTrue(reply.startswith("@阿甲 "))
+        for keyword in ("指令菜单", "今日战绩", "昨日战绩", "今日排行",
+                        "查房", "抽签", "猜谜语", "脑筋急转弯", "直接开房"):
+            self.assertIn(keyword, reply, keyword)
+
+    def test_menu_help_alias_resolves(self):
+        d = self._say("帮助", sender="u1", name="阿甲")
+        self.assertEqual(d.get("command"), "group.menu")
+
+    def test_menu_hides_disabled_entries(self):
+        with tempfile.TemporaryDirectory() as home:
+            RobotCommandStore(home).save(
+                {"commands": {"group.brain": {"enabled": False}}})
+            q = mq.MahjongQuery(self.dir, command_home=home)
+            d = q.answer("菜单", group_id=GROUP,
+                         sender_id="u1", sender_name="阿甲")
+            self.assertEqual(d.get("command"), "group.menu")
+            self.assertNotIn("脑筋急转弯", d.get("reply") or "")
+            self.assertIn("猜谜语", d.get("reply") or "")
+
+
+class RiddleLibraryTests(unittest.TestCase):
+    def test_libraries_have_enough_items_and_valid_fields(self):
+        self.assertGreaterEqual(len(mr.RIDDLES), 40)
+        self.assertGreaterEqual(len(mr.BRAIN_TEASERS), 40)
+        for pool in (mr.RIDDLES, mr.BRAIN_TEASERS):
+            answers = set()
+            for item in pool:
+                self.assertTrue(str(item.get("q") or "").strip())
+                self.assertTrue(str(item.get("answer") or "").strip())
+                self.assertTrue(str(item.get("hint") or "").strip())
+                self.assertTrue(str(item.get("explain") or "").strip())
+                self.assertIsInstance(item.get("aliases"), list)
+                self.assertTrue(item["aliases"])
+                self.assertNotIn(item["answer"], answers, item["answer"])
+                answers.add(item["answer"])
+
+    def test_draw_and_judge_roundtrip(self):
+        for kind, pool in (("riddle", mr.RIDDLES), ("brain", mr.BRAIN_TEASERS)):
+            item = mr.draw_quiz(kind)
+            self.assertGreaterEqual(item["rid"], 1)
+            self.assertLessEqual(item["rid"], len(pool))
+            self.assertEqual(pool[item["rid"] - 1]["answer"], item["answer"])
+            self.assertTrue(mr.judge(item, item["answer"]))
+            self.assertTrue(mr.judge(item, "我猜是" + item["answer"]))
+        self.assertTrue(mr.draw_riddle())
+        self.assertTrue(mr.draw_brain())
+
+    def test_generic_riddles_contain_no_mahjong_terms(self):
+        blob = "".join(
+            str(x.get(k) or "") for x in mr.RIDDLES
+            for k in ("q", "answer", "hint", "explain")
+        )
+        for banned in ("麻将", "胡牌", "杠上", "番型", "幺鸡", "刻子",
+                       "顺子", "筒子", "万子", "清一色", "碰牌", "吃牌"):
+            self.assertNotIn(banned, blob, banned)
+
+    def test_brain_answers_are_short_core_words(self):
+        for item in mr.BRAIN_TEASERS:
+            self.assertLessEqual(len(str(item["answer"])), 6, item["answer"])
 
 
 if __name__ == "__main__":

@@ -22,10 +22,10 @@ from pathlib import Path
 from typing import Any
 
 try:
-    from robot_commands import RobotCommandBook
+    from robot_commands import RobotCommandBook, render_group_help
 except ImportError:  # 本地按 meter-watch 目录跑测试时，从仓库 server/ 根导入
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-    from robot_commands import RobotCommandBook
+    from robot_commands import RobotCommandBook, render_group_help
 
 _CURRENT_DIR = Path(__file__).resolve().parent
 if str(_CURRENT_DIR) not in sys.path:
@@ -41,6 +41,7 @@ try:
         judge as judge_riddle,
         random_praise,
         draw_riddle,
+        draw_quiz,
         compact_text,
         normalize_answer,
     )
@@ -49,6 +50,7 @@ except ImportError:  # 兼容从 server/ 根目录按包路径启动
         judge as judge_riddle,
         random_praise,
         draw_riddle,
+        draw_quiz,
         compact_text,
         normalize_answer,
     )
@@ -766,7 +768,7 @@ class MahjongQuery:
         return out
 
     # ------------------------------------------------------------------
-    # 娱乐玩法：每日一签 / 搞笑称号 / 抢答谜语（状态独立存 mahjong_fun_state.json）
+    # 娱乐玩法：每日一签 / 抢答谜语与脑筋急转弯（状态独立存 mahjong_fun_state.json）
     # ------------------------------------------------------------------
     @staticmethod
     def _default_fun_state() -> dict[str, Any]:
@@ -863,90 +865,34 @@ class MahjongQuery:
             "mentionName": sender_name,
         }
 
-    # ---------------- 战绩搞笑称号（只用已核实字段：总分/胡牌局数/番型/场数） ----------------
-    def _day_player_stats(self, day_offset: int = 0) -> dict[str, Any]:
-        records = self._day_records(day_offset)
-        players: dict[str, dict[str, Any]] = {}
-        top_fan = {"mult": -1.0, "fanName": "", "winnerName": ""}
-        for rec in records:
-            data = rec.get("data") if isinstance(rec.get("data"), dict) else rec
-            hist = data.get("history") if isinstance(data.get("history"), list) else []
-            names = _names(data)
-            scores = _scores(data, hist)
-            wins, fans = _stats(data)
-            for i in range(4):
-                name = names[i]
-                if name == "—":
-                    continue
-                player = players.setdefault(
-                    name, {"score": 0, "wins": 0, "games": 0, "fan": 0.0})
-                player["score"] += scores[i]
-                player["wins"] += wins[i]
-                player["games"] += 1
-                player["fan"] += float(fans[i] or 0)
-            for h in hist:
-                if not isinstance(h, dict):
-                    continue
-                fan_name = str(h.get("fanName") or "").strip()
-                mult = _num(h.get("mult") or 0)
-                if fan_name and float(mult) >= top_fan["mult"]:
-                    top_fan = {
-                        "mult": float(mult),
-                        "fanName": fan_name,
-                        "winnerName": str(h.get("winnerName") or "").strip(),
-                    }
-        return {"records": records, "players": players, "topFan": top_fan}
+    # ---------------- 抢答谜语 / 脑筋急转弯状态机 ----------------
+    def _group_help_text(self) -> str:
+        return render_group_help(self.book)
 
-    def _today_titles(self) -> str:
-        stats = self._day_player_stats(0)
-        players = stats["players"]
-        top = stats["topFan"]
-        today = time.strftime("%m-%d")
-        if not stats["records"] or not players:
-            return f"【今日搞笑称号 · {today}】\n今天还没有战绩，先开一局打打看～"
+    def _quiz_active(self, group_id: str) -> bool:
+        """该群是否有未过期的抢答局（谜语/急转弯）；有则未知文本交给抢答状态机，不刷菜单。"""
+        scope = self._fun_scope(group_id)
+        now_ms = int(time.time() * 1000)
+        with self._state_lock:
+            state = self._load_fun_state()
+            pending = state.get("riddles", {}).get(scope)
+        return isinstance(pending, dict) and _num(pending.get("expiresAt"), 0) > now_ms
 
-        by_score = sorted(players.items(),
-                           key=lambda kv: (kv[1]["score"], kv[1]["wins"]), reverse=True)
-        by_wins = sorted(players.items(), key=lambda kv: kv[1]["wins"], reverse=True)
-        by_games = sorted(players.items(), key=lambda kv: kv[1]["games"], reverse=True)
-        titles: dict[str, list[str]] = {name: [] for name in players}
+    @staticmethod
+    def _quiz_kind(pending: dict[str, Any] | None) -> str:
+        return "brain" if str((pending or {}).get("kind") or "") == "brain" else "riddle"
 
-        champion, cp = by_score[0]
-        if cp["score"] > 0:
-            titles[champion].append(f"🏆 今日财神（{_signed(cp['score'])}分）")
-        else:
-            titles[champion].append(f"🛡️ 保本大师（{_signed(cp['score'])}分，全场最稳）")
-
-        win_name, wp = by_wins[0]
-        if wp["wins"] > 0:
-            titles[win_name].append(f"🤖 胡牌机器（{wp['wins']}局）")
-
-        if top["fanName"]:
-            fan_who = top["winnerName"] if top["winnerName"] in players else champion
-            mult_text = f"{_fan_text(top['mult'])}番" if top["mult"] > 0 else ""
-            fan_label = top["fanName"] + (f" {mult_text}" if mult_text else "")
-            titles[fan_who].append(f"🌟 番王（{fan_label}）")
-
-        game_name, gp = by_games[0]
-        if gp["games"] >= 2:
-            titles[game_name].append(f"🔥 劳模（参与{gp['games']}场）")
-
-        lines = [f"【今日搞笑称号 · {today}】"]
-        for name, _player in by_score:
-            if titles.get(name):
-                lines.append(f"{name}：" + "、".join(titles[name]))
-        lines.append("🀄️ 纯属娱乐，输赢看淡，明天再战～")
-        return "\n".join(lines)
-
-    # ---------------- 抢答谜语状态机 ----------------
     def _riddle_create(self, state: dict[str, Any], scope: str,
                        sender_id: str, sender_name: str,
-                       exclude_rid: int | None = None) -> str | None:
-        item = draw_riddle(exclude_rid=exclude_rid)
+                       exclude_rid: int | None = None,
+                       kind: str = "riddle") -> str | None:
+        kind = "brain" if kind == "brain" else "riddle"
+        item = draw_quiz(kind, exclude_rid=exclude_rid)
         if not item:
             return None
         now_ms = int(time.time() * 1000)
         pending = {
+            "kind": kind,
             "rid": item["rid"],
             "q": item["q"],
             "answer": item["answer"],
@@ -961,6 +907,13 @@ class MahjongQuery:
             "lastWrong": {},
         }
         state.setdefault("riddles", {})[scope] = pending
+        if kind == "brain":
+            return (
+                "🧠 脑筋急转弯来啦！\n"
+                f"【题目】{item['q']}\n"
+                "直接 @机器人 发答案抢答；卡住发「提示」，放弃发「谜底」，"
+                f"换一题发「换一题」。{RIDDLE_TTL_SEC // 60} 分钟内有效。"
+            )
         # 出题不提前泄露 hint；提示只能由「谜语提示」指令或连错 3 次自动给出。
         return (
             "🀄️ 猜谜语时间到！\n"
@@ -971,24 +924,39 @@ class MahjongQuery:
 
     @staticmethod
     def _riddle_reveal_text(pending: dict[str, Any], expired: bool) -> str:
-        prefix = "⏰ 时间到，谜底是" if expired else "🀄️ 谜底是"
+        kind = "brain" if str(pending.get("kind") or "") == "brain" else "riddle"
+        if kind == "brain":
+            prefix = "⏰ 时间到，答案是" if expired else "🧠 答案是"
+            tail = "本局结束，发「脑筋急转弯」再来一题～"
+        else:
+            prefix = "⏰ 时间到，谜底是" if expired else "🀄️ 谜底是"
+            tail = "本局结束，发「猜谜语」再来一题～"
         return (
             f"{prefix}「{pending.get('answer')}」。{pending.get('explain') or ''}\n"
-            "本局结束，发「猜谜语」再来一题～"
+            f"{tail}"
         )
 
-    def _riddle_start(self, group_id: str, sender_id: str, sender_name: str) -> dict[str, Any]:
+    def _quiz_start(self, group_id: str, sender_id: str, sender_name: str,
+                    kind: str = "riddle") -> dict[str, Any]:
+        kind = "brain" if kind == "brain" else "riddle"
         scope = self._fun_scope(group_id)
         with self._state_lock:
             state = self._load_fun_state()
             old = state.get("riddles", {}).get(scope)
             exclude = _num(old.get("rid"), 0) if isinstance(old, dict) else None
-            reply = self._riddle_create(state, scope, sender_id, sender_name, exclude)
+            reply = self._riddle_create(state, scope, sender_id, sender_name,
+                                        exclude, kind=kind)
             if reply is None:
-                return {"ok": True, "reply": "谜语题库还没准备好，稍后再试～",
-                        "command": "group.riddle"}
+                return {"ok": True, "reply": "题库还没准备好，稍后再试～",
+                        "command": f"group.{kind}"}
             self._save_fun_state(state)
-        return {"ok": True, "reply": reply, "command": "group.riddle"}
+        return {"ok": True, "reply": reply, "command": f"group.{kind}"}
+
+    def _riddle_start(self, group_id: str, sender_id: str, sender_name: str) -> dict[str, Any]:
+        return self._quiz_start(group_id, sender_id, sender_name, "riddle")
+
+    def _brain_start(self, group_id: str, sender_id: str, sender_name: str) -> dict[str, Any]:
+        return self._quiz_start(group_id, sender_id, sender_name, "brain")
 
     def _riddle_hint(self, group_id: str, sender_id: str, sender_name: str) -> dict[str, Any]:
         scope = self._fun_scope(group_id)
@@ -1000,12 +968,12 @@ class MahjongQuery:
                 if isinstance(pending, dict):
                     state["riddles"].pop(scope, None)
                     self._save_fun_state(state)
-                reply = "现在没有进行中的谜语，发「猜谜语」我出题～"
+                reply = "现在没有进行中的抢答，发「猜谜语」或「脑筋急转弯」我出题～"
             else:
                 pending["hintGiven"] = True
                 self._save_fun_state(state)
-                reply = (f"💡 提示：{pending.get('hint') or '再想想，答案是麻将里常见的牌名或术语。'}\n"
-                         "继续 @机器人 发答案；发「谜语谜底」直接揭晓。")
+                reply = (f"💡 提示：{pending.get('hint') or '再想想，换个角度想一想～'}\n"
+                         "继续 @机器人 发答案；发「谜底」直接揭晓。")
         return {"ok": True, "reply": reply, "command": "group.riddle_hint"}
 
     def _riddle_reveal(self, group_id: str, sender_id: str, sender_name: str) -> dict[str, Any]:
@@ -1015,7 +983,7 @@ class MahjongQuery:
             state = self._load_fun_state()
             pending = state.get("riddles", {}).get(scope)
             if not isinstance(pending, dict):
-                reply = "现在没有进行中的谜语，发「猜谜语」我出题～"
+                reply = "现在没有进行中的抢答，发「猜谜语」或「脑筋急转弯」我出题～"
             else:
                 expired = _num(pending.get("expiresAt"), 0) < now_ms
                 state["riddles"].pop(scope, None)
@@ -1047,27 +1015,31 @@ class MahjongQuery:
                 return {"ok": True, "command": "group.riddle_reveal",
                         "reply": self._riddle_reveal_text(pending, True)}
 
-            # 控制词：换一题（在当前 state 上重建，避免重复读盘覆盖）。
+            kind = self._quiz_kind(pending)
+
+            # 控制词：换一题（在当前 state 上重建，避免重复读盘覆盖；保持同一类型）。
             if any(k in compact for k in
                    ("换一题", "再来一题", "下一题", "换一个", "换道题", "换题")):
                 old_rid = _num(pending.get("rid"), 0)
-                reply = self._riddle_create(state, scope, sender_id, sender_name, old_rid)
+                reply = self._riddle_create(state, scope, sender_id, sender_name,
+                                            old_rid, kind=kind)
                 self._save_fun_state(state)
-                return {"ok": True, "command": "group.riddle", "reply": reply or ""}
+                return {"ok": True, "command": f"group.{kind}", "reply": reply or ""}
 
             # 控制词：要提示（精确集合 + 结尾兜底，避免误伤“答案是…”）。
             if (compact in ("提示", "提示一下", "给个提示", "要提示",
-                            "谜语提示", "猜谜提示", "hint")
+                            "谜语提示", "猜谜提示", "急转弯提示", "hint")
                     or compact.endswith("提示")):
                 pending["hintGiven"] = True
                 self._save_fun_state(state)
                 return {"ok": True, "command": "group.riddle_hint",
                         "reply": (f"💡 提示：{pending.get('hint') or '再想想～'}\n"
-                                 "继续 @机器人 发答案；发「谜语谜底」直接揭晓。")}
+                                 "继续 @机器人 发答案；发「谜底」直接揭晓。")}
 
             # 控制词：揭晓/放弃（必须是完整词，“答案东风”这类走判题）。
             if compact in ("谜底", "答案", "公布谜底", "公布答案", "揭晓谜底",
-                           "揭晓答案", "放弃", "不猜了", "放弃猜谜", "放弃谜语", "揭晓"):
+                           "揭晓答案", "放弃", "不猜了", "放弃猜谜", "放弃谜语",
+                           "放弃急转弯", "揭晓"):
                 riddles.pop(scope, None)
                 self._save_fun_state(state)
                 return {"ok": True, "command": "group.riddle_reveal",
@@ -1098,10 +1070,10 @@ class MahjongQuery:
                 praise = random_praise()
                 return {
                     "ok": True,
-                    "command": "group.riddle",
+                    "command": f"group.{kind}",
                     "riddleCorrect": True,
                     "reply": (
-                        f"🎉 恭喜猜中！谜底是「{pending.get('answer')}」。"
+                        f"🎉 恭喜猜中！答案是「{pending.get('answer')}」。"
                         f"{pending.get('explain') or ''}\n"
                         f"{praise}（你今天已猜中 {entry['correct']} 题）"
                     ),
@@ -1118,12 +1090,12 @@ class MahjongQuery:
             if pending["wrong"] >= RIDDLE_WRONG_HINT and not pending.get("hintGiven"):
                 pending["hintGiven"] = True
                 self._save_fun_state(state)
-                return {"ok": True, "command": "group.riddle",
+                return {"ok": True, "command": f"group.{kind}",
                         "reply": (f"差一点点～给个提示：{pending.get('hint') or '再想想'}\n"
-                                 "继续 @机器人 发答案，或发「谜语谜底」揭晓。")}
+                                 "继续 @机器人 发答案，或发「谜底」揭晓。")}
             self._save_fun_state(state)
-            return {"ok": True, "command": "group.riddle",
-                    "reply": "不对哦，再想想～ 卡住发「谜语提示」，放弃发「谜语谜底」。"}
+            return {"ok": True, "command": f"group.{kind}",
+                    "reply": "不对哦，再想想～ 卡住发「提示」，放弃发「谜底」。"}
 
     def _direct_invite_text(self, code: str) -> str:
         invite_url = f"{self.room_client.public_base}/?join={code}&net=server"
@@ -1368,12 +1340,18 @@ class MahjongQuery:
 
         hit = self.book.resolve("group", raw)
         if not hit:
-            # 抢答谜语：仅当本群有未结束的谜语时接管普通文本（答案 / 裸“提示”“谜底”）；
-            # 没有进行中的谜语必须维持静默 ignored，不打扰正常群聊。
+            # 先让进行中的谜语/急转弯抢答普通文本（答案 / 裸“提示”“谜底”）；
+            # 抢答流不接管时，麻将群里无法识别的指令回复群菜单，避免群友发错没反馈。
             riddle_result = self._riddle_try_answer(
                 raw, group_id, sender_id, sender_name)
             if riddle_result is not None:
                 return riddle_result
+            is_group_chat = str(group_id or "").endswith("@chatroom")
+            if (is_group_chat and self._group_allowed(group_id)
+                    and not self._quiz_active(group_id)):
+                return {"ok": True, "reply": self._group_help_text(),
+                        "command": "group.menu"}
+            # 无 group_id（私聊直调/测试）或非麻将群：维持静默 ignored，不打扰其他群聊。
             return {"ok": True, "reply": "", "ignored": True}
         cid, arg = hit
 
@@ -1399,12 +1377,16 @@ class MahjongQuery:
                 return {"ok": True, "reply": "", "ignored": True}
             # 每人每天一支，重复抽签复用当天原签；@ 由 answer() 外层统一添加。
             return self._fortune_daily(group_id, sender_id, sender_name)
-        if cid == "group.titles":
-            return {"ok": True, "reply": self._today_titles(), "command": cid}
+        if cid == "group.menu":
+            return {"ok": True, "reply": self._group_help_text(), "command": cid}
         if cid == "group.riddle":
             if not self._group_allowed(group_id):
                 return {"ok": True, "reply": "", "ignored": True}
             return self._riddle_start(group_id, sender_id, sender_name)
+        if cid == "group.brain":
+            if not self._group_allowed(group_id):
+                return {"ok": True, "reply": "", "ignored": True}
+            return self._brain_start(group_id, sender_id, sender_name)
         if cid == "group.riddle_hint":
             if not self._group_allowed(group_id):
                 return {"ok": True, "reply": "", "ignored": True}
