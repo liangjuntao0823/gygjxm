@@ -136,21 +136,49 @@ def test_invite_secret_reload_keeps_code_lookup(tmp_path):
 
 
 class _JsonHandler:
-    def __init__(self, path, body, svc):
+    def __init__(self, path, body, svc, cookie="", method="POST", admin_cookie=""):
         self.path = path
-        self.command = "POST"
+        self.command = method
         self.headers = {"Host": "127.0.0.1:8082"}
+        if cookie:
+            self.headers["Cookie"] = cookie
+        if admin_cookie:
+            self.headers["Cookie"] = (self.headers.get("Cookie", "") + "; admin_session=" + admin_cookie).strip("; ")
         self.ctx = SimpleNamespace(invite_service=svc)
         self._body = body
         self.status = None
         self.payload = None
+        self.extra_headers = None
+        self.set_cookie = None
 
     def _read_json(self):
         return self._body
 
-    def _send(self, payload, status=200):
+    def _send(self, payload, status=200, extra_headers=None):
         self.status = status
         self.payload = payload
+        self.extra_headers = extra_headers
+        if extra_headers and extra_headers.get("Set-Cookie"):
+            self.set_cookie = extra_headers["Set-Cookie"]
+
+
+def _cookie_from_set_cookie(set_cookie: str) -> str:
+    return str(set_cookie or "").split(";", 1)[0]
+
+
+def _account_cookie(svc, invite_id, *, phone="13800000001", password="Pass1234",
+                    status="active", must_change=False):
+    """直接造一个已绑定该邀请/租户的账号并登录，返回 (Cookie 头, account)。"""
+    rec = svc.invites.get(invite_id)
+    account, err = svc.accounts.create_account(
+        phone, password, invite_id=invite_id,
+        tenant_token=str(rec.get("tenantToken") or ""),
+        created_by="test", must_change=must_change)
+    assert account, err
+    if status != "active":
+        svc.accounts.admin_set_status(account["id"], status)
+    sid = svc.accounts.create_session(account["id"], "127.0.0.1")
+    return "meter_session=" + sid, account
 
 
 def test_inspect_returns_normalized_code_for_following_h5_requests(env):
@@ -256,7 +284,8 @@ def test_wecom_oauth_state_binds_before_and_after_activation(env, monkeypatch):
     manage_state = svc.invites.oauth_state_for(pre_rec["id"], "manage")
     rebound = svc.oauth_callback("new-code", manage_state)
     assert rebound["ok"] is True
-    assert rebound["managePath"].startswith("/m/manage?k=")
+    assert rebound["managePath"] == "/m/manage"
+    assert "?k=" not in rebound["managePath"]
 
     bad_state = activate_state
     assert svc.oauth_callback("x", bad_state)["ok"] is False
@@ -330,9 +359,10 @@ def test_manage_run_force_wakes_only_that_tenant(env):
     kick_tokens: set[str] = set()
     kick_lock = threading.Lock()
     wake = threading.Event()
+    cookie, _acct = _account_cookie(svc, rec["id"])
     handler = _JsonHandler("/api/meter-h5/manage/run", {
-        "k": activated["manageToken"],
-    }, svc)
+        "inviteId": rec["id"],
+    }, svc, cookie=cookie)
     handler.ctx.kick_tokens = kick_tokens
     handler.ctx.kick_lock = kick_lock
     handler.ctx.wake = wake
@@ -342,6 +372,13 @@ def test_manage_run_force_wakes_only_that_tenant(env):
     assert handler.payload == {"ok": True, "queued": True, "scoped": True}
     assert token in kick_tokens
     assert wake.is_set()
+
+    # 旧版 ?k= 免登录凭证在 HTTP 入口一律失效：即使携带正确 k 也必须先登录。
+    anon = _JsonHandler("/api/meter-h5/manage/run", {
+        "k": activated["manageToken"], "inviteId": rec["id"],
+    }, svc)
+    assert mih.route_request(anon, "POST", "/api/meter-h5/manage/run") is True
+    assert anon.status == 401
 
 
 def test_room_remarks_are_saved_and_preserved_when_adding_meters(env):
@@ -589,10 +626,9 @@ def test_manage_link_command_returns_signed_url_for_bound_wecom(env):
     assert result["ok"] is True, result
     assert result["matched"] is True
     assert result["accountCount"] == 1
-    assert "http://meter.example/m/manage?k=" in result["reply"]
-    token = result["reply"].split("/m/manage?k=", 1)[1].splitlines()[0]
-    payload = svc.invites.verify_manage_token(token)
-    assert payload and payload["iid"] == rec["id"]
+    assert "http://meter.example/m/" in result["reply"]
+    assert "/m/manage?k=" not in result["reply"]
+    assert "尚未开通" in result["reply"]
 
 
 def test_manage_link_command_without_binding_guides_onboarding(env):
@@ -741,28 +777,56 @@ def test_manage_link_command_lists_multiple_accounts(env):
 
     assert result["ok"] is True, result
     assert result["accountCount"] == 2
-    assert result["reply"].count("http://meter.example/m/manage?k=") == 2
+    assert result["reply"].count("http://meter.example/m/") == 1
+    assert "/m/manage?k=" not in result["reply"]
+    assert result["reply"].count("账号待开通") == 2
     assert "1座401" in result["reply"]
     assert "1座402" in result["reply"]
 
 
-def test_revoked_manage_link_is_not_reissued_by_command(env):
+def test_stopped_tenant_blocks_manage_command(env):
     store, hub, svc = env
-    rec, _ = _activate_meter_invite(svc, "吊销房东")
-    _bind_notify_user(store, hub, rec, "RevokedWx")
-    svc.invites.revoke_manage_link(rec["id"])
+    rec, _ = _activate_meter_invite(svc, "停用房东")
+    _bind_notify_user(store, hub, rec, "StoppedWx")
+    assert svc.set_invite_stopped(rec["id"], True)
 
     result = svc.handle_wecom_inbound({
-        "userId": "RevokedWx",
+        "userId": "StoppedWx",
         "content": "我的电表",
-        "msgId": "cmd-revoked",
+        "msgId": "cmd-stopped",
     }, "http://meter.example")
 
     assert result["ok"] is False
     assert result["error"] == "manage_revoked"
     assert result["matched"] is True
     assert "/m/manage?k=" not in result["reply"]
+    assert "停用" in result["reply"]
     assert "联系管理员" in result["reply"]
+
+
+def test_revoke_all_manage_links_invalidates_old_k_but_bot_keeps_fixed_url(env):
+    store, hub, svc = env
+    rec, activated = _activate_meter_invite(svc, "批量作废房东")
+    _bind_notify_user(store, hub, rec, "RevokeAllWx")
+
+    # 改造前签发的内部 k 令牌在批量作废后立即失效（manageVersion 递增）。
+    old_token = activated["manageToken"]
+    assert svc.invites.verify_manage_token(old_token) is not None
+    summary = svc.revoke_all_manage_links()
+    assert summary["ok"] is True and summary["revokedCount"] >= 1
+    assert svc.invites.verify_manage_token(old_token) is None
+    assert svc.require_manage(old_token)[2] is not None
+
+    # 机器人不再下发 k，统一回复固定登录地址，因此批量作废不影响机器人引导。
+    result = svc.handle_wecom_inbound({
+        "userId": "RevokeAllWx",
+        "content": "我的电表",
+        "msgId": "cmd-revoke-all",
+    }, "http://meter.example")
+    assert result["ok"] is True, result
+    assert result["accountCount"] == 1
+    assert "http://meter.example/m/" in result["reply"]
+    assert "/m/manage?k=" not in result["reply"]
 
 
 def test_internal_inbound_route_dispatches_manage_command(env, monkeypatch):
@@ -781,7 +845,8 @@ def test_internal_inbound_route_dispatches_manage_command(env, monkeypatch):
     assert mih.route_request(handler, "POST", "/api/meter-h5/internal/wecom/inbound") is True
     assert handler.status == 200
     assert handler.payload["ok"] is True
-    assert "/m/manage?k=" in handler.payload["reply"]
+    assert "/m/" in handler.payload["reply"]
+    assert "/m/manage?k=" not in handler.payload["reply"]
 
 
 def test_manage_command_parser_keeps_bd_priority():
@@ -1298,3 +1363,282 @@ def test_wecom_online_check_can_be_disabled_in_command_store(env):
                if c["id"] == "online_check")
     assert row["enabled"] is False
     assert row["defaultAliases"] == ["查在线", "在线", "握手记录"]
+
+
+# ---------------- 注册制账号体系（固定 /m/ 地址 + 手机号登录，v1.4） ----------------
+
+def _post_json(svc, path, body, *, cookie="", admin_cookie=""):
+    h = _JsonHandler(path, body, svc, cookie=cookie, method="POST",
+                     admin_cookie=admin_cookie)
+    assert mih.route_request(h, "POST", path) is True
+    return h
+
+
+def _get_json(svc, path, *, cookie="", admin_cookie="", raw_path=None):
+    h = _JsonHandler(raw_path or path, None, svc, cookie=cookie, method="GET",
+                     admin_cookie=admin_cookie)
+    assert mih.route_request(h, "GET", path) is True
+    return h
+
+
+class _FakeAdminAuth:
+    def verify(self, cookie):
+        return "admin" if cookie == "admin-session" else None
+
+
+def _admin_call(svc, method, path, body=None):
+    h = _JsonHandler(path, body, svc, method=method, admin_cookie="admin-session")
+    h.ctx.admin = SimpleNamespace(auth=_FakeAdminAuth())
+    assert mih.route_request(h, method, path) is True
+    return h
+
+
+def test_register_then_activate_then_manage_state(env):
+    _, _, svc = env
+    _, code = svc.invites.create_invite("自助开通房东", "1m")
+
+    reg = _post_json(svc, "/api/meter-h5/auth/register",
+                     {"code": code, "phone": "13800000001", "password": "Pass1234"})
+    assert reg.status == 200, reg.payload
+    assert reg.payload["ok"] is True
+    assert reg.payload["account"]["phoneMasked"] == "138****0001"
+    assert "13800000001" not in str(reg.payload)
+    cookie = _cookie_from_set_cookie(reg.set_cookie)
+    assert cookie.startswith("meter_session=")
+
+    me = _get_json(svc, "/api/meter-h5/auth/me", cookie=cookie)
+    assert me.status == 200
+    assert me.payload["account"]["phoneMasked"] == "138****0001"
+
+    act = _post_json(svc, "/api/meter-h5/activate", {
+        "code": code,
+        "queryLink": "http://x/?openId=openid-test",
+        "uids": ["010401"],
+    }, cookie=cookie)
+    assert act.status == 200, act.payload
+    assert act.payload["ok"] is True
+    assert "manageUrl" not in act.payload
+    assert "manageToken" not in act.payload
+    assert act.payload["redirect"] == "/m/manage"
+
+    rec = svc.invites.find_by_code(code)
+    state = _get_json(
+        svc, "/api/meter-h5/manage/state", cookie=cookie,
+        raw_path="/api/meter-h5/manage/state?inviteId=" + rec["id"])
+    assert state.status == 200, state.payload
+
+    anon = _get_json(
+        svc, "/api/meter-h5/manage/state",
+        raw_path="/api/meter-h5/manage/state?inviteId=" + rec["id"])
+    assert anon.status == 401
+
+
+def test_login_success_and_bad_password(env):
+    _, _, svc = env
+    _, code = svc.invites.create_invite("登录房东", "1m")
+    _post_json(svc, "/api/meter-h5/auth/register",
+               {"code": code, "phone": "13800000002", "password": "Pass1234"})
+
+    bad = _post_json(svc, "/api/meter-h5/auth/login",
+                     {"phone": "13800000002", "password": "wrong-pass"})
+    assert bad.status == 401
+    assert bad.payload["error"] == "invalid_credentials"
+    assert not bad.set_cookie
+
+    ok = _post_json(svc, "/api/meter-h5/auth/login",
+                    {"phone": "13800000002", "password": "Pass1234"})
+    assert ok.status == 200 and ok.set_cookie
+
+
+def test_register_validation_and_duplicate_phone(env):
+    _, _, svc = env
+    _, code = svc.invites.create_invite("校验甲", "1m")
+
+    bad_phone = _post_json(svc, "/api/meter-h5/auth/register",
+                           {"code": code, "phone": "123", "password": "Pass1234"})
+    assert bad_phone.status == 400 and bad_phone.payload["error"] == "invalid_phone"
+
+    weak = _post_json(svc, "/api/meter-h5/auth/register",
+                      {"code": code, "phone": "13800000021", "password": "123"})
+    assert weak.status == 400 and weak.payload["error"] == "invalid_password"
+
+    ok = _post_json(svc, "/api/meter-h5/auth/register",
+                    {"code": code, "phone": "13800000021", "password": "Pass1234"})
+    assert ok.status == 200
+
+    _, code2 = svc.invites.create_invite("校验乙", "1m")
+    dup = _post_json(svc, "/api/meter-h5/auth/register",
+                     {"code": code2, "phone": "13800000021", "password": "Pass1234"})
+    assert dup.status == 400 and dup.payload["error"] == "phone_exists"
+
+    # 已开通（consumed）邀请码不能再自助注册，老租户由管理员在后台补号。
+    _, code3 = svc.invites.create_invite("校验丙", "1m")
+    svc.activate({"code": code3, "queryLink": "http://x/?openId=openid-test",
+                   "uids": ["010401"]})
+    used = _post_json(svc, "/api/meter-h5/auth/register",
+                      {"code": code3, "phone": "13800000031", "password": "Pass1234"})
+    assert used.status == 400 and used.payload["error"] == "consumed"
+
+
+def test_manage_state_blocks_cross_tenant_invite(env):
+    _, _, svc = env
+    rec1, _ = _activate_meter_invite(svc, "房东甲", "010401")
+    rec2, _ = _activate_meter_invite(svc, "房东乙", "010402")
+    cookie, _ = _account_cookie(svc, rec1["id"], phone="13800000041")
+
+    cross = _get_json(
+        svc, "/api/meter-h5/manage/state", cookie=cookie,
+        raw_path="/api/meter-h5/manage/state?inviteId=" + rec2["id"])
+    assert cross.status == 403 and cross.payload["error"] == "forbidden"
+
+    own = _get_json(
+        svc, "/api/meter-h5/manage/state", cookie=cookie,
+        raw_path="/api/meter-h5/manage/state?inviteId=" + rec1["id"])
+    assert own.status == 200
+
+
+def test_logout_destroys_session(env):
+    _, _, svc = env
+    rec, _ = _activate_meter_invite(svc, "登出房东")
+    cookie, _ = _account_cookie(svc, rec["id"], phone="13800000051")
+
+    out = _post_json(svc, "/api/meter-h5/auth/logout", {}, cookie=cookie)
+    assert out.status == 200 and "Max-Age=0" in (out.set_cookie or "")
+
+    me = _get_json(svc, "/api/meter-h5/auth/me", cookie=cookie)
+    assert me.status == 401
+
+
+def test_disabled_account_session_rejected(env):
+    _, _, svc = env
+    rec, acct = _activate_meter_invite(svc, "停用账号房东")
+    cookie, account = _account_cookie(svc, rec["id"], phone="13800000061")
+    svc.accounts.admin_set_status(account["id"], "disabled")
+    me = _get_json(svc, "/api/meter-h5/auth/me", cookie=cookie)
+    assert me.status == 401
+
+
+def test_change_password_keeps_current_session_and_kicks_others(env):
+    _, _, svc = env
+    rec, acct = _activate_meter_invite(svc, "改密房东")
+    cookie, account = _account_cookie(svc, rec["id"], phone="13800000071")
+    sid_a = cookie.split("=", 1)[1]
+    sid_b = svc.accounts.create_session(account["id"], "127.0.0.1")
+
+    changed = _post_json(svc, "/api/meter-h5/auth/change-password",
+                         {"oldPassword": "Pass1234", "newPassword": "NewPass5678"},
+                         cookie=cookie)
+    assert changed.status == 200, changed.payload
+
+    me_a = _get_json(svc, "/api/meter-h5/auth/me", cookie="meter_session=" + sid_a)
+    assert me_a.status == 200
+    me_b = _get_json(svc, "/api/meter-h5/auth/me", cookie="meter_session=" + sid_b)
+    assert me_b.status == 401
+
+
+def test_account_login_lockout_after_failures(env):
+    _, _, svc = env
+    svc.accounts.create_account("13800000081", "Pass1234")
+    for _ in range(8):
+        _a, err, _sid = svc.accounts.verify_login("13800000081", "wrong-pass", "1.2.3.4")
+        assert err == "invalid_credentials"
+    _a, err, sid = svc.accounts.verify_login("13800000081", "Pass1234", "1.2.3.4")
+    assert err == "locked" and sid is None
+
+
+def test_admin_account_crud_and_revoke_all(env):
+    _, _, svc = env
+    rec, _ = _activate_meter_invite(svc, "后台开号房东")
+
+    noauth = _get_json(svc, "/admin/api/meter-invites/accounts")
+    assert noauth.status == 401
+
+    lst = _admin_call(svc, "GET", "/admin/api/meter-invites/accounts")
+    assert lst.status == 200 and lst.payload["accounts"] == []
+
+    created = _admin_call(svc, "POST", "/admin/api/meter-invites/account-create",
+                           {"inviteId": rec["id"], "phone": "13700000001"})
+    assert created.status == 200, created.payload
+    account = created.payload["account"]
+    assert account["phone"] == "13700000001"
+    temp_pw = created.payload["initialPassword"]
+    assert temp_pw and mih.macc.validate_password(temp_pw) is None
+
+    dup = _admin_call(svc, "POST", "/admin/api/meter-invites/account-create",
+                      {"inviteId": rec["id"], "phone": "13700000009"})
+    assert dup.status == 409 and dup.payload["error"] == "already_bound"
+
+    lst2 = _admin_call(svc, "GET", "/admin/api/meter-invites/accounts")
+    assert len(lst2.payload["accounts"]) == 1
+    assert lst2.payload["accounts"][0]["details"][0]["inviteId"] == rec["id"]
+
+    phone = _admin_call(svc, "POST", "/admin/api/meter-invites/account-set-phone",
+                        {"accountId": account["id"], "phone": "13700000002"})
+    assert phone.status == 200 and phone.payload["account"]["phone"] == "13700000002"
+
+    disabled = _admin_call(svc, "POST", "/admin/api/meter-invites/account-set-status",
+                           {"accountId": account["id"], "status": "disabled"})
+    assert disabled.status == 200 and disabled.payload["account"]["status"] == "disabled"
+
+    reset = _admin_call(svc, "POST", "/admin/api/meter-invites/account-reset-password",
+                        {"accountId": account["id"]})
+    assert reset.status == 200 and reset.payload["temporaryPassword"]
+    assert mih.macc.validate_password(reset.payload["temporaryPassword"]) is None
+
+    revoked = _admin_call(svc, "POST", "/admin/api/meter-invites/revoke-all-links", {})
+    assert revoked.status == 200 and revoked.payload["revokedCount"] >= 1
+
+    deleted = _admin_call(svc, "POST", "/admin/api/meter-invites/account-delete",
+                          {"accountId": account["id"]})
+    assert deleted.status == 200 and deleted.payload["ok"] is True
+    lst3 = _admin_call(svc, "GET", "/admin/api/meter-invites/accounts")
+    assert lst3.payload["accounts"] == []
+
+
+def test_account_templates_and_fixed_login_entry():
+    assert "/api/meter-h5/auth/login" in mih.LOGIN_HTML
+    assert 'id="phone"' in mih.LOGIN_HTML and 'id="password"' in mih.LOGIN_HTML
+    assert "/api/meter-h5/auth/register" in mih.INVITE_HTML
+    assert 'id="stepReg"' in mih.INVITE_HTML and "registerAccount" in mih.INVITE_HTML
+    assert "searchParams.get('k')" not in mih.MANAGE_HTML
+    assert "/api/meter-h5/auth/me" in mih.MANAGE_HTML
+    assert 'id="tenantSwitch"' in mih.MANAGE_HTML
+    assert "loadAccounts" in mih.ADMIN_HTML
+    assert "/admin/api/meter-invites/account-create" in mih.ADMIN_HTML
+    assert "/admin/api/meter-invites/revoke-all-links" in mih.ADMIN_HTML
+
+    h = _HtmlHandler()
+    h.path = "/m/"
+    assert mih.route_request(h, "GET", "/m/") is True
+    assert h.status == 200 and b"auth/login" in h.wfile.getvalue()
+
+    m = _HtmlHandler()
+    m.path = "/m/manage"
+    assert mih.route_request(m, "GET", "/m/manage") is True
+    assert m.status == 200 and b"searchParams.get('k')" not in m.wfile.getvalue()
+
+
+def test_bind_code_http_ignores_k_and_requires_session_for_manage(env):
+    _, _, svc = env
+    rec, activated = _activate_meter_invite(svc, "绑定房东")
+    cookie, _ = _account_cookie(svc, rec["id"], phone="13800000091")
+    valid_k = activated["manageToken"]
+
+    # 旧 k 无会话：管理页绑定/授权接口一律 401，外部 k 被彻底忽略。
+    anon_create = _post_json(svc, "/api/meter-h5/bind-code/create", {"k": valid_k})
+    assert anon_create.status == 401
+    anon_state = _post_json(svc, "/api/meter-h5/bind-code/state", {"k": valid_k})
+    assert anon_state.status == 401
+    anon_oauth = _post_json(svc, "/api/meter-h5/wecom/oauth-start", {"k": valid_k})
+    assert anon_oauth.status == 401
+
+    # 登录会话：管理页绑定正常签发 manage 用途绑定码。
+    ok = _post_json(svc, "/api/meter-h5/bind-code/create", {}, cookie=cookie)
+    assert ok.status == 200, ok.payload
+    assert ok.payload["ok"] is True and ok.payload["purpose"] == "manage"
+
+    # 开通前邀请码 code 匿名仍可走 activate 绑定（邀请码本身是凭证，不是被废弃的 k）。
+    _, code = svc.invites.create_invite("开通前绑定", "1m")
+    pre = _post_json(svc, "/api/meter-h5/bind-code/create", {"code": code})
+    assert pre.status == 200, pre.payload
+    assert pre.payload["purpose"] == "activate"
