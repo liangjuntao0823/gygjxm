@@ -32,9 +32,19 @@ if str(_CURRENT_DIR) not in sys.path:
     sys.path.insert(0, str(_CURRENT_DIR))
 
 try:
-    from mahjong_fortunes import draw_fortune, format_fortune
+    from mahjong_fortunes import (
+        daily_luck,
+        draw_fortune,
+        format_fortune,
+        format_luck_block,
+    )
 except ImportError:  # 兼容从 server/ 根目录按包路径启动
-    from meter_watch.mahjong_fortunes import draw_fortune, format_fortune
+    from meter_watch.mahjong_fortunes import (
+        daily_luck,
+        draw_fortune,
+        format_fortune,
+        format_luck_block,
+    )
 
 try:
     from mahjong_riddles import (
@@ -853,6 +863,9 @@ class MahjongQuery:
                 self._save_fun_state(state)
         fortune = format_fortune(idx)
         reply = str(fortune.get("reply") or "")
+        # 每日牌运/手气指数/财神方位：纯确定性计算，同一天同一玩家恒定，重复抽签天然复用。
+        luck = daily_luck(today, fkey)
+        reply = f"{reply}\n{format_luck_block(luck)}"
         if reused:
             reply = f"{self.FORTUNE_REUSED_HINT}\n{reply}"
         return {
@@ -861,6 +874,7 @@ class MahjongQuery:
             "command": "group.fortune",
             "fortuneIndex": fortune.get("index"),
             "fortuneReused": reused,
+            "dailyLuck": luck,
             "mentionWxid": sender_id if sender_name and sender_id else "",
             "mentionName": sender_name,
         }

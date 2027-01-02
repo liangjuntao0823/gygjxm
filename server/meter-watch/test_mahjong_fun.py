@@ -13,6 +13,7 @@ import time
 import unittest
 from pathlib import Path
 
+import mahjong_fortunes as mf
 import mahjong_query as mq
 import mahjong_riddles as mr
 from robot_commands import RobotCommandStore
@@ -99,6 +100,95 @@ class DailyFortuneTests(FunTestBase):
         d = self.q.answer("抽签")
         self.assertTrue((d.get("reply") or "").startswith("你抽到了第"))
         self.assertEqual(d.get("mentionName"), "")
+
+
+class DailyLuckTests(FunTestBase):
+    """抽签附带的每日牌运 / 手气指数 / 财神方位：当天确定、重复抽签复用、财位当日全群一致。"""
+
+    VALID_DIRECTIONS = {"正东", "东南", "正南", "西南", "正西", "西北", "正北", "东北"}
+
+    def _luck(self, sender="u1", name="阿甲", group=GROUP):
+        d = self._say("抽签", sender=sender, name=name, group=group)
+        self.assertEqual(d.get("command"), "group.fortune")
+        return d
+
+    def test_fortune_reply_contains_daily_luck_block(self):
+        d = self._luck()
+        reply = d.get("reply") or ""
+        self.assertIn("今日牌运", reply)
+        self.assertIn("手气指数", reply)
+        self.assertIn("财神方位", reply)
+        luck = d.get("dailyLuck")
+        self.assertIsInstance(luck, dict)
+        self.assertIn(luck.get("direction"), self.VALID_DIRECTIONS)
+        self.assertIsInstance(luck.get("score"), int)
+        self.assertTrue(55 <= luck["score"] <= 99, luck)
+        self.assertTrue(luck.get("grade"))
+        self.assertTrue(luck.get("tag"))
+        self.assertTrue(luck.get("tip"))
+
+    def test_luck_stable_and_reused_same_day(self):
+        first = self._luck("u1", "阿甲")
+        self.assertFalse(first.get("fortuneReused"))
+        luck1 = first.get("dailyLuck")
+        score1 = luck1["score"]
+        direction1 = luck1["direction"]
+
+        second = self._say("求签", sender="u1", name="阿甲")
+        self.assertTrue(second.get("fortuneReused"))
+        # 重复抽签：签不变，牌运/指数/财位整套复用。
+        self.assertEqual(second.get("fortuneIndex"), first.get("fortuneIndex"))
+        self.assertEqual(second.get("dailyLuck"), luck1)
+        reply2 = second.get("reply") or ""
+        self.assertIn(f"手气指数 {score1}/100", reply2)
+        self.assertIn(direction1, reply2)
+
+    def test_wealth_direction_shared_by_all_players_same_day(self):
+        a = self._luck("u1", "阿甲").get("dailyLuck")
+        b = self._luck("u2", "阿乙").get("dailyLuck")
+        c = self._luck("u3", "阿丙").get("dailyLuck")
+        self.assertEqual(a.get("direction"), b.get("direction"))
+        self.assertEqual(b.get("direction"), c.get("direction"))
+
+    def test_score_always_matches_grade_tier_range(self):
+        day = time.strftime("%Y-%m-%d", time.localtime())
+        for i in range(30):
+            luck = mf.daily_luck(day, f"{GROUP}|u{i}")
+            tier = next(t for t in mf.LUCK_TIERS if t["grade"] == luck["grade"])
+            lo, hi = tier["range"]
+            self.assertTrue(lo <= luck["score"] <= hi, (luck, tier))
+
+    def test_daily_luck_is_deterministic_pure_function(self):
+        day = "2027-01-02"
+        a = mf.daily_luck(day, f"{GROUP}|u1")
+        b = mf.daily_luck(day, f"{GROUP}|u1")
+        self.assertEqual(a, b)
+        # 财神方位只取决于日期：同日不同玩家一致。
+        self.assertEqual(a["direction"], mf.wealth_direction(day))
+        self.assertEqual(mf.wealth_direction(day), mf.wealth_direction(day))
+
+    def test_wealth_direction_ganzhi_anchors(self):
+        from datetime import date
+        # 2027-01-02 辛巳日：多个黄历源标注财神正东；庚辛正东。
+        self.assertEqual(mf.day_ganzhi(date(2027, 1, 2))["gan"], "辛")
+        self.assertEqual(mf.day_ganzhi(date(2027, 1, 2))["zhi"], "巳")
+        self.assertEqual(mf.wealth_direction_for_date(date(2027, 1, 2)), "正东")
+        # 2027-01-01 庚辰日（万年历锚点），庚日正东。
+        self.assertEqual(mf.day_ganzhi(date(2027, 1, 1))["gan"], "庚")
+        self.assertEqual(mf.wealth_direction_for_date(date(2027, 1, 1)), "正东")
+        # 2025-10-20 壬戌日（黄历文章锚点），壬日正南。
+        self.assertEqual(mf.day_ganzhi(date(2025, 10, 20))["gan"], "壬")
+        self.assertEqual(mf.wealth_direction_for_date(date(2025, 10, 20)), "正南")
+        # 《玉匣记》财神歌：甲日东北、丙日西南（2027-01-05 甲申、2027-01-07 丙戌）。
+        self.assertEqual(mf.wealth_direction_for_date(date(2027, 1, 5)), "东北")
+        self.assertEqual(mf.wealth_direction_for_date(date(2027, 1, 7)), "西南")
+
+    def test_luck_block_text_has_all_three_items(self):
+        block = mf.format_luck_block(mf.daily_luck("2027-01-02", f"{GROUP}|u1"))
+        self.assertIn("今日牌运", block)
+        self.assertIn("手气指数", block)
+        self.assertIn("财神方位", block)
+        self.assertIn("正东", block)  # 2027-01-02 辛巳日
 
 
 class RiddleFlowTests(FunTestBase):

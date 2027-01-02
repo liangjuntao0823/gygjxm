@@ -7,7 +7,10 @@
 
 from __future__ import annotations
 
+import hashlib
 import random
+from datetime import date, datetime
+from typing import Any
 
 # (签题, 签文, 解签)
 FORTUNES: list[tuple[str, str, str]] = [
@@ -111,3 +114,120 @@ def draw_fortune() -> dict[str, str | int]:
             index = _rng.randrange(count)
     _last_index = index
     return format_fortune(index + 1)
+
+
+# ---------------------------------------------------------------------------
+# 每日牌运 / 手气指数 / 财神方位（并入「抽签」）
+#
+# 全部为纯确定性函数：同一天 + 同一玩家作用域得到同一套结果，重复抽签直接复用；
+# 不读文件、不依赖全局随机状态，避免跨进程或重复调用时抖动。财神方位只按日期
+# 计算（当天全群一致）；牌运等级与手气指数按“日期 + 玩家”派生，因人而异。
+# ---------------------------------------------------------------------------
+
+_GAN = "甲乙丙丁戊己庚辛壬癸"
+_ZHI = "子丑寅卯辰巳午未申酉戌亥"
+
+# 六十甲子锚点：2027-01-02 为辛巳日（六十甲子第 18 位，1-based）。
+# 已用 2027-01-01 庚辰日、2025-10-20 壬戌日两个外部黄历日期交叉校验。
+_ANCHOR_DATE = date(2027, 1, 2)
+_ANCHOR_GZ_INDEX = 18
+
+# 《玉匣记》财神方位歌（与开源历法库 lunar-go 的 POSITION_CAI 一致）：
+# 甲乙东北是财神，丙丁向在西南寻，戊己正北坐方位，
+# 庚辛正东去安身，壬癸原来正南坐，便是财神方位真。
+# 注：《协纪辩方书》等流派在甲乙、丙丁日的方位上有差异，本机器人统一采用《玉匣记》。
+_WEALTH_DIRECTION_BY_GAN: dict[str, str] = {
+    "甲": "东北", "乙": "东北",
+    "丙": "西南", "丁": "西南",
+    "戊": "正北", "己": "正北",
+    "庚": "正东", "辛": "正东",
+    "壬": "正南", "癸": "正南",
+}
+_WEALTH_FALLBACK = ("正东", "东北", "西南", "正北", "正南")
+
+# 牌运五档：指数区间与档位严格对应；整体正向，不使用输、破财等负面措辞。
+LUCK_TIERS: list[dict[str, Any]] = [
+    {"grade": "大吉", "tag": "天胡开局", "range": (92, 99),
+     "tip": "手气爆棚、进张顺手，敢碰敢杠，也记得见好就收。"},
+    {"grade": "中吉", "tag": "顺风顺水", "range": (82, 91),
+     "tip": "牌路顺畅、判断在线，顺势而为，别贪大番。"},
+    {"grade": "小吉", "tag": "稳中带喜", "range": (72, 81),
+     "tip": "小胡不断就是赢，稳住节奏，积小胜为大胜。"},
+    {"grade": "平稳", "tag": "稳扎稳打", "range": (62, 71),
+     "tip": "手气平稳，多观察少冲动，等好牌再发力。"},
+    {"grade": "蓄势", "tag": "先抑后扬", "range": (55, 61),
+     "tip": "开局低调蓄力，后盘容易起势，别急着追。"},
+]
+
+
+def _seed_int(*parts: str) -> int:
+    """由字符串派生稳定非负整数（用 md5，避免内置 hash 跨进程随机化）。"""
+    raw = "|".join(str(p) for p in parts).encode("utf-8")
+    return int(hashlib.md5(raw).hexdigest()[:12], 16)
+
+
+def day_ganzhi(day: date) -> dict[str, Any]:
+    """公历日期 -> 日干支（按公历 00:00 切日，不处理晚子时）；index 为六十甲子 1-based 序号。"""
+    delta = (day - _ANCHOR_DATE).days
+    index0 = (_ANCHOR_GZ_INDEX - 1 + delta) % 60
+    gan = _GAN[index0 % 10]
+    zhi = _ZHI[index0 % 12]
+    return {"gan": gan, "zhi": zhi, "index": index0 + 1, "label": f"{gan}{zhi}"}
+
+
+def _parse_day(day_key: str) -> date:
+    return datetime.strptime(str(day_key or "").strip(), "%Y-%m-%d").date()
+
+
+def wealth_direction_for_date(day: date) -> str:
+    return _WEALTH_DIRECTION_BY_GAN[day_ganzhi(day)["gan"]]
+
+
+def wealth_direction(day_key: str) -> str:
+    """某日财神方位（只按日期，当日全群一致）；日期异常时确定性兜底，不抛错。"""
+    try:
+        return wealth_direction_for_date(_parse_day(day_key))
+    except (ValueError, TypeError, KeyError):
+        return _WEALTH_FALLBACK[_seed_int("wealth-direction", day_key) % len(_WEALTH_FALLBACK)]
+
+
+def daily_luck(day_key: str, user_key: str) -> dict[str, Any]:
+    """同一 (日期, 玩家作用域) 恒定返回同一套牌运；user_key 建议传“群作用域|发送者”。"""
+    ganzhi_label = ""
+    try:
+        day = _parse_day(day_key)
+        gz = day_ganzhi(day)
+        direction = _WEALTH_DIRECTION_BY_GAN[gz["gan"]]
+        ganzhi_label = str(gz["label"])
+    except (ValueError, TypeError, KeyError):
+        direction = wealth_direction(day_key)
+
+    seed = _seed_int("daily-luck", day_key, user_key)
+    tier = LUCK_TIERS[seed % len(LUCK_TIERS)]
+    lo, hi = tier["range"]
+    score = int(lo) + (seed >> 8) % (int(hi) - int(lo) + 1)
+    return {
+        "grade": tier["grade"],
+        "tag": tier["tag"],
+        "score": score,
+        "direction": direction,
+        "ganzhi": ganzhi_label,
+        "tip": tier["tip"],
+    }
+
+
+def format_luck_block(luck: dict[str, Any]) -> str:
+    """把每日运势拼成追加在签文后的文本块（不含 @，@ 由 answer() 统一出口处理）。"""
+    score = luck.get("score")
+    ganzhi = str(luck.get("ganzhi") or "")
+    ganzhi_note = f"{ganzhi}日 · " if ganzhi else ""
+    line_grade = (
+        f"🀄 今日牌运：{luck.get('grade', '')}·{luck.get('tag', '')}"
+        f"　手气指数 {score}/100"
+    )
+    line_direction = (
+        f"🧧 财神方位：{luck.get('direction', '')}"
+        f"（{ganzhi_note}按传统财神歌推算，娱乐参考）"
+    )
+    line_tip = f"💡 {luck.get('tip', '')}"
+    return "\n".join(["——————", line_grade, line_direction, line_tip])

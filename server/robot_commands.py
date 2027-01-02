@@ -166,7 +166,7 @@ DEFAULT_COMMANDS: list[dict[str, Any]] = [
           ["查房"], mode="regex_prefix", args_hint="查房 819036", order=8),
     _item("group.latest", "group", "战绩", "看最近一场战绩",
           ["战绩"], mode="contains", order=9),
-    _item("group.fortune", "group", "抽签", "随机抽一张麻将发财签并查看解签",
+    _item("group.fortune", "group", "抽签", "抽每日发财签，附今日牌运、手气指数与财神方位",
           ["抽签", "求签", "抽个签", "发财签"], order=10),
     _item("group.open_room", "group", "开房", "回复麻将游戏入口链接",
           ["开房", "开局链接", "游戏链接"], order=11),
@@ -353,7 +353,7 @@ GROUP_MENU_LAYOUT: list[tuple[str, list[tuple[str, str]]]] = [
         ("group.latest", "最近一场战绩"),
     ]),
     ("🎮 娱乐互动", [
-        ("group.fortune", "每人每天一签，重复抽复用当天签"),
+        ("group.fortune", "每日一签，附牌运/手气指数/财神方位，当天复用"),
         ("group.riddle", "通用谜语抢答"),
         ("group.brain", "脑筋急转弯抢答"),
         ("group.open_room", "发麻将游戏入口链接"),
