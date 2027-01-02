@@ -171,14 +171,27 @@ BOOT_SEED_WINDOW_SEC = 24 * 3600
 #   3) 走本地测试 → commit+push → 备份部署 → 冒烟，严禁先部署后补提交。
 # /api/meter/health 返回 serverVersion；后台「系统 → 服务器与文件」读 overview.release。
 # ---------------------------------------------------------------------------
-SERVER_VERSION = "v1.1"
+SERVER_VERSION = "v1.2"
 SERVER_RELEASED_AT = "2027-01-02"
 SERVER_RELEASES: list[dict[str, Any]] = [
+    {
+        "version": "v1.2",
+        "date": "2027-01-02",
+        "commit": "e8f33cb+",
+        "current": True,
+        "backfilled": False,
+        "title": "麻将群谜语换通用题库并新增脑筋急转弯，错误指令回群菜单，移除搞笑称号",
+        "changes": [
+            "「猜谜语」题库移除麻将主题，整体换成通用物谜/动物/日常谜语；新增「脑筋急转弯」玩法：@机器人 发「脑筋急转弯」或「急转弯」出题，抢答、提示、揭晓、换一题与谜语一致，猜中计入当天榜单",
+            "群里 @机器人 发出无法识别的指令时改为回复「麻将群指令菜单」；新增「菜单/帮助/指令/功能」指令随时查看，菜单按后台启用状态与自定义触发词动态生成",
+            "移除「今日搞笑称号/奖状」玩法（原 @机器人 发「今日称号/搞笑称号/奖状」）",
+        ],
+    },
     {
         "version": "v1.1",
         "date": "2027-01-02",
         "commit": "9df7869+",
-        "current": True,
+        "current": False,
         "backfilled": False,
         "title": "投递记录补发闭环，机器人待拉队列新增管理入口",
         "changes": [
