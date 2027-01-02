@@ -1595,6 +1595,86 @@ def test_admin_account_crud_and_revoke_all(env):
     assert lst3.payload["accounts"] == []
 
 
+def test_legacy_tenant_without_invite_syncs_and_can_open_account(env):
+    store, _, svc = env
+    # 早期直接写入 tenants.json 的租户：没有 invite 记录、没有 inviteId。
+    ttoken = "l" * 48
+    store.save_tenants({ttoken: {
+        "enabled": True,
+        "username": "meter_legacy01",
+        "created_at": "2026-11-30T02:29:10+08:00",
+        "meters": [{"uid": "010401", "room": "1006"},
+                   {"uid": "010402", "room": "1008"}],
+        "settings": {},
+    }})
+    assert svc.admin_rows() == []
+
+    sync = svc.sync_tenant_invites(operator="test")
+    assert sync["ok"] is True and sync["added"] == 1 and sync["skipped"] == 0
+    assert sync["addedRows"][0]["meterCount"] == 2
+    inv = svc.invites.list_raw_admin()[0]
+    assert inv["status"] == "consumed"
+    assert inv["tenantToken"] == ttoken
+    assert inv.get("legacy") is True
+    assert inv["manageVersion"] == 1 and inv["manageRevoked"] is False
+    assert inv["customerName"]
+
+    # 幂等：第二次不重复补建，计入 skipped。
+    again = svc.sync_tenant_invites()
+    assert again["added"] == 0 and again["skipped"] == 1
+    assert len(svc.invites.list_raw_admin()) == 1
+
+    rows = svc.admin_rows()
+    assert len(rows) == 1 and rows[0]["id"] == inv["id"]
+    assert rows[0]["legacy"] is True and rows[0]["meterCount"] == 2
+
+    # 管理员为存量租户开号（留空密码走随机，仅回显一次）。
+    created, err = svc.admin_create_account(inv["id"], "13800000077", "")
+    assert err is None and created["initialPassword"]
+    assert mih.macc.validate_password(created["initialPassword"]) is None
+
+    account = svc.accounts.find_by_phone("13800000077")
+    rec, tenant, got_tt, terr = svc.resolve_account_tenant(account, inv["id"])
+    assert terr is None and got_tt == ttoken and rec["id"] == inv["id"]
+    me = svc.account_me(account)
+    assert me["tenantCount"] == 1 and me["tenants"][0]["inviteId"] == inv["id"]
+    state = svc.public_manage_state(rec, tenant, {})
+    assert state["ok"] is True and len(state["meters"]) == 2
+
+    # HTTP：未登录不能触发同步；管理员 POST 显式同步幂等。
+    noauth = _post_json(svc, "/admin/api/meter-invites/sync-tenant-invites", {})
+    assert noauth.status == 401
+    http_sync = _admin_call(svc, "POST", "/admin/api/meter-invites/sync-tenant-invites", {})
+    assert http_sync.status == 200 and http_sync.payload["added"] == 0
+
+    # HTTP：管理员 GET 邀请列表会自动补建新加的裸租户。
+    ttoken2 = "m" * 48
+    tenants = store.load_tenants()
+    tenants[ttoken2] = {"enabled": True, "username": "meter_legacy02",
+                        "meters": [{"uid": "010403", "room": "2001"}], "settings": {}}
+    store.save_tenants(tenants)
+    lst = _admin_call(svc, "GET", "/admin/api/meter-invites")
+    assert lst.status == 200 and len(lst.payload["invites"]) == 2
+    assert {x["legacy"] for x in lst.payload["invites"]} == {True}
+
+    # 房东账号会话拉 manage/state 成功（会话内记住当前 inviteId）。
+    sid = svc.accounts.create_session(account["id"], "127.0.0.1")
+    svc.accounts.update_session(sid, currentInviteId=inv["id"])
+    cookie = "meter_session=" + sid
+    st = _get_json(svc, "/api/meter-h5/manage/state", cookie=cookie)
+    assert st.status == 200, st.payload
+    assert st.payload["ok"] is True
+
+
+def test_sync_skips_tenant_with_existing_invite(env):
+    _, _, svc = env
+    rec, _ = _activate_meter_invite(svc, "正常开通房东")
+    res = svc.sync_tenant_invites()
+    assert res["added"] == 0 and res["skipped"] == 1
+    assert len(svc.invites.list_raw_admin()) == 1
+    assert svc.invites.get(rec["id"]).get("legacy") is None
+
+
 def test_account_templates_and_fixed_login_entry():
     assert "/api/meter-h5/auth/login" in mih.LOGIN_HTML
     assert 'id="phone"' in mih.LOGIN_HTML and 'id="password"' in mih.LOGIN_HTML

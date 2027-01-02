@@ -733,6 +733,58 @@ class InviteStore:
             self._save(doc)
         return self.public_invite(rec), code
 
+    def create_legacy_consumed(self, tenant_token: str, *, customer_name: str = "",
+                               meter_count: int = 0, admin_stopped: bool = False,
+                               service_expires_at: float = 0.0,
+                               created_at_iso: str = "", created_epoch: float = 0.0,
+                               operator: str = "admin-sync") -> dict[str, Any]:
+        """为早期直接建档、没有邀请码的存量租户补一条 consumed 邀请锚点。
+
+        注册制的账号/会话/后台开号都以邀请记录为租户锚点；这里只挂现有
+        tenantToken，不重新建档、不改电表/轮询/推送。无邀请码、不能用于开通，
+        幂等去重由 InviteService.sync_tenant_invites 按 tenantToken 负责。
+        """
+        ts = float(created_epoch or _now())
+        invite_id = "inv_" + secrets.token_hex(12)
+        rec = {
+            "id": invite_id,
+            "codeHash": "",
+            "codePlain": "",
+            "codeHint": "",
+            "customerName": str(customer_name or "").strip()[:40],
+            "servicePeriod": "存量租户",
+            "serviceDays": 0,
+            "settings": dict(DEFAULT_SETTINGS),
+            "status": "consumed",
+            "createdAt": str(created_at_iso or _iso(ts)),
+            "createdEpoch": ts,
+            "expiresAt": "",
+            "expiresEpoch": 0,
+            "consumedAt": _iso(ts),
+            "consumedEpoch": int(ts),
+            "activationId": "",
+            "activationExpiresEpoch": 0,
+            "tenantToken": str(tenant_token or ""),
+            "notifyToken": "",
+            "pendingTenantToken": "",
+            "pendingNotifyToken": "",
+            "manageVersion": 1,
+            "manageRevoked": False,
+            "adminStopped": bool(admin_stopped),
+            "serviceExpiresAt": float(service_expires_at or 0),
+            "renewedFrom": "",
+            "renewals": [],
+            "createdBy": str(operator or "admin-sync")[:60],
+            "legacy": True,
+            "legacyReason": "tenant_without_invite",
+            "meterCount": int(meter_count or 0),
+        }
+        with self._lock:
+            doc = self._doc()
+            doc["invites"][invite_id] = rec
+            self._save(doc)
+        return dict(rec)
+
     def get(self, invite_id: str) -> dict[str, Any] | None:
         with self._lock:
             rec = self._doc().get("invites", {}).get(str(invite_id or ""))
@@ -1015,6 +1067,7 @@ class InviteStore:
             "serviceExpiresEpoch": expires,
             "adminStopped": bool(rec.get("adminStopped")),
             "manageRevoked": bool(rec.get("manageRevoked")),
+            "legacy": bool(rec.get("legacy")),
             "manageTokenAvailable": str(rec.get("status") or "") == "consumed",
             "tenantTokenMasked": mw.mask_secret(str(rec.get("tenantToken") or ""), 6, 4),
             "notifyTokenMasked": mw.mask_secret(str(rec.get("notifyToken") or ""), 6, 4),
@@ -1242,6 +1295,7 @@ class InviteService:
         self._inbound_rate_lock = threading.Lock()
         self._inbound_failures: dict[str, list[float]] = {}
         self._meter_sessions: dict[str, str] = {}
+        self._sync_lock = threading.RLock()
 
     def admin_rows(self) -> list[dict[str, Any]]:
         records = self.invites.list_raw_admin()
@@ -1267,6 +1321,77 @@ class InviteService:
             row["displayName"] = resolve_meter_display_name(
                 notify_view, {"customerName": rec.get("customerName")}, tenant)
         return rows
+
+    def sync_tenant_invites(self, operator: str = "admin-sync") -> dict[str, Any]:
+        with self._sync_lock:
+            return self._sync_tenant_invites_locked(operator)
+
+    def _sync_tenant_invites_locked(self, operator: str) -> dict[str, Any]:
+        """为没有任何开通邀请记录的存量租户补建 consumed 邀请锚点（幂等）。
+
+        早期版本允许直接在 tenants.json 建档（无邀请码/邀请记录）。注册制上线后，
+        后台开号、房东登录解析都需要邀请锚点；这里按 tenantToken 归一，只新增缺失
+        的 legacy 记录，不修改租户、电表、轮询、推送与任何既有邀请。
+        调用方必须持有 self._sync_lock，保证并发 GET 不会重复补锚点。
+        """
+        tenants = self.store.load_tenants()
+        linked: set[str] = set()
+        for rec in self.invites.list_raw_admin():
+            tt = str(rec.get("tenantToken") or "")
+            if tt and str(rec.get("status") or "") in ("consumed", "activating"):
+                linked.add(tt)
+        added: list[dict[str, Any]] = []
+        skipped = 0
+        for ttoken, tenant in tenants.items():
+            if not isinstance(tenant, dict):
+                continue
+            ttoken = str(ttoken)
+            if ttoken in linked:
+                skipped += 1
+                continue
+            label = ""
+            try:
+                label = self._account_label({}, tenant)
+            except Exception:
+                label = ""
+            if not label or label == "电表账号":
+                label = str(tenant.get("username") or "") or "存量电表租户"
+            created_iso = str(tenant.get("created_at") or "")
+            created_epoch = 0.0
+            if created_iso:
+                try:
+                    from datetime import datetime
+                    dt = datetime.fromisoformat(created_iso)
+                    if dt.tzinfo is not None:
+                        created_epoch = dt.timestamp()
+                    else:
+                        created_epoch = time.mktime(dt.timetuple())
+                except (ValueError, TypeError, OverflowError):
+                    created_epoch = 0.0
+            raw_meters = tenant.get("meters")
+            meter_count = len(raw_meters) if isinstance(raw_meters, list) else 0
+            try:
+                service_expires = float(tenant.get("service_expires_at") or 0)
+            except (TypeError, ValueError):
+                service_expires = 0.0
+            rec = self.invites.create_legacy_consumed(
+                ttoken,
+                customer_name=label,
+                meter_count=meter_count,
+                admin_stopped=bool(tenant.get("admin_stopped")),
+                service_expires_at=service_expires,
+                created_at_iso=created_iso,
+                created_epoch=created_epoch,
+                operator=operator,
+            )
+            linked.add(ttoken)
+            added.append({
+                "inviteId": rec["id"],
+                "tenantTokenMasked": mw.mask_secret(ttoken, 6, 4),
+                "label": label,
+                "meterCount": rec.get("meterCount") or 0,
+            })
+        return {"ok": True, "added": len(added), "skipped": skipped, "addedRows": added}
 
     def platform_items(self, query_link: str) -> tuple[str, list[dict[str, str]]]:
         open_id = mw.parse_open_id(_clean_query_link(query_link))
@@ -3119,7 +3244,7 @@ function toast(m){let d=document.createElement('div');d.className='toast';d.text
 async function api(url,body){const r=await fetch(url,body?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}:{});if(r.status===401){try{if(window.top&&window.top!==window.self){window.top.location.href='/admin/'}else{location.href='/admin/'}}catch(e){location.href='/admin/'}throw new Error('login')}return r.json()}
 function esc(s){return String(s==null?'':s).replace(/[&<>\"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','\"':'&quot;',\"'\":'&#39;'}[c]))}
 function adminTime(t){if(!t)return'—';return new Date(t*1000).toLocaleString('zh-CN',{hour12:false})}
-async function load(){const d=await api('/admin/api/meter-invites');rows.innerHTML=(d.invites||[]).map(x=>{const tag={consumed:'green',unused:'',expired:'gray',revoked:'red',activating:'amber'}[x.status]||'';const statusText={unused:'待使用',activating:'开通中',consumed:'已开通',revoked:'已作废',expired:'已过期'}[x.status]||x.status;let acts='';if(x.inviteCode&&x.status!=='consumed'){const inviteUrl=location.origin+'/m/invite?c='+encodeURIComponent(x.inviteCode);acts+='<button class="btn secondary sm" data-url="'+esc(inviteUrl)+'" data-msg="邀请链接已复制" onclick="copyValue(this.dataset.url,this.dataset.msg)">复制邀请链接</button>'}if(x.status!=='consumed')acts+='<button class="btn ghost sm" data-id="'+esc(x.id)+'" onclick="regenerateCode(this.dataset.id)">换发新码</button>';if(x.status==='unused'||x.status==='expired')acts+='<button class="btn danger sm" data-id="'+esc(x.id)+'" data-act="revoke-code" onclick="rowAct(this)">作废码</button>';if(x.status==='consumed'){acts+='<button class="btn secondary sm" data-id="'+esc(x.id)+'" onclick="openAccountForInvite(this.dataset.id)">登录账号</button>';acts+=x.adminStopped?'<button class="btn sm" data-id="'+esc(x.id)+'" data-stop="0" onclick="stop(this)">启用</button>':'<button class="btn danger sm" data-id="'+esc(x.id)+'" data-stop="1" onclick="stop(this)">停用</button>';}acts+='<button class="btn danger sm" data-id="'+esc(x.id)+'" onclick="deleteInvite(this.dataset.id)">删除记录</button>';const notify=x.notify||{};const notifyText=x.status==='consumed'?(notify.configured?(notify.enabled===false?'已停用':'企微已配置'):'未配置'):'—';return `<tr><td><b>${esc(x.displayName||x.customerName||'—')}</b><div class="copybox" style="margin:5px 0;max-width:270px">${x.inviteCode?esc(x.inviteCode):'旧码仅存尾号 '+esc(x.codeHint||'')+'，无法反推'}</div><div class="muted">${esc(x.openIdMasked||'未绑定查询身份')}</div></td><td>${esc(x.servicePeriod)}<div class="muted">${esc(x.serviceExpiresAt||x.inviteExpiresAt||'')}</div></td><td><span class="tag ${tag}">${esc(statusText)}</span>${x.adminStopped?'<div class="tag gray" style="margin-top:4px">管理员停用</div>':''}${x.manageRevoked?'<div class="tag red" style="margin-top:4px">链接已吊销</div>':''}</td><td>${esc(x.meterCount||0)} 块<div class="muted">${esc(adminTime(x.lastOkAt))}</div>${x.lastError?'<div class="bad">'+esc(x.lastError)+'</div>':''}</td><td class="muted">${notifyText}</td><td class="muted">${esc(x.tenantTokenMasked||'—')}</td><td><div class="row">${acts}</div></td></tr>`}).join('')||'<tr><td colspan="7" class="muted">暂无邀请</td></tr>'}
+async function load(){const d=await api('/admin/api/meter-invites');rows.innerHTML=(d.invites||[]).map(x=>{const tag={consumed:'green',unused:'',expired:'gray',revoked:'red',activating:'amber'}[x.status]||'';const statusText={unused:'待使用',activating:'开通中',consumed:'已开通',revoked:'已作废',expired:'已过期'}[x.status]||x.status;let acts='';if(x.inviteCode&&x.status!=='consumed'){const inviteUrl=location.origin+'/m/invite?c='+encodeURIComponent(x.inviteCode);acts+='<button class="btn secondary sm" data-url="'+esc(inviteUrl)+'" data-msg="邀请链接已复制" onclick="copyValue(this.dataset.url,this.dataset.msg)">复制邀请链接</button>'}if(x.status!=='consumed')acts+='<button class="btn ghost sm" data-id="'+esc(x.id)+'" onclick="regenerateCode(this.dataset.id)">换发新码</button>';if(x.status==='unused'||x.status==='expired')acts+='<button class="btn danger sm" data-id="'+esc(x.id)+'" data-act="revoke-code" onclick="rowAct(this)">作废码</button>';if(x.status==='consumed'){acts+='<button class="btn secondary sm" data-id="'+esc(x.id)+'" onclick="openAccountForInvite(this.dataset.id)">登录账号</button>';acts+=x.adminStopped?'<button class="btn sm" data-id="'+esc(x.id)+'" data-stop="0" onclick="stop(this)">启用</button>':'<button class="btn danger sm" data-id="'+esc(x.id)+'" data-stop="1" onclick="stop(this)">停用</button>';}acts+='<button class="btn danger sm" data-id="'+esc(x.id)+'" onclick="deleteInvite(this.dataset.id)">删除记录</button>';const notify=x.notify||{};const notifyText=x.status==='consumed'?(notify.configured?(notify.enabled===false?'已停用':'企微已配置'):'未配置'):'—';return `<tr><td><b>${esc(x.displayName||x.customerName||'—')}</b><div class="copybox" style="margin:5px 0;max-width:270px">${x.inviteCode?esc(x.inviteCode):(x.legacy?'存量租户（早期直接开通，无邀请码）':'旧码仅存尾号 '+esc(x.codeHint||'')+'，无法反推')}</div><div class="muted">${esc(x.openIdMasked||'未绑定查询身份')}</div></td><td>${esc(x.servicePeriod)}<div class="muted">${esc(x.serviceExpiresAt||x.inviteExpiresAt||'')}</div></td><td><span class="tag ${tag}">${esc(statusText)}</span>${x.adminStopped?'<div class="tag gray" style="margin-top:4px">管理员停用</div>':''}${x.manageRevoked?'<div class="tag red" style="margin-top:4px">链接已吊销</div>':''}</td><td>${esc(x.meterCount||0)} 块<div class="muted">${esc(adminTime(x.lastOkAt))}</div>${x.lastError?'<div class="bad">'+esc(x.lastError)+'</div>':''}</td><td class="muted">${notifyText}</td><td class="muted">${esc(x.tenantTokenMasked||'—')}</td><td><div class="row">${acts}</div></td></tr>`}).join('')||'<tr><td colspan="7" class="muted">暂无邀请</td></tr>'}
 async function rowAct(btn){return act(btn.dataset.act,btn.dataset.id)}
 async function stop(btn){const v=btn.dataset.stop==='1';const d=await api('/admin/api/meter-invites/set-enabled',{id:btn.dataset.id,stopped:v});toast(d.ok?'已更新':(d.error||'失败'));load()}
 async function createInvite(btn){if(btn)btn.disabled=true;try{const d=await api('/admin/api/meter-invites/create',{customerName:name.value,servicePeriod:period.value});if(!d.ok){toast(d.message||d.error||'创建失败');return}created.classList.remove('hide');document.getElementById('code').textContent='邀请码：'+d.code;document.getElementById('link').textContent=d.inviteUrl;toast('已创建，请立即复制');load()}catch(e){toast('网络异常，请重试')}finally{if(btn)btn.disabled=false}}
@@ -3135,7 +3260,7 @@ async function loadAccounts(preselectId){
   const used={};rows.forEach(a=>(a.details||[]).forEach(x=>{used[x.inviteId]=1}));
   const sel=document.getElementById('acctInvite');
   if(sel){const opts=(inv.invites||[]).filter(x=>x.status==='consumed'&&!used[x.id]);
-    sel.innerHTML=opts.map(x=>'<option value="'+esc(x.id)+'">'+esc(x.displayName||x.customerName||x.id)+' / '+esc(x.inviteCode||'')+'</option>').join('')||'<option value="">没有待开号的已开通租户</option>';
+    sel.innerHTML=opts.map(x=>'<option value="'+esc(x.id)+'">'+esc(x.displayName||x.customerName||x.id)+(x.inviteCode?(' / '+esc(x.inviteCode)):'')+'</option>').join('')||'<option value="">没有待开号的已开通租户</option>';
     if(preselectId&&[].slice.call(sel.options).some(function(o){return o.value===preselectId}))sel.value=preselectId;}
   const tb=document.getElementById('accountRows');
   if(tb)tb.innerHTML=rows.map(a=>{
@@ -3753,6 +3878,11 @@ h2{{color:{color};margin-top:0}}a{{color:#2563eb;font-weight:700}}</style></head
 def _admin_api(handler: Any, method: str, path: str, svc: InviteService) -> bool:
     base = "/admin/api/meter-invites"
     if method == "GET" and path == base:
+        # 打开邀请/电表列表时幂等补齐早期直建租户的邀请锚点，保证账号管理可开号。
+        try:
+            svc.sync_tenant_invites(operator="admin-open")
+        except Exception:
+            mw.log.exception("sync tenant invites failed")
         return _json(handler, {"ok": True, "invites": svc.admin_rows(),
                                "periods": SERVICE_PERIODS})
     if method == "GET" and path == base + "/accounts":
@@ -3762,6 +3892,9 @@ def _admin_api(handler: Any, method: str, path: str, svc: InviteService) -> bool
     if method != "POST":
         return _json(handler, {"ok": False, "error": "method_not_allowed"}, 405)
     body = handler._read_json() or {}
+
+    if path == base + "/sync-tenant-invites":
+        return _json(handler, svc.sync_tenant_invites(operator="admin"))
 
     if path == base + "/wecom-commands/save":
         try:
