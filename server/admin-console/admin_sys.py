@@ -171,14 +171,26 @@ BOOT_SEED_WINDOW_SEC = 24 * 3600
 #   3) 走本地测试 → commit+push → 备份部署 → 冒烟，严禁先部署后补提交。
 # /api/meter/health 返回 serverVersion；后台「系统 → 服务器与文件」读 overview.release。
 # ---------------------------------------------------------------------------
-SERVER_VERSION = "v1.2"
+SERVER_VERSION = "v1.3"
 SERVER_RELEASED_AT = "2027-01-02"
 SERVER_RELEASES: list[dict[str, Any]] = [
+    {
+        "version": "v1.3",
+        "date": "2027-01-02",
+        "commit": "858adab+",
+        "current": True,
+        "backfilled": False,
+        "title": "抽签新增每日牌运、手气指数与财神方位",
+        "changes": [
+            "「抽签」结果在签文后新增今日牌运等级、手气指数（55–99）、当日财神方位与一句牌桌提示；运势按日期+玩家确定性生成，同一天重复抽签整套复用，不改变原有每日一签规则",
+            "财神方位按当日日干支依传统《玉匣记》财神歌推算（甲乙东北、丙丁西南、戊己正北、庚辛正东、壬癸正南），当天全群一致，文案标注娱乐参考；群菜单与后台指令说明同步更新",
+        ],
+    },
     {
         "version": "v1.2",
         "date": "2027-01-02",
         "commit": "e8f33cb+",
-        "current": True,
+        "current": False,
         "backfilled": False,
         "title": "麻将群谜语换通用题库并新增脑筋急转弯，错误指令回群菜单，移除搞笑称号",
         "changes": [
